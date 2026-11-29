@@ -161,6 +161,17 @@ def test_a_slideshow_with_a_clip_keeps_its_sound_and_leaves_nothing_behind(con, 
     assert [f.name for f in slideshow.folder(cfg).iterdir()] == [made["file"]] and not list(spare.iterdir())
 
 
+def test_music_under_a_slideshow_with_a_clip(con, cfg, clip):
+    """The music and the clip's own sound in one track (the music quieter under it), as long as the pictures."""
+    asked = slideshow.ask(con, None, "tour", _tour(con), "Music and a clip", _slides(con, clip), 1,
+                          music=["b:slideshow3.mp3", "b:slideshow1.mp3"])
+    assert slideshow.make_waiting(con, cfg) == 1
+    made = con.execute("SELECT * FROM slideshow_video WHERE id = ?", (asked,)).fetchone()
+    assert made["state"] == "done", made["message"]
+    p = video.probe(slideshow.folder(cfg) / made["file"])
+    assert p.audio_codec == "aac" and abs(p.duration - (slideshow.TITLE_SECONDS + 2 + 3 + 3 * slideshow.FADE)) < 0.6
+
+
 def test_the_encoder_stopping_before_a_clip_stops_the_clips_ffmpeg_too(con, cfg, clip, tmp_path, monkeypatch):
     spare = tmp_path / "spare"
     spare.mkdir()

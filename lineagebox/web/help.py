@@ -135,6 +135,20 @@ PAGES = {
         N_("Make it on your own phone or computer: whoever unlocks it later signs in as you. The link works once."),
         N_("If your phone offers to keep the passkey in a password manager (iCloud Keychain, Google Password Manager), "
            "say yes: your other devices then have it too, and a new phone gets it back."))),
+    "connect_approve": Page(N_("Letting an app in"), (
+        N_("An AI assistant or a program you are connecting to LineageBox sent you here. It would work as you, and do "
+           "no more than you can: a family member's sees only their part of the family."),
+        N_("Look only lets it read the family tree, the papers and what is known about the photos. Look and make "
+           "changes lets it also add and change people, life events, family links and papers, and add files: each "
+           "change shows on Cleanup, Recent changes, where it can be undone. Say No to an app you didn't just start "
+           "connecting yourself."))),
+    "connected_apps": Page(N_("Connected apps"), (
+        N_("The AI assistants and programs you let in to LineageBox, through its API and its MCP endpoint. Take one "
+           "back and it stops reaching LineageBox at once."),
+        N_("To connect an AI assistant, add a connector (an MCP server) in it with the address shown: it opens this "
+           "site for you to sign in and say what it may do. A token for a script is shown once: keep it as you would "
+           "a password."),
+        N_("Admins also see everyone else's, to take back."))),
     "passkeys": Page(N_("Passkeys"), (
         N_("Your passkeys: each signs you in with the lock of a phone or computer, instead of Google. Rename one so "
            "you know which is which; Take it away stops it signing in and signs out wherever it signed you in (a lost "
@@ -389,7 +403,7 @@ PAGES = {
     "person_years": Page(N_("Through the years"), (
         N_("Someone's face a year at a time, each photo lined up on the eyes and fading into the next. Press Play (or "
            "p), step with ‹ › or the arrow keys (or swipe the face on a phone), or pick a year in the strip under it. "
-           "Speed sets how long each year shows."),
+           "Speed sets how long each year shows. Music plays while it does: ♪ (or m) turns it off in this browser."),
         N_("Every photo takes their clearest face each year from any photo: large, facing the camera and sharp, named "
            "by hand before recognized. Portraits takes only photos the AI described as a portrait or a selfie, or "
            "tagged portrait, selfie or headshot, with nobody else as near the camera: the faces follow on more "
@@ -481,8 +495,11 @@ PAGES = {
            "them. Play shows them full screen, after a title card with the tour's name and the time its photos span. "
            "Each photo shows its caption, who is in it and when it was taken, as exactly as that is known (“Summer "
            "1987”); a video plays to its end."),
-        N_("Save as a video makes the slideshow into one video file to send: LineageBox makes it in a few minutes, and "
-           "the page says when it is ready to download. It is kept for 30 days; Make it again makes a new one."),
+        N_("Music plays behind it, a track at a time in a random order, quieter while a video plays its own sound. "
+           "The ♪ button (or m) turns it off in this browser; ♪ Music, beside Play, is where to add your own."),
+        N_("Save as a video makes the slideshow into one video file to send, with the music under it unless you untick "
+           "with music: LineageBox makes it in a few minutes, and the page says when it is ready to download. It is "
+           "kept for 30 days; Make it again makes a new one."),
         N_("A tour opened from Home's memories isn't saved until you press Keep as a tour."),
         N_("Sharing, at the bottom of your own tour: share it with one family account or with everyone who has one. "
            "They see the photos it picks, also those of your family they couldn't see before, and the tour keeps "
@@ -491,7 +508,17 @@ PAGES = {
            "them: the one you are in is marked. Select photos, on a saved tour, ticks them to work on together."),
         SELECTING), (
         ("Space", N_("pause or go on (in the slideshow)")), ("← →", N_("previous or next photo (in the slideshow)")),
-        ("Esc", N_("leave the slideshow")))),
+        ("m", N_("music on or off (in the slideshow)")), ("Esc", N_("leave the slideshow")))),
+    "music": Page(N_("Slideshow music"), (
+        N_("The music that plays behind slideshows (tours, albums, favorites and Through the years), a track at a time "
+           "in a random order. LineageBox comes with some; Don't play them leaves them out of your slideshows."),
+        N_("Add your own music with Add: MP3, M4A, Ogg, WAV or FLAC files. It plays behind your own slideshows, with "
+           "LineageBox's unless you turned those off, and under the videos you save. Listen to a track here, rename "
+           "it, or take it away."),
+        N_("An admin can have their own tracks play behind everyone's slideshows (For everyone), and sees everyone "
+           "else's, to take away."),
+        N_("A slideshow's ♪ button, or m, turns the music off in that browser, for every slideshow after, until it is "
+           "turned on again."))),
     "albums": Page(N_("Albums"), (
         N_("Albums hold photos picked by hand, in the order you want them, with a cover and a caption for each: a "
            "wedding, a reunion, a trip. Tours pick their photos by rules; an album holds just what you put in it."),
@@ -504,8 +531,8 @@ PAGES = {
         N_("Your favorites: the photos you gave a heart (♡ on a photo's page)."))),
     "album": Page(N_("An album"), (
         N_("Its photos in its own order, each with the album's caption for it; where the album has none, the photo's "
-           "own caption shows. Play shows them full screen, after a title card; Save as a video makes one video file "
-           "of it to send."),
+           "own caption shows. Play shows them full screen, after a title card, with music behind it (♪ or m turns "
+           "it off); Save as a video makes one video file of it to send, with the music under it."),
         N_("In your own album: drag photos into order (on a phone or tablet, rest a finger on one a moment first; or use "
            "↑ and ↓), ★ makes one the cover, type a caption under a photo and press Enter, and × takes a photo out of "
            "the album (it stays in your photos; Undo puts it back)."),
@@ -736,12 +763,45 @@ PAGES = {
         N_("The new photos one line of New for you is about, those you can see, newest first by the day they were "
            "taken. Open one to see it, name the faces in it or write on it."),)),
     "historical": Page(N_("Historical"), (
-        N_("The family's papers: letters, cards, certificates, awards, deeds, clippings and notes, by the collection "
-           "they came from (their folder), by kind and by the decade they were written. Open one to read it."),
+        N_("The family's papers: letters, cards, certificates, awards, deeds, clippings and notes. Overview starts "
+           "with moments from the family history, a few of each kind: crossing to a new country, military service, "
+           "the weddings of your parents' and grandparents' generations, public offices, land and farms, honors. "
+           "Open one to read the page that tells it, or See all for every one of that kind."),
+        N_("Under them are the people in the papers closest to you: open someone to see all of theirs, by part of "
+           "their life. People lists everyone, A to Z; Timeline shows the moments along the years. A search finds "
+           "moments too: try immigration, the Civil War, or a place."),
+        N_("All documents lists every one, by the collection it came from (its folder), by kind and by the decade it "
+           "was written. Open one to read it."),
         N_("The AI finds the documents among the scans and photos, and copies out the words of every page, so that a "
            "search finds a letter by a word in it. PDF, Word, text and email files are read for their own words."),
         N_("Documents are not shown on Home, in memories, tours or photo frames, nor on the Timeline or the map: they "
            "are here. You see the ones you could see as photos."))),
+    "historical_moments": Page(N_("Moments of one kind"), (
+        N_("Every moment of one kind from the family history, your own line and closest family first, or the oldest "
+           "first. Each says who it was and what they are to you, when and where, and what happened."),
+        N_("They come from the life events in the family tree (those a family tree program's file brings in, or "
+           "added by hand on someone's page). One a document tells leads to the page of it that tells it; the others "
+           "lead to the person's page."))),
+    "historical_timeline": Page(N_("The family's timeline"), (
+        N_("The great moments of the family history in the years they happened, a century at a time: crossing to a "
+           "new country, military service (with the war it was likely in), offices, land, honors, and the weddings of "
+           "the direct line in every generation."),
+        N_("Show one kind with the buttons above. It starts with your own family: your blood relatives, your ancestors "
+           "and everyone descended from them. Whose family shows your husband's or wife's family instead, or each of "
+           "your parents' sides, or everyone; Direct line only keeps to the parents, grandparents and further back, "
+           "and those they married."),
+        N_("Read means a document tells it: open the line to go to its page."))),
+    "historical_people": Page(N_("People in the papers"), (
+        N_("Everyone the family's papers are about, by, to or name, A to Z by surname, with what they are to you and "
+           "how many papers they are in. Type a name to find someone; open them to see their papers."),)),
+    "historical_person": Page(N_("Someone's papers"), (
+        N_("One person's papers, hung as a museum would: a gallery for each part of a life (life records, the news, "
+           "letters and cards, school and honors, work and service, home and money...), each paper framed with a "
+           "card under it saying when it was written and how it is theirs."),
+        N_("The line under their name runs across their life, from birth to death when the tree knows them, with a "
+           "dot for each year a paper was written: click one to go to that paper."),
+        N_("Might be theirs too lists papers in which the AI found a name like theirs but wasn't sure: say Yes or "
+           "No, and a Yes hangs it with the rest."))),
     "paper": Page(N_("A document"), (
         N_("Each page of the document beside its words. Lines the AI wasn't sure it read right are marked: check them "
            "against the page, and correct the words under it. What someone corrects or types is kept, and the AI "

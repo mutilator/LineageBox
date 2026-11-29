@@ -315,6 +315,10 @@ def merge(con: sqlite3.Connection, pid: int, into: int) -> int:
                   "source_citation", "tree_media", "access_rule", "account", "story", "imported"):
         con.execute(f"UPDATE OR IGNORE {table} SET person_id = ? WHERE person_id = ?", (into, pid))
     con.execute("DELETE FROM image_person WHERE person_id = ?", (pid,))  # photos into was already added to
+    _carry_papers(con, pid, into)
+    # their UID from the tree they came in with, so a file that names them again finds into (gedcom_import.match)
+    con.execute("""INSERT OR IGNORE INTO external_id(uid, person_id)
+                   SELECT uid, ? FROM person WHERE id = ? AND uid IS NOT NULL""", (into, pid))
     try:
         family.merge(con, pid, into)
     except family.Problem as e:  # nothing is saved: the caller's transaction is not committed
@@ -324,6 +328,34 @@ def merge(con: sqlite3.Connection, pid: int, into: int) -> int:
     _reindex_faces(con, moved)
     _reindex_images(con, added)
     return into
+
+
+def _carry_papers(con: sqlite3.Connection, pid: int, into: int) -> None:
+    """The papers pid is linked to go to into (paper_person; deleting pid would drop them). A paper both are linked to
+    keeps into's link, with the pages each is on; a person's word (user) beats the AI's guess, and a "not them" for
+    into gives way to pid's link by hand."""
+    rank = {"user": 3, "auto": 2, "suggested": 1, "not": 0}
+    for r in con.execute("SELECT * FROM paper_person WHERE person_id = ?", (pid,)).fetchall():
+        have = con.execute("SELECT * FROM paper_person WHERE paper_id = ? AND person_id = ?",
+                           (r["paper_id"], into)).fetchone()
+        if have is None:
+            con.execute("UPDATE paper_person SET person_id = ? WHERE paper_id = ? AND person_id = ?",
+                        (into, r["paper_id"], pid))
+            continue
+        pages = sorted({*_page_numbers(have["pages"]), *_page_numbers(r["pages"])}) if have["pages"] and r["pages"]             else None if not (have["pages"] or r["pages"]) else _page_numbers(have["pages"] or r["pages"])
+        better = r if rank.get(r["state"], 0) > rank.get(have["state"], 0) else have
+        con.execute("""UPDATE paper_person SET state = ?, role = ?, pages = ?, name = coalesce(name, ?)
+                       WHERE paper_id = ? AND person_id = ?""",
+                    (better["state"], better["role"], json.dumps(pages) if pages else None, r["name"],
+                     r["paper_id"], into))
+
+
+def _page_numbers(pages: str | None) -> list[int]:
+    try:
+        found = json.loads(pages) if pages else []
+    except ValueError:
+        return []
+    return [n for n in found if isinstance(n, int)] if isinstance(found, list) else []
 
 
 def why_kept(con: sqlite3.Connection, pid: int) -> str | None:

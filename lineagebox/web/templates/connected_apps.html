@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{#- The apps and tokens let in to LineageBox's API and MCP endpoint (routes/connect.py, apps.py): the viewer's own
+    (an admin's page also lists everyone else's), each to take back; how to connect an AI assistant; and a token to
+    make for a script of their own. #}
+{% block title %}{% trans %}Connected apps{% endtrans %}{% endblock %}
+{% macro row(g, whose=False) %}
+<li class="connected-app">
+  <b>{{ g.name }}</b>
+  <span class="hint inline">
+    {%- if whose %}{{ g.email or _("the house") }} · {% endif %}
+    {{- _("look and make changes") if g.scope == "write" else _("look only") }}
+    · {{ _("a token made here") if g.by_hand else _("an app") }}
+    · {% trans created_at=g.created_at|date(false) %}let in {{ created_at }}{% endtrans %}
+    {%- if g.last_used_at %} · {% trans last_used_at=g.last_used_at|date(false) %}last used {{ last_used_at }}{% endtrans %}{% else %} · {% trans %}not used yet{% endtrans %}{% endif %}
+    {%- if g.lapsed %} · {% trans %}not used for two months: connect it again to use it{% endtrans %}{% endif %}</span>
+  <button type="button" class="quiet" data-api="/api/connected-apps/{{ g.id }}/remove"
+    data-confirm="{{ _('Take %(name)s back? It stops reaching LineageBox at once.', name=g.name) }}">{% trans %}Take it back{% endtrans %}</button>
+</li>
+{% endmacro %}
+{% block main %}
+<h1>{% trans %}Connected apps{% endtrans %}</h1>
+<p class="meta">{% trans %}AI assistants and scripts you let in to LineageBox. Each works as you, and can do no more than you can:
+  look up and add people, their life events and family, read and make papers from scans, bring in family tree files.{% endtrans %}</p>
+
+<div class="settings">
+<section class="panel" id="yours">
+  <h2>{% trans %}Yours{% endtrans %} <small>{{ mine|length }}</small></h2>
+  {%- if mine %}
+  <ul class="connected-apps">{% for g in mine %}{{ row(g) }}{% endfor %}</ul>
+  {%- else %}
+  <p class="hint">{% trans %}None yet.{% endtrans %}</p>
+  {%- endif %}
+</section>
+
+<section class="panel" id="assistant">
+  <h2>{% trans %}Connect an AI assistant{% endtrans %}</h2>
+  <p>{% trans %}In the assistant (Claude, ChatGPT, Cursor, VS Code and others), add a connector, also called an MCP server, with this address:{% endtrans %}</p>
+  <p class="new-token"><code>{{ here }}/mcp</code> <button type="button" data-copy="{{ here }}/mcp">{% trans %}Copy{% endtrans %}</button></p>
+  <p class="hint">{% trans %}It opens this site for you to sign in and say what it may do. The assistant must be able to reach this address: one on the internet needs LineageBox's address on the internet (Settings → Address and HTTPS).{% endtrans %}</p>
+</section>
+
+<section class="panel" id="token">
+  <h2>{% trans %}A token for a script{% endtrans %}</h2>
+  <p class="hint">{% trans %}For a program of your own that uses LineageBox's API: it sends the token with each request. See docs/api.md.{% endtrans %}</p>
+  {%- if wait %}
+  <p class="note">{{ wait }}</p>
+  {%- else %}
+  <form class="inline-facts" data-api="/api/connected-apps/token" data-html="#new-token">
+    <input name="name" maxlength="100" required placeholder="{{ _('What it is for') }}" aria-label="{{ _('What it is for') }}">
+    <select name="scope" aria-label="{{ _('What it may do') }}">
+      <option value="read">{% trans %}Look only{% endtrans %}</option>
+      <option value="write">{% trans %}Look and make changes{% endtrans %}</option>
+    </select>
+    <button type="submit">{% trans %}Make a token{% endtrans %}</button>
+  </form>
+  <div id="new-token" aria-live="polite"></div>
+  {%- endif %}
+</section>
+
+{%- if others %}
+<section class="panel" id="everyone">
+  <h2>{% trans %}Everyone else's{% endtrans %} <small>{{ others|length }}</small></h2>
+  <ul class="connected-apps">{% for g in others %}{{ row(g, True) }}{% endfor %}</ul>
+</section>
+{%- endif %}
+</div>
+{% endblock %}

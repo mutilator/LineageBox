@@ -7,8 +7,9 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
+from pydantic import BaseModel
 
-from lineagebox import access, accounts, albums, catalog, dates, sharing, slideshow, tour_suggestions, tours
+from lineagebox import access, accounts, albums, catalog, dates, music, sharing, slideshow, tour_suggestions, tours
 from lineagebox.web.common import (ADMIN, MEMBER, PRIVATE, attachment, cover_faces, from_app, own_tour, people_or_404,
                                    share_panel)
 from lineagebox.web.deps import con, page, site, viewer, writer
@@ -199,11 +200,27 @@ def video_part(kind: str, item_id: int, made: dict | None, polled: bool = False)
             "most_minutes": slideshow.MOST_MINUTES, "keep_days": slideshow.KEEP_DAYS}
 
 
-def ask_for_video(w, v: access.Viewer, kind: str, item_id: int, name: str, slides: list[dict], seconds: int) -> dict:
-    """Ask the worker for the video of these slides, as the viewer sees them."""
+class VideoBody(BaseModel):
+    """Save as a video's form (_slideshow_video.html): asked, with music or without. Make it again sends nothing,
+    and keeps the choice made before."""
+    asked: bool = False
+    music: bool = False
+
+
+def ask_for_video(w, v: access.Viewer, kind: str, item_id: int, name: str, slides: list[dict], seconds: int,
+                  body: VideoBody | None = None) -> dict:
+    """Ask the worker for the video of these slides, as the viewer sees them, with the tracks of their slideshows
+    under it in a random order (music.py), unless they asked for none."""
     if v.seeing_as:
         raise HTTPException(403, "Nothing can be changed while seeing the site as someone else.")
-    slideshow.ask(w, v.account_id, kind, item_id, name, slides, seconds)
+    if body is not None and body.asked:
+        with_music = body.music
+    else:
+        before = w.execute(f"""SELECT music FROM main.slideshow_video WHERE {kind}_id = ? AND account_id IS ?
+                               ORDER BY id DESC LIMIT 1""", (item_id, v.account_id)).fetchone()
+        with_music = before is None or before[0] is not None
+    keys = [t["key"] for t in music.shuffled(music.heard(w, v.account_id))] if with_music else []
+    slideshow.ask(w, v.account_id, kind, item_id, name, slides, seconds, music=keys or None)
     return {"reload": True, "message": "The video is being made: this page says when it is ready."}
 
 
@@ -220,13 +237,15 @@ def video_file(s: Site, w, v: access.Viewer, kind: str, item_id: int, name: str)
 
 
 @router.post("/api/tours/{tour_id}/video", dependencies=[Depends(from_app)])
-def tour_video(tour_id: int, v=Depends(viewer), c=Depends(con), w=Depends(writer), s: Site = Depends(site)):
+def tour_video(tour_id: int, body: VideoBody | None = None, v=Depends(viewer), c=Depends(con), w=Depends(writer),
+               s: Site = Depends(site)):
     """Save as a video: the tour as the viewer sees it, made by the worker."""
     t = tours.tour(c, tour_id)
     if t is None:
         raise HTTPException(404, "No such tour")
     chosen, _ = shown(s, v, c, w, t)
-    return ask_for_video(w, v, "tour", tour_id, t["name"], with_title(c, t["name"], chosen), t["spec"]["seconds"])
+    return ask_for_video(w, v, "tour", tour_id, t["name"], with_title(c, t["name"], chosen), t["spec"]["seconds"],
+                         body)
 
 
 @router.get("/tour/{tour_id}/video", response_class=HTMLResponse)

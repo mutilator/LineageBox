@@ -6,6 +6,59 @@ copies it there when the version is tagged ([releases](docs/development.md#relea
 A **catalog update** adds to the catalog's tables. LineageBox copies the catalog before it updates it, and earlier
 versions can't open the updated one.
 
+## 1.14.0 (2026-11-28)
+
+**Catalog update** (migrations 043 to 045).
+
+### New
+
+- **AI assistants and the API.** Claude, ChatGPT, Cursor and other AI assistants can now work with LineageBox, and so
+  can scripts of your own, through its MCP endpoint (`/mcp`) and its API (`/api/v1/`). Add LineageBox as a connector
+  in the assistant: it opens LineageBox for you to sign in and choose whether it may only look, or also make changes.
+  It works as you, and never does more than you can: a family member's assistant sees only their part of the family.
+  It can look people up and add them, with their life events, names and family; read and make papers from scans, with
+  each page's words; link people to the pages they are on; bring in a family tree file and settle its matches; and
+  put right what came in wrong, such as merging two people who are one. Each change is on Cleanup → Recent changes,
+  with Undo. **Connected apps**, in the round button's menu, lists the apps you let in, to take back, and makes
+  tokens for scripts. ([The API and MCP](docs/api.md))
+- **Music behind slideshows.** Tours, albums, favorites and Through the years play music while they show, a track at a
+  time in a random order, and quieter while a video plays its own sound. The ♪ button (or m) turns it off in your
+  browser. LineageBox comes with a few tracks, and anyone can add their own on the **♪ Music** page, beside Play;
+  admins can have theirs play for everyone. A slideshow saved as a video has the music under it, on a loop.
+  ([User guide](docs/user-guide.md#tours))
+
+### Updated
+
+- **Historical: moments and a timeline.** The Historical page starts with a few moments of each kind from the family
+  history (immigration, military service, weddings, public office, land, honors), each leading to the paper that
+  tells it. **Timeline** shows them by century and decade, for your own family, your husband's or wife's, either
+  parent's side, or everyone. Searching the papers finds moments too ("immigration", "the Civil War"). **People**
+  lists everyone in the papers, and each person's papers hang in galleries, as a museum would.
+  ([User guide](docs/user-guide.md#moments-and-people))
+- **Cleanup → Family tree** no longer lists namesakes as maybe one person entered twice: two of a name born years
+  apart, one who died before the other was born, two with different parents, a wife known only by her first name and
+  someone of another family, "Anna Mary" and "Anna Sofia", or anyone whose given name is unknown ("(unknown)
+  Gossler"). A family history that names cousins after one
+  grandparent made hundreds of such pairs; those left are worth a look.
+- **Historical: the pages people are on.** When the AI links someone to a paper of several pages, such as a chapter
+  of a family history, it notes the pages that name them. Their papers then open at their page and show it in its
+  frame ("on pages 12-13 of 30"), and on the paper's own page each name says which pages it is on and each page lists
+  the people on it. The pages follow along when pages are moved, taken out or put together.
+  ([User guide](docs/user-guide.md#moments-and-people))
+
+### Fixed
+
+- **Merging two people** dropped the historical papers the one merged away was linked to, and the UID another family
+  tree program knew them by. Both now go to the one kept, with the pages of each, and Undo puts them back.
+- **Importing a family tree file** kept only the type of a life event that had both a type and what it was (an
+  "Office" event, without "Constable of York Township"): what it was is now kept as the event's note.
+- **Importing a family tree file** that named someone already in the tree by less of their name, such as a wife by
+  her first name alone, cleared their surname for family tree programs and added the shorter name as another name.
+  Their name now stays as it is; a fuller name in the file still fills it in.
+- **Importing a family tree file** added a birth year, or "(imported)" when it had none, to the name of someone new
+  whose name another person already had ("John Smith (1950)"). They now come in under their own name: the boxes names
+  are typed in tell namesakes apart by their years, relationship and face.
+
 ## 1.13.0 (2026-11-26)
 
 **Catalog update** (migration 042).

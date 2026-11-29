@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{#- The music behind slideshows (routes/music.py, music.py): LineageBox's own tracks, to have play or not, the
+    viewer's own (added here, renamed, an admin's for everyone, taken away), those an admin plays for everyone, and on
+    an admin's page everyone else's. Each can be listened to here. #}
+{% block title %}{% trans %}Slideshow music{% endtrans %}{% endblock %}
+{% macro listen(t) %}<audio controls preload="none" src="{{ t.url }}" aria-label="{{ _('Listen to %(name)s', name=t.name) }}"></audio>{% endmacro %}
+{% block main %}
+<p class="crumbs"><a href="/tours">{% trans %}Tours{% endtrans %}</a></p>
+<h1>{% trans %}Slideshow music{% endtrans %}</h1>
+<p class="meta">{% trans %}Music plays behind slideshows, a track at a time in a random order: tours, albums, favorites and
+  Through the years. The ♪ button in a slideshow turns it off in this browser (or press m). A slideshow saved as a video
+  has the music under it, round again as often as it takes, unless you untick "with music".{% endtrans %}</p>
+
+<div class="settings">
+<section class="panel" id="built-in">
+  <h2>{% trans %}LineageBox's own music{% endtrans %} <small>{{ built|length }}</small></h2>
+  <p>{% if on %}{% trans %}They play behind your slideshows.{% endtrans %}
+    <button type="button" class="quiet" data-api="/api/music/built-in" data-body='{"on": false}'>{% trans %}Don't play them{% endtrans %}</button>
+    {%- else %}{% trans %}They don't play behind your slideshows.{% endtrans %}
+    <button type="button" data-api="/api/music/built-in" data-body='{"on": true}'>{% trans %}Play them{% endtrans %}</button>{% endif %}</p>
+  <ul class="music-tracks">
+    {%- for t in built %}
+    <li class="music-track"><b>{{ t.name }}</b> {{ listen(t) }}</li>
+    {%- else %}
+    <li class="hint">{% trans %}None here.{% endtrans %}</li>
+    {%- endfor %}
+  </ul>
+</section>
+
+<section class="panel" id="yours">
+  <h2>{% trans %}Your own{% endtrans %} <small>{{ mine|length }}</small></h2>
+  {%- if mine %}
+  <ul class="music-tracks">
+    {%- for t in mine %}
+    <li class="music-track">
+      <form class="inline-facts" data-api="/api/music/{{ t.id }}">
+        <input name="name" value="{{ t.name }}" maxlength="100" required aria-label="{{ _('What to call it') }}">
+        <button type="submit">{% trans %}Rename{% endtrans %}</button>
+      </form>
+      {{ listen(t) }}
+      {%- if viewer.admin and t.account_id is not none %}
+      {%- if t.everyone %}<span class="hint inline">{% trans %}everyone's slideshows{% endtrans %}</span>
+      <button type="button" class="quiet" data-api="/api/music/{{ t.id }}" data-body='{"everyone": false}'>{% trans %}Only mine{% endtrans %}</button>
+      {%- else %}<button type="button" class="quiet" data-api="/api/music/{{ t.id }}" data-body='{"everyone": true}' title="{{ _("Have it play behind everyone's slideshows") }}">{% trans %}For everyone{% endtrans %}</button>{% endif %}
+      {%- elif t.everyone %}<span class="hint inline">{% trans %}everyone's slideshows{% endtrans %}</span>{% endif %}
+      <button type="button" class="quiet" data-api="/api/music/{{ t.id }}/remove" data-confirm="{{ _('Take %(name)s away?', name=t.name) }}">{% trans %}Take it away{% endtrans %}</button>
+    </li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
+  <p><input type="file" id="music-file" accept="{{ kinds|replace(' ', '') }},audio/*" multiple aria-label="{{ _('Music files') }}">
+    <button type="button" id="music-upload">{% trans %}Add{% endtrans %}</button></p>
+  <p class="hint" id="music-note" aria-live="polite">{% trans most=most_mb %}Your own music plays behind your slideshows with LineageBox's: MP3, M4A, Ogg, WAV or FLAC, up to {{ most }} MB a track.
+    Only add music you may share with the family.{% endtrans %}</p>
+</section>
+
+{%- if shared %}
+<section class="panel" id="everyone">
+  <h2>{% trans %}For everyone{% endtrans %} <small>{{ shared|length }}</small></h2>
+  <p class="hint">{% trans %}Added by an admin for everyone's slideshows.{% endtrans %}</p>
+  <ul class="music-tracks">
+    {%- for t in shared %}
+    <li class="music-track"><b>{{ t.name }}</b> {{ listen(t) }}
+      {%- if viewer.admin %}
+      <button type="button" class="quiet" data-api="/api/music/{{ t.id }}" data-body='{"everyone": false}'>{% trans %}Not for everyone{% endtrans %}</button>
+      <button type="button" class="quiet" data-api="/api/music/{{ t.id }}/remove" data-confirm="{{ _('Take %(name)s away?', name=t.name) }}">{% trans %}Take it away{% endtrans %}</button>
+      {%- endif %}</li>
+    {%- endfor %}
+  </ul>
+</section>
+{%- endif %}
+
+{%- if others %}
+<section class="panel" id="others">
+  <h2>{% trans %}Everyone else's own{% endtrans %} <small>{{ others|length }}</small></h2>
+  <ul class="music-tracks">
+    {%- for t in others %}
+    <li class="music-track"><b>{{ t.name }}</b> <span class="hint inline">{{ t.email }}</span> {{ listen(t) }}
+      <button type="button" class="quiet" data-api="/api/music/{{ t.id }}/remove" data-confirm="{{ _('Take %(name)s away?', name=t.name) }}">{% trans %}Take it away{% endtrans %}</button></li>
+    {%- endfor %}
+  </ul>
+</section>
+{%- endif %}
+</div>
+{% endblock %}

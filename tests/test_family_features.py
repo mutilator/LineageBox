@@ -122,6 +122,33 @@ def test_a_tree_from_elsewhere_is_merged(fam, cfg):
     assert con.execute("SELECT count(*) FROM person WHERE name LIKE 'Michael Bakker%'").fetchone()[0] == 1
 
 
+def test_a_shorter_name_in_the_file_loses_nothing_here(fam):
+    """A sheet that names a wife by her first name alone, or a husband by his initial, matched to someone here whose
+    name parts were split by guesswork: their surname stays, and the shorter name isn't added as another name. A
+    fuller name still fills the parts in, and a name with something new is kept as another name."""
+    con, ids = fam
+    uid = lambda name: con.execute("SELECT uid FROM person WHERE id = ?", (ids[name],)).fetchone()[0]
+    ged = "\n".join([
+        "0 HEAD", "1 GEDC", "2 VERS 5.5.1", "1 CHAR UTF-8",
+        "0 @P1@ INDI", "1 NAME Helen", "1 SEX F", f"1 _UID {uid('Helen Porter')}",
+        "0 @P2@ INDI", "1 NAME Lindy", "1 SEX F", f"1 _UID {uid('Linda Baker')}",
+        "0 @P3@ INDI", "1 NAME Daniel /Miller/", "1 NAME D. /Miller/", "1 NAME Danny", "2 TYPE aka",
+        f"1 _UID {uid('Daniel Miller')}",
+        "0 @P4@ INDI", "1 NAME Edna Mae /Baker/", f"1 _UID {uid('Edna Baker')}",
+        "0 TRLR", ""])
+    import_id = gedcom_import.start(con, "sheets.ged", ged.encode())
+    _, _, matches = gedcom_import.load(con, import_id)
+    assert {m["how"] for m in matches.values()} == {"uid"}
+    gedcom_import.apply(con, import_id)
+    parts = lambda name: tuple(con.execute("SELECT given_name, surname FROM person WHERE id = ?",
+                                           (ids[name],)).fetchone())
+    others = lambda name: {r["name"] for r in events.other_names(con, ids[name])}
+    assert parts("Helen Porter") == ("Helen", "Porter") and others("Helen Porter") == set()  # was ("Helen", None)
+    assert parts("Linda Baker") == ("Linda", "Baker") and others("Linda Baker") == {"Lindy"}
+    assert parts("Daniel Miller") == ("Daniel", "Miller") and others("Daniel Miller") == {"Danny"}
+    assert parts("Edna Baker") == ("Edna Mae", "Baker") and others("Edna Baker") == {"Edna Mae Baker"}
+
+
 def test_choosing_who_is_who(fam, cfg):
     """A name typed for someone in the file must be one person's: namesakes are told apart by picking one."""
     con, ids = fam

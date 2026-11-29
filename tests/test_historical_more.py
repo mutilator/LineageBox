@@ -1,11 +1,12 @@
 """Historical papers, phases 2 and 3: searching their words (paper_search.py), the AI's card and the people it names
-(paper_cards.py), introductions to the family's history (introductions.py), and New for you's new documents."""
+(paper_cards.py), introductions to the family's history (introductions.py), New for you's new documents, and the
+papers by person, each person's hung as a museum would (historical.by_person, galleries, timeline)."""
 from datetime import date, datetime
 
 from fastapi.testclient import TestClient
 
-from lineagebox import (access, accounts, family, historical, introductions, llm, outbox, paper_cards, paper_search,
-                        search, settings)
+from lineagebox import (access, accounts, documents, family, historical, introductions, llm, outbox, paper_cards,
+                        paper_search, search, settings)
 from lineagebox.web import app as webapp
 from tests.conftest import LAN
 from tests.test_face_checks import photo
@@ -283,3 +284,259 @@ def test_new_documents_on_new_for_you(con):
     assert len(events) == 1 and events[0]["text"] == "A new document in Historical"
     assert events[0]["href"] == f"/historical/{letter}"
     assert settings.get(con, outbox.PAPERS_WAITING) == [unread]
+
+
+# ---- by person -------------------------------------------------------------------------------------------------------
+
+def people_and_papers(con):
+    """Emma's family's papers: Ben's letter (about him) and the deed to his farm (a record of him), Ruth's award (the
+    card names her), Joan's clipping (she was added to it by hand; the card named her too), and a recipe no one is
+    linked to."""
+    ids = family_tree(con)
+    con.execute("UPDATE person SET birth_date = '1900-03-01' WHERE id = ?", (ids["Ben Baker"],))
+    con.execute("INSERT INTO event(person_id, tag, date, sort_date) VALUES (?, 'DEAT', '1980', '1980-06-01')",
+                (ids["Ben Baker"],))
+    settings.put(con, "me", ids["Emma Miller"])
+    p = {"letter": paper(con, 1, "Ben's letter", "Dear Ruth, the farm is sold.", written="June 3, 1931"),
+         "deed": paper(con, 2, "Deed to the farm", "Sold to Ben Baker.", kind="Property record", written="1950"),
+         "award": paper(con, 3, "Ruth's prize", "First prize to Ruth Miller.", kind="Award or certificate"),
+         "clipping": paper(con, 4, "The fair", "Joan Baker won.", kind="Newspaper clipping", written="1935"),
+         "recipe": paper(con, 5, "Apple pie", "Six apples.", kind="Recipe")}
+    about(con, p["letter"], ids["Ben Baker"])
+    con.execute("INSERT INTO citation(image_id, person_id) VALUES (?, ?)", (p["deed"], ids["Ben Baker"]))
+    for paper_id, pid, name in ((p["award"], ids["Ruth Miller"], "Ruth"), (p["clipping"], ids["Joan Baker"], "Joan")):
+        con.execute("INSERT INTO paper_person(paper_id, person_id, role, name, state, at) "
+                    "VALUES (?, ?, 'named', ?, 'auto', '2026-11-26')", (paper_id, pid, name))
+    con.execute("INSERT INTO image_person(image_id, person_id, added_at) VALUES (?, ?, '2026-11-26')",
+                (p["clipping"], ids["Joan Baker"]))
+    con.commit()
+    return ids, p
+
+
+def test_the_papers_by_person(con):
+    ids, p = people_and_papers(con)
+    found = historical.by_person(con)
+    assert [x["name"] for x in found["people"]] == ["Ben Baker", "Joan Baker", "Ruth Miller"]  # the most papers first
+    ben = found["people"][0]
+    assert ben["count"] == 2 and ben["years"] == "1900–1980"
+    assert [s["id"] for s in ben["sample"]] == [p["letter"], p["deed"]]  # about him, then a record of him
+    assert ben["kinds"] == [("Letter", 1), ("Property record", 1)]
+    assert [x["id"] for x in found["nobody"]] == [p["recipe"]]
+    # added to it by hand comes before named in it
+    assert historical.for_person(con, ids["Joan Baker"])[0]["how"] == "shown"
+    # hung by part of a life, in the galleries' order, every kind in one
+    papers_of_ben = historical.for_person(con, ids["Ben Baker"])
+    assert [(key, [x["id"] for x in items]) for key, items in historical.galleries(papers_of_ben)] == [
+        ("letters", [p["letter"]]), ("home", [p["deed"]])]
+    assert {kind for _, kinds in historical.GALLERIES for kind in kinds} == set(documents.KINDS)
+    assert historical.galleries([dict(papers_of_ben[0], kind="Something new")])[0][0] == "other"
+    # his life's line: from his birth to his death, a dot for each year a paper was written
+    line = historical.timeline(papers_of_ben, "1900-03-01", "1980-06-01")
+    assert (line["first"], line["last"]) == (1900, 1980) and line["born"] == {"year": 1900, "at": 0}
+    assert [(x["year"], x["at"]) for x in line["points"]] == [(1931, 38.75), (1950, 62.5)]
+    assert [m["year"] for m in line["marks"]] == [1900, 1920, 1940, 1960, 1980]
+    assert historical.timeline(papers_of_ben, None, None)["marks"][0]["year"] == 1931  # papers alone
+    assert historical.timeline(historical.for_person(con, ids["Ruth Miller"]), None, None) is None  # no date
+    assert historical.timeline([papers_of_ben[0]], None, None) is None  # one year in all
+
+
+def test_the_historical_pages_by_person(con, cfg):
+    ids, p = people_and_papers(con)
+    ben = ids["Ben Baker"]
+    con.execute("INSERT INTO paper_person(paper_id, person_id, role, name, state, at) "
+                "VALUES (?, ?, 'named', 'B. Baker', 'suggested', '2026-11-26')", (p["recipe"], ben))
+    con.commit()
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    page = client.get("/historical").text
+    # the people closest to Emma first (her mother before her aunt), with what they are to her
+    assert 'class="near-people"' in page and page.index(f'"/historical/person/{ids["Ruth Miller"]}"') < \
+           page.index(f'"/historical/person/{ids["Joan Baker"]}"')
+    assert "your grandfather" in page and "2 documents" in page and 'href="/historical/people"' in page
+    assert 'href="/historical?nobody=1"' in page and "1 document not linked to anyone yet" in page
+    assert 'href="/historical" aria-current="page"' in page and "historical-facets" not in page
+    everyone = client.get("/historical/people").text  # everyone, A to Z by surname: the Bakers before Ruth Miller
+    assert everyone.index(f'"/historical/person/{ben}"') < everyone.index(f'"/historical/person/{ids["Ruth Miller"]}"')
+    assert 'id="letter-B"' in everyone and "your grandfather" in everyone
+    joan = client.get("/historical/people?q=joan").text
+    assert "Joan Baker" in joan and "Ben Baker" not in joan and "1 of 3 people" in joan
+    every = client.get("/historical?all=1").text
+    assert 'href="/historical?all=1" aria-current="page"' in every and "history-people" not in every
+    assert all(title in every for title in ("Ben&#39;s letter", "Deed to the farm", "Apple pie"))
+    assert 'href="?all=1&amp;kind=Recipe"' in every or "kind=Recipe" in every  # its filters keep the list
+    assert 'href="?all=1&amp;nobody=1"' in every  # the papers no one is linked to, as a filter
+    alone = client.get("/historical?nobody=1").text
+    assert "Apple pie" in alone and "Deed to the farm" not in alone and "Not linked to anyone" in alone
+    exhibit = client.get(f"/historical/person/{ben}").text
+    assert "<h1>Ben Baker</h1>" in exhibit and "1900–1980 · your grandfather" in exhibit
+    assert exhibit.index('id="gallery-letters"') < exhibit.index('id="gallery-home"')
+    assert "Letters and cards" in exhibit and "Home and money" in exhibit and "School and honors" not in exhibit
+    assert f'href="/historical/{p["letter"]}"' in exhibit and "about them" in exhibit
+    assert "written from 1931 to 1950" in exhibit and "born 1900" in exhibit and "died 1980" in exhibit
+    assert f'href="#paper-{p["letter"]}" style="left: 38.75%"' in exhibit
+    assert 'id="exhibit-suggested-h"' in exhibit and "Is “B. Baker” Ben Baker?" in exhibit
+    r = client.post(f"/api/historical/{p['recipe']}/people/{ben}", json={"yes": True}, headers=APP)
+    assert r.status_code == 200
+    exhibit = client.get(f"/historical/person/{ben}").text  # a Yes hangs it with the rest
+    assert 'id="gallery-writings"' in exhibit and 'id="exhibit-suggested-h"' not in exhibit
+    assert "not linked to anyone yet" not in client.get("/historical").text
+    nothing = client.get(f"/historical/person/{ids['Max Baker']}")
+    assert nothing.status_code == 200 and "No document is linked to them yet" in nothing.text
+    assert client.get("/historical/person/99999").status_code == 404
+    assert f'href="/historical/person/{ben}"' in client.get(f"/person/{ben}/papers").text
+
+
+# ---- the pages people are on -----------------------------------------------------------------------------------------
+
+def test_the_pages_people_are_on(con, cfg):
+    """A family history's chapter names many people, each on a page or two: their links to it remember those pages,
+    which open it there and follow the pages when they move, leave, or come in (paper_person.pages)."""
+    assert historical.page_ranges([9, 3, 4, 5, 4]) == "3-5, 9" and historical.page_ranges([]) == ""
+    assert historical.page_list("[3, 1, 1]") == [1, 3]
+    assert historical.page_list("nonsense") == historical.page_list('{"a": 1}') == historical.page_list(None) == []
+    chapter = paper(con, 1, "Second Generation", "John Gossler was born in 1751.", kind="Book or booklet")
+    historical.add_pages(con, chapter, [photo(con, 2, None, path="f1/scan002.jpg"),
+                                        photo(con, 3, None, path="f1/scan003.jpg")])
+    historical.set_text(con, chapter, 2, "Ada Baker married in 1780.")
+    historical.set_text(con, chapter, 3, "John GOSSLER died in 1820.")
+    john, ada = person(con, "John Gossler"), person(con, "Ada Miller")
+    assert historical.pages_naming(con, chapter, ["John  Gossler", ""]) == [1, 3]  # whole words, any case
+    assert historical.pages_naming(con, chapter, ["Gossle"]) == []
+    for pid, pages in ((john, "[1, 3]"), (ada, "[2]")):
+        con.execute("INSERT INTO paper_person(paper_id, person_id, role, name, state, at, pages) "
+                    "VALUES (?, ?, 'about', NULL, 'user', '2026-11-28', ?)", (chapter, pid, pages))
+    con.commit()
+    mine = historical.for_person(con, ada)[0]
+    assert (mine["at"], mine["label"], mine["cover"]) == ([2], "2", f"{2:064x}")  # her page, not the first
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    page = client.get(f"/historical/{chapter}").text
+    assert f'href="#page-1">pages 1, 3</a>' in page  # on John's name
+    on_two = page[page.index('id="page-2"'):page.index('id="page-3"')]
+    assert "On this page:" in on_two and f'href="/historical/person/{ada}"' in on_two and "John Gossler" not in on_two
+    exhibit = client.get(f"/historical/person/{john}").text
+    assert f'href="/historical/{chapter}#page-1"' in exhibit and "on pages 1, 3 of 3" in exhibit
+    assert f'href="/historical/{chapter}#page-2"' in client.get(f"/person/{ada}/papers").text
+    # pages that move take the people on them along
+    historical.move_page(con, chapter, 3, 2)
+    assert historical.people_on_pages(con, chapter) == {john: [1, 2], ada: [3]}
+    # a page taken out is a paper of its own, with the people on it
+    alone = historical.take_out(con, chapter, 3)
+    assert historical.people_on_pages(con, chapter) == {john: [1, 2]}
+    assert [(x["person_id"], x["state"], x["pages"]) for x in paper_cards.people(con, alone)] == [(ada, "user", None)]
+    # and put back in, they are on it again, at its new place
+    historical.add_pages(con, chapter, [alone])
+    assert historical.people_on_pages(con, chapter) == {john: [1, 2], ada: [3]}
+    # the AI's card links the people it names on the pages that name them
+    con.execute("DELETE FROM paper_person WHERE paper_id = ?", (chapter,))
+    con.execute("UPDATE document SET card_at = NULL WHERE image_id = ?", (chapter,))
+    con.commit()
+    ai = Summer({"kind": "Book or booklet", "title": "Second Generation", "summary": "John's family.",
+                 "people": [{"name": "John Gossler", "role": "about"}, {"name": "Ada Miller", "role": "named"}]})
+    paper_cards.make_waiting(con, ai)
+    assert historical.people_on_pages(con, chapter) == {john: [1, 2]}  # Ada isn't on a page by that name
+    assert {x["person_id"] for x in paper_cards.people(con, chapter)} == {john, ada}
+
+
+# ---- moments from the family history ------------------------------------------------------------------------------
+
+def test_moments_from_the_family_history(con, cfg):
+    """The tree's events that make a story, by theme: crossing to a new country, service (and the war it was likely
+    in), offices, land, honors, and the weddings of the viewer's parents' and grandparents' generations; each leading
+    to the page of the paper that tells it, and found by a search of the papers."""
+    from lineagebox import events, moments
+    ids, p = people_and_papers(con)  # Emma is "me": Ruth her mother, Ben her grandfather, Joan her aunt, Max a cousin
+    emma, ruth, ben, joan, max_ = (ids[n] for n in ("Emma Miller", "Ruth Miller", "Ben Baker", "Joan Baker",
+                                                     "Max Baker"))
+    chapter = paper(con, 10, "The Bakers", "Ben Baker came over in 1910.", kind="Family record")
+    historical.add_pages(con, chapter, [photo(con, 11, None, path="f1/scan011.jpg")])
+    historical.set_text(con, chapter, 2, "Ben Baker was elected mayor.")
+    con.execute("INSERT INTO paper_person(paper_id, person_id, role, state, at, pages) "
+                "VALUES (?, ?, 'about', 'user', '2026-11-28', '[2]')", (chapter, ben))
+
+    def event(pid, tag, when="", note="", kind="", place=""):
+        return events.save(con, None, tag=tag, person_id=pid, date_text=when, note=note, kind=kind, place=place)
+
+    event(ben, "IMMI", "1910", "came over on the Lusitania", place="New York")
+    event(ben, "MILI", "1917", "Private, 70th Engineers")
+    mayor = event(ben, "EVEN", "1931", "elected mayor of Fairview", kind="Office")
+    event(ruth, "EVEN", "1950", "bought the farm on Mill Road, 80 acres", kind="Land")
+    event(joan, "OCCU", "", "", kind="bought a store, which she sold")  # a store isn't land
+    event(max_, "GRAD", "1960", "valedictorian of Fairview High School")
+    event(ruth, "BIRT", "1925")  # a birth is no moment
+    con.execute("INSERT INTO citation(image_id, event_id) VALUES (?, ?)", (chapter, mayor))
+    tom, ann, sam = person(con, "Tom Miller"), person(con, "Ann Baker"), person(con, "Sam Stranger")
+    for a, b, when in ((ruth, tom, "June 1948"), (ben, ann, "1922"), (max_, sam, "1985")):
+        family.add_partner(con, a, b, True, "married")
+        events.save(con, None, tag="MARR", couple=(a, b), date_text=when)
+    con.commit()
+
+    found = moments.collect(con)
+    themes = {t.key: [m["what"] or m["label"] for m in found["by_theme"][t.key]] for t in moments.THEMES}
+    assert themes["immigration"] == ["came over on the Lusitania"]
+    assert themes["service"] == ["Private, 70th Engineers"]
+    assert themes["office"] == ["elected mayor of Fairview"]
+    assert themes["land"] == ["bought the farm on Mill Road, 80 acres"]
+    assert themes["honors"] == ["valedictorian of Fairview High School"]
+    weddings = found["by_theme"]["weddings"]  # her mother's, then her grandfather's (closest first); not her cousin's
+    assert [m["year"] for m in weddings] == [1948, 1922]
+    assert weddings[0]["kin"] == "mother" and weddings[1]["kin"] == "grandfather"
+    service = found["by_theme"]["service"][0]
+    assert service["war"] == "World War I" and service["kin"] == "grandfather" and service["line"]
+    assert found["by_theme"]["office"][0]["paper"] == {"id": chapter, "title": "The Bakers", "page": 2}
+    # the timeline: oldest first, by century and decade; Emma's own line leaves her aunt and cousin out
+    eras = moments.timeline(found)
+    assert [e["century"] for e in eras] == [19] and eras[0]["decades"][0]["decade"] == 1910
+    line = [m["names"][0] for e in moments.timeline(found, whose=emma, direct=True) for d in e["decades"]
+            for m in d["moments"]]
+    assert "Max Baker" not in line and "Ben Baker" in line
+    # a search names a theme, a war, or words
+    assert moments.search(found, "immigration")[0] == ["immigration"]
+    asked, war = moments.search(found, "World War I")
+    assert asked == ["service"] and [m["what"] for m in war] == ["Private, 70th Engineers"]
+    assert [m["what"] for m in moments.search(found, "mill road")[1]] == ["bought the farm on Mill Road, 80 acres"]
+    assert moments.short_kin("great-great-great-grandfather") == "3× great-grandfather"
+
+    # whose family: Emma's own first (her blood relatives, her cousin too); her husband Luke's, his father's crossing
+    # and his parents' wedding; or everyone's
+    luke, carl, rose = person(con, "Luke Fisher"), person(con, "Carl Fisher"), person(con, "Rose Fisher")
+    family.add_partner(con, emma, luke, True, "married")
+    family.add_parent(con, luke, carl)
+    family.add_parent(con, luke, rose)
+    family.add_partner(con, carl, rose, True, "married")
+    events.save(con, None, tag="MARR", couple=(carl, rose), date_text="1928")
+    event(carl, "IMMI", "1905", "came over from Bremen")
+    con.commit()
+    found = moments.collect(con)
+    assert [(r["id"], r["kind"]) for r in found["lines"]] == [(emma, "you"), (luke, "partner")]
+    assert moments.default_line(found) == emma
+
+    def names(**how):
+        return {n for e in moments.timeline(found, **how) for d in e["decades"] for m in d["moments"] for n in m["names"]}
+
+    assert "Max Baker" in names(whose=emma) and "Carl Fisher" not in names(whose=emma)
+    assert {"Carl Fisher", "Rose Fisher"} <= names(whose=luke) and "Ben Baker" not in names(whose=luke)
+    assert {"Carl Fisher", "Ben Baker", "Max Baker"} <= names()
+
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    page = client.get("/historical").text
+    assert "Moments from the family history" in page and "came over on the Lusitania" in page
+    assert f'href="/historical/{chapter}#page-2"' in page  # the mayor's moment leads to his page of the chapter
+    assert "Told in The Bakers" in page and "your grandfather" in page and "World War I" in page
+    assert 'class="timeline-teaser"' in page and "1910–1960" in page
+    one = client.get("/historical/moments/office").text
+    assert "elected mayor of Fairview" in one and 'aria-current="true">Public service' in one
+    assert client.get("/historical/moments/nothing").status_code == 404
+    timeline = client.get("/historical/timeline").text
+    assert "The 1900s" in timeline and "1910s" in timeline and "came over on the Lusitania" in timeline
+    assert "came over from Bremen" not in timeline  # her own family first
+    assert f'href="/historical/timeline?whose={emma}" aria-current="true"' in timeline
+    assert ">Luke's family</a>" in timeline and "Direct line only" in timeline
+    theirs = client.get(f"/historical/timeline?whose={luke}").text
+    assert "came over from Bremen" in theirs and "Lusitania" not in theirs
+    everyone = client.get("/historical/timeline?whose=all").text
+    assert "came over from Bremen" in everyone and "Lusitania" in everyone and "direct=1" not in everyone
+    assert "valedictorian" not in client.get("/historical/timeline?line=1").text  # the old address: her direct line
+    assert "came over from Bremen" not in client.get("/historical/timeline?whose=99999").text  # not one of hers
+    narrowed = client.get("/historical/timeline?theme=land").text
+    assert "bought the farm on Mill Road" in narrowed and "Lusitania" not in narrowed
+    searched = client.get("/historical?q=immigration").text
+    assert 'id="searched-h">Immigration' in searched and "came over on the Lusitania" in searched

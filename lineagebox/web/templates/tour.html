@@ -8,7 +8,8 @@
 {% if keep %}<p class="hint">{% trans %}Not saved yet: Keep as a tour puts it on the Tours page, where it can be changed and shared.{% endtrans %}</p>{% endif %}
 {% if from_whom %}<p class="note">{% trans %}{{ from_whom }} shared this tour with you: you see its photos as it shows them to {{ from_whom }}.{% endtrans %}</p>{% endif %}
 <p class="tour-actions">
-  {%- if slides %}<button type="button" class="primary" data-play="#slides" data-seconds="{{ tour.spec.seconds }}" data-key="p" data-key-label="{{ _('Play the slideshow') }}">{% trans %}▶ Play{% endtrans %}</button>{% endif %}
+  {%- if slides %}<button type="button" class="primary" data-play="#slides" data-seconds="{{ tour.spec.seconds }}" data-key="p" data-key-label="{{ _('Play the slideshow') }}">{% trans %}▶ Play{% endtrans %}</button>
+  <a class="button quiet" href="/music" title="{{ _('The music behind slideshows: add your own') }}">{% trans %}♪ Music{% endtrans %}</a>{% endif %}
   {%- if keep %}<button type="button" data-api="/api/tours" data-body='{{ keep|tojson }}' data-busy="{{ _('Keeping…') }}">{% trans %}Keep as a tour{% endtrans %}</button>{% endif %}
   {%- if images and tour.id %}<a class="button quiet" href="/download/tour/{{ tour.id }}" download>{% trans %}Download all{% endtrans %}</a>{% endif %}
   {%- if images and tour.id %}<a class="button quiet" href="/photo-frame?tour={{ tour.id }}" title="{{ _('Full screen, a photo at a time, for a tablet or TV') }}">{% trans %}As a photo frame{% endtrans %}</a>{% endif %}
@@ -42,4 +43,5 @@
 </details>
 {% endif %}
 <script type="application/json" id="slides">{{ slides|tojson }}</script>
+{%- if slideshow_music is defined %}<script type="application/json" id="slideshow-music">{{ slideshow_music()|tojson }}</script>{% endif %}
 {% endblock %}

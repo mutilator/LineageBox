@@ -3,11 +3,12 @@
 {%- if papers %}
 <section class="panel person-papers" aria-labelledby="person-papers-h">
   <h2 id="person-papers-h">{% trans %}Papers{% endtrans %} <small>{{ papers|length }}</small></h2>
+  <p><a href="/historical/person/{{ person_id }}">{% trans %}See them in Historical, by part of their life{% endtrans %}</a></p>
   <ul class="papers">
     {%- for p in papers %}
     <li>
-      <a class="paper-card" href="/historical/{{ p.id }}">
-        <img src="/t/{{ p.sha256 }}" alt="" loading="lazy" width="80" height="104">
+      <a class="paper-card" href="/historical/{{ p.id }}{% if p.at %}#page-{{ p.at[0] }}{% endif %}">
+        <img src="/t/{{ p.cover or p.sha256 }}" alt="" loading="lazy" width="80" height="104">
         <span class="paper-what">
           <span class="paper-title">{{ p.title }}</span>
           <span class="meta">{{ p.kind }}{% if p.written %} · {{ p.written }}{% endif %}
@@ -15,7 +16,8 @@
             {%- elif p.how == "received" %} · {% trans %}written to them{% endtrans %}
             {%- elif p.how == "about" or p.how == "record" %} · {% trans %}about them{% endtrans %}
             {%- elif p.how == "shown" %} · {% trans %}they are in it{% endtrans %}
-            {%- else %} · {% trans %}names them{% endtrans %}{% endif %}</span>
+            {%- else %} · {% trans %}names them{% endtrans %}{% endif %}
+            {%- if p.at %} · {% trans count=p.at|length, pages=p.label %}page {{ pages }}{% pluralize %}pages {{ pages }}{% endtrans %}{% endif %}</span>
           {%- if p.summary %}<span class="hint">{{ p.summary }}</span>{% endif %}
         </span>
       </a>

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{#- Everyone the papers are about, by, to or name (routes/historical.py historical_people): A to Z by surname, with
+    what they are to the viewer and how many papers each; a name typed narrows it #}
+{% block title %}{% trans %}People in the papers{% endtrans %}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="/historical">{% trans %}Historical{% endtrans %}</a></p>
+<h1>{% trans %}People in the papers{% endtrans %}</h1>
+{% include "_historical_nav.html" %}
+<form class="historical-search" action="/historical/people" role="search">
+  <label class="vh" for="people-q">{% trans %}Find someone by name{% endtrans %}</label>
+  <input id="people-q" type="search" name="q" value="{{ q }}" placeholder="{{ _('A name') }}" maxlength="80">
+  <button type="submit">{% trans %}Find{% endtrans %}</button>
+</form>
+<p class="meta">{% if q %}{% trans shown=shown|number, total=total|number %}{{ shown }} of {{ total }} people{% endtrans %} · <a href="/historical/people">{% trans %}everyone{% endtrans %}</a>
+  {%- else %}{% trans count=total, n=total|number %}{{ n }} person{% pluralize %}{{ n }} people{% endtrans %}{% endif %}
+  {%- if nobody %} · <a href="/historical?nobody=1">{% trans count=nobody, n=nobody|number %}{{ n }} document not linked to anyone yet{% pluralize %}{{ n }} documents not linked to anyone yet{% endtrans %}</a>{% endif %}</p>
+
+{%- if groups|length > 1 %}
+<nav class="letter-index" aria-label="{{ _('Surnames') }}">
+  {%- for letter in groups %}<a href="#letter-{{ letter }}">{{ letter }}</a>{% endfor %}
+</nav>
+{%- endif %}
+
+{% for letter, rows in groups.items() %}
+<section class="people-letter" id="letter-{{ letter }}" aria-labelledby="letter-{{ letter }}-h">
+  <h2 id="letter-{{ letter }}-h">{{ letter }}</h2>
+  <ul class="people-rows">
+    {%- for p in rows %}
+    {%- set k = kin.get(p.id) %}
+    <li><a href="/historical/person/{{ p.id }}">{{ p.name }}</a>
+      <span class="meta">{{ p.years }}{% if p.years and (k or p.id == me) %} · {% endif %}{% if p.id == me %}{% trans %}you{% endtrans %}{% elif k %}{% trans kin=k %}your {{ kin }}{% endtrans %}{% endif %}
+        · {% trans count=p.count, n=p.count|number %}{{ n }} document{% pluralize %}{{ n }} documents{% endtrans %}</span></li>
+    {%- endfor %}
+  </ul>
+</section>
+{% endfor %}
+{% if q and not groups %}<p class="note">{% trans %}No one in the papers has that name.{% endtrans %}</p>{% endif %}
+{% endblock %}

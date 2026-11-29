@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{#- The family's moments along the years (routes/historical.py historical_timeline, moments.timeline): a century at a
+    time, a decade under it, each moment a line leading to the page that tells it; every kind or one; the viewer's own
+    family (by default), a partner's or a parent's side, or everyone's; and of those, the direct line alone #}
+{% block title %}{% trans %}The family's timeline{% endtrans %}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="/historical">{% trans %}Historical{% endtrans %}</a></p>
+<h1>{% trans %}The family's timeline{% endtrans %}</h1>
+{% include "_historical_nav.html" %}
+<p class="meta">{% trans %}The great moments of the family history in the years they happened: crossing to a new
+country, serving in a war, holding an office, buying the land, honors, and the weddings of your own line.{% endtrans %}</p>
+
+<div class="search-chips timeline-filter" role="group" aria-label="{{ _('Which kind') }}">
+  <a class="search-chip" href="{{ link(theme='') }}"{% if not theme %} aria-current="true"{% endif %}>{% trans %}Every kind{% endtrans %}</a>
+  {%- for t, n in themes %}
+  <a class="search-chip" href="{{ link(theme=t.key) }}"{% if theme == t.key %} aria-current="true"{% endif %}>{{ _(t.title) }}</a>
+  {%- endfor %}
+</div>
+{%- if lines %}
+<div class="search-chips timeline-filter timeline-lines" role="group" aria-labelledby="whose-h">
+  <span class="meta" id="whose-h">{% trans %}Whose family:{% endtrans %}</span>
+  {%- for r in lines %}
+  {%- set first = r.name.split()[0] if r.name.split() else r.name %}
+  <a class="search-chip" href="{{ link(whose=r.id|string) }}"{% if whose == r.id %} aria-current="true"{% endif %} title="{% if r.kind == 'you' %}{{ _('Your blood relatives: your ancestors and everyone descended from them') }}{% else %}{% trans name=r.name %}{{ name }}'s blood relatives: their ancestors and everyone descended from them{% endtrans %}{% endif %}">
+    {%- if r.kind == "you" %}{% trans %}Your family{% endtrans %}
+    {%- elif r.kind == "partner" %}{% trans name=first %}{{ name }}'s family{% endtrans %}
+    {%- elif r.kind == "father" %}{% trans %}Your father's side{% endtrans %}
+    {%- elif r.kind == "mother" %}{% trans %}Your mother's side{% endtrans %}
+    {%- else %}{% trans name=first %}{{ name }}'s side{% endtrans %}{% endif %}</a>
+  {%- endfor %}
+  <a class="search-chip" href="{{ link(whose='all') }}"{% if whose is none %} aria-current="true"{% endif %} title="{{ _('Everyone in the family tree you see') }}">{% trans %}Everyone{% endtrans %}</a>
+  {%- if whose is not none %}
+  <a class="search-chip{% if direct %} on{% endif %}" href="{{ link(direct='' if direct else '1') }}"{% if direct %} aria-current="true"{% endif %} title="{{ _('Only the direct line: parents, grandparents and further back, and those they married') }}">{% trans %}Direct line only{% endtrans %}</a>
+  {%- endif %}
+</div>
+{%- endif %}
+
+{%- if eras|length > 1 %}
+<nav class="era-index" aria-label="{{ _('Centuries') }}">
+  {%- for era in eras %}<a href="#era-{{ era.century }}">{{ era.century * 100 }}s</a>{% endfor %}
+</nav>
+{%- endif %}
+
+{% for era in eras %}
+<section class="era" id="era-{{ era.century }}" aria-labelledby="era-{{ era.century }}-h">
+  <h2 id="era-{{ era.century }}-h">{% trans century=era.century * 100 %}The {{ century }}s{% endtrans %}</h2>
+  {%- for d in era.decades %}
+  <div class="decade">
+    <h3 class="decade-h">{{ d.decade }}s</h3>
+    <ol class="tl-moments">
+      {%- for m in d.moments %}
+      <li class="tl-moment">
+        <a href="{{ m.href }}">
+          <span class="tl-year">{{ m.year }}</span>
+          <span class="tl-text"><b>{{ m.names|join(" & ") }}</b>
+            {%- if m.kin == "you" %} <span class="meta">({% trans %}you{% endtrans %})</span>
+            {%- elif m.kin %} <span class="meta">({% trans kin=m.kin %}your {{ kin }}{% endtrans %})</span>{% endif %}:
+            {{ m.label }}{% if m.war %} · {{ m.war }}{% endif %}{% if m.what %}: {{ m.what }}{% endif %}
+            {%- if m.place %} <span class="meta">· {{ m.place }}</span>{% endif %}</span>
+          {%- if m.paper %}<span class="tl-source" title="{% trans title=m.paper.title %}Told in {{ title }}{% endtrans %}">{% trans %}read{% endtrans %}</span>{% endif %}
+        </a>
+      </li>
+      {%- endfor %}
+    </ol>
+  </div>
+  {%- endfor %}
+</section>
+{% endfor %}
+{% if not eras %}
+<p class="note">{% trans %}No moment with a date yet. These come from the life events in the family tree, such as
+those a family tree program's file brings in, and the documents that tell them.{% endtrans %}</p>
+{% endif %}
+{% endblock %}

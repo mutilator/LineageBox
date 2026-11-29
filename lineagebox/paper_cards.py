@@ -221,15 +221,26 @@ def _link_people(con: sqlite3.Connection, paper_id: int, named: list) -> None:
             if pid in seen and (seen[pid][2] == "auto" or rank[seen[pid][1]] <= rank[role]):
                 continue
             seen[pid] = (name, role, state)
-    con.executemany("""INSERT INTO paper_person(paper_id, person_id, role, name, state, at) VALUES (?, ?, ?, ?, ?, ?)
-                       ON CONFLICT(paper_id, person_id) DO NOTHING""",
-                    ((paper_id, pid, role, name, state, clock.now()) for pid, (name, role, state) in seen.items()))
+    theirs = dict(con.execute("SELECT id, name FROM person WHERE id IN (SELECT value FROM json_each(?))",
+                              (json.dumps(sorted(seen)),)).fetchall())
+    con.executemany("""INSERT INTO paper_person(paper_id, person_id, role, name, state, at, pages)
+                       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(paper_id, person_id) DO NOTHING""",
+                    ((paper_id, pid, role, name, state, clock.now(), _pages(con, paper_id, name, theirs.get(pid)))
+                     for pid, (name, role, state) in seen.items()))
+
+
+def _pages(con: sqlite3.Connection, paper_id: int, *names) -> str | None:
+    """The pages of a paper of several that name someone, as written or by their own name (JSON), for their link to
+    open it there; None when it is one page, or no page has the name as it is written."""
+    found = historical.pages_naming(con, paper_id, names)
+    return json.dumps(found) if found else None
 
 
 def people(con: sqlite3.Connection, paper_id: int) -> list[dict]:
-    """Who a paper names, as linked: [{person_id, name (theirs), as_written, role, state}], linked ones first."""
+    """Who a paper names, as linked: [{person_id, name (theirs), as_written, role, state, pages (JSON, or None: the
+    whole paper)}], linked ones first."""
     return [dict(r) for r in con.execute(f"""
-        SELECT x.person_id, p.name, x.name AS as_written, x.role, x.state, {LIFE}
+        SELECT x.person_id, p.name, x.name AS as_written, x.role, x.state, x.pages, {LIFE}
         FROM paper_person x JOIN person p ON p.id = x.person_id WHERE x.paper_id = ? AND x.state != 'not'
         ORDER BY x.state = 'suggested', CASE x.role WHEN 'about' THEN 0 WHEN 'wrote' THEN 1 WHEN 'received' THEN 2
                                                     ELSE 3 END, p.name""", (paper_id,))]

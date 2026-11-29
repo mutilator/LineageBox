@@ -21,8 +21,8 @@ import httpx
 from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
-from lineagebox import (__version__, access, accounts, activity, cleanup, db, events, i18n, settings, speech, tours,
-                        updates)
+from lineagebox import (__version__, access, accounts, activity, apps, cleanup, db, events, i18n, settings, speech,
+                        tours, updates)
 from lineagebox.config import Config
 from lineagebox.web import help as page_help
 from lineagebox.web import tiles
@@ -107,6 +107,8 @@ class Site:
         self.look_tries = accounts.Limiter(40, 3600)  # "Look for faces again" per member in an hour: 10-15 s CPU each
         # passkeys: sign-ins started, and admins' links tried, per address in 15 minutes (routes/passkeys.py)
         self.passkey_tries = accounts.Limiter(30, 900)
+        # apps (apps.py): registered, and codes and refresh tokens traded, per address in an hour (routes/connect.py)
+        self.app_tries = accounts.Limiter(60, 3600)
         self.passkey_used: dict[str, float] = {}  # challenges signed in with, until they are too old to be used
         # What a Google or passkey sign-in keeps until the browser comes back is in a cookie of its own, signed with
         # this (seal): nothing is kept here, so starting sign-ins by the thousand turns nobody else away. A restart
@@ -166,6 +168,25 @@ class Site:
             return None
         self.kept.put(key, dict(row), generation)
         return dict(row)
+
+    def app_token(self, request: Request, now: Config) -> dict | None:
+        """The grant and account of the app's token the request comes with (Authorization: Bearer), if it is good
+        (apps.token_account). Looked up on every call, so a token taken back stops at once."""
+        kind, _, token = request.headers.get("authorization", "").partition(" ")
+        if kind.lower() != "bearer" or not token.strip():
+            return None
+        with self.own_con() as c:
+            return apps.token_account(c, token.strip(), now.accounts_enabled,
+                                      request.client.host if request.client else "")
+
+    @staticmethod
+    def token_challenge(request: Request) -> str:
+        """The WWW-Authenticate an app is turned away with: where to read how to sign in (RFC 9728), which an MCP
+        client follows to the sign-in page."""
+        base = f"{request.url.scheme}://{request.headers.get('host', '')}"
+        where = "/.well-known/oauth-protected-resource" + ("/mcp" if request.url.path == "/mcp" else "")
+        bad = ', error="invalid_token"' if request.headers.get("authorization") else ""
+        return f'Bearer resource_metadata="{base}{where}"{bad}'
 
     def seal(self, data: dict) -> str:
         """data (JSON's kinds), and when it was sealed, as a cookie's value that comes back as it was or not at all."""

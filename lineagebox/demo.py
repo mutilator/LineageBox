@@ -51,7 +51,11 @@ CLOSED = frozenset({
     "/api/passkeys/{passkey_id}/rename", "/api/passkeys/{passkey_id}/remove",
     "/api/accounts/{account_id}/invite", "/api/accounts/{account_id}/invite/cancel",
     "/api/shares", "/api/stories", "/settings/codes", "/api/ai/models",
+    "/mcp", "/connected-apps", "/api/music",
 })
+# ... and every address under these: the API and the apps let in to it (routes/api.py, routes/connect.py), another
+# way in that a visitor would keep past a reset
+CLOSED_UNDER = ("/api/v1/", "/oauth/", "/api/oauth/", "/api/connected-apps/", "/.well-known/oauth-")
 # what an admin is told is off here, but for looking (GET): changing how this copy runs (settings, accounts, HTTPS,
 # updates, backups, photo frames, watched folders), asking the AI services, and reading papers with the AI
 LOCKED = frozenset({
@@ -88,7 +92,8 @@ def forced(cfg: Config) -> dict:
 
 def closed(cfg: Config, path: str, method: str) -> bool:
     """Whether a route is off for this request (app.route_gate): CLOSED always, LOCKED but for looking."""
-    return cfg.demo_enabled and (path in CLOSED or (path in LOCKED and method not in ("GET", "HEAD")))
+    return cfg.demo_enabled and (path in CLOSED or path.startswith(CLOSED_UNDER)
+                                 or (path in LOCKED and method not in ("GET", "HEAD")))
 
 
 # ---- what an admin is shown ----------------------------------------------------------------------------------------

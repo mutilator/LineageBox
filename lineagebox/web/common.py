@@ -114,9 +114,17 @@ _NOT_PAGES = ("/api/", "/t/", "/t2/", "/p/", "/frame/", "/face/", "/play/", "/or
 def public_path(path: str) -> bool:
     """What anyone may reach before signing in: the sign-in page and Google's way back, the stylesheet and script,
     and the health check; and what a phone installing the site asks for on its own, without its cookie (the web
-    manifest and the service worker, routes/phone.py); and a demo's photo for link previews (demo.py)."""
-    return (path in ("/signin", "/healthz", "/manifest.webmanifest", "/sw.js", "/demo-preview.jpg")
-            or path.startswith(("/auth/", "/static/")))
+    manifest and the service worker, routes/phone.py); and a demo's photo for link previews (demo.py); and what an
+    app asks before anyone has let it in (routes/connect.py: how to sign it in, registering, its code for tokens)."""
+    return (path in ("/signin", "/healthz", "/manifest.webmanifest", "/sw.js", "/demo-preview.jpg", "/oauth/register",
+                     "/oauth/token")
+            or path.startswith(("/auth/", "/static/", "/.well-known/oauth-")))
+
+
+def api_path(path: str) -> bool:
+    """The API's and the MCP endpoint's addresses (routes/api.py): answered for an app's token only, never for a
+    browser's session, so no other site's page can make a signed-in browser use them."""
+    return path.startswith("/api/v1/") or path == "/mcp"
 
 
 def is_page(path: str) -> bool:
@@ -432,7 +440,8 @@ def merge_spec(w, v: access.Viewer, *person_ids):
                         ("external_id", f"person_id {among}", (ids,)), ("access_rule", f"person_id {among}", (ids,)),
                         ("account", f"person_id {among}", (ids,)), ("settings", "key = 'me'", ()),
                         ("tour", f"id {among}", (tours["tour"],)), ("tour_type", f"id {among}", (tours["tour_type"],)),
-                        ("story", f"person_id {among}", (ids,))]  # recorded stories about them (stories.py)
+                        ("story", f"person_id {among}", (ids,)),  # recorded stories about them (stories.py)
+                        ("paper_person", f"person_id {among}", (ids,))]  # the papers they are linked to
 
 
 def document_spec(image_id: int):
@@ -441,6 +450,24 @@ def document_spec(image_id: int):
     return lambda new: [("document", "image_id = ?", (image_id,)), ("citation", "image_id = ?", (image_id,)),
                         ("paper_page", "paper_id = ?", (image_id,)), ("paper_check", "image_id = ?", (image_id,)),
                         ("image", "id = ? OR page_of = ?", (image_id, image_id))]
+
+
+def paper_spec(paper_id: int, image_ids=()):
+    """What a change to a paper may touch, for Undo: the papers and their pages, the photos' page marks and the
+    citations that pass from a paper put into another."""
+    ids = json.dumps(sorted({paper_id, *image_ids}))
+    every = "SELECT value FROM json_each(?)"
+    return lambda new: [("document", f"image_id IN ({every})", (ids,)),
+                        ("paper_page", f"paper_id IN ({every}) OR image_id IN ({every})", (ids, ids)),
+                        ("image", f"id IN ({every}) OR page_of = ?", (ids, paper_id)),
+                        ("paper_check", f"image_id IN ({every})", (ids,)),
+                        ("citation", f"image_id IN ({every})", (ids,)),
+                        ("paper_person", f"paper_id IN ({every})", (ids,))]  # who is on its pages, which move
+
+
+def paper_people_spec(paper_id: int):
+    """What saying who a paper names may touch, for Undo: its links to people (paper_cards.py)."""
+    return lambda new: [("paper_person", "paper_id = ?", (paper_id,))]
 
 
 def cert_name(cert, allowed_hosts, host: str) -> str:

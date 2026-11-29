@@ -18,7 +18,11 @@
   {%- if video.polled %}<span data-reload-page hidden></span>{% endif %}
   <p class="note">{% trans %}The video couldn't be made{% endtrans %}{% if viewer.admin and made.message %} ({{ made.message }}){% endif %}{% trans %}. Try again, or ask an admin.{% endtrans %}</p>
   {%- endif %}
-  <button type="button" data-api="{{ ask }}" data-busy="{{ _('Asking…') }}" title="{{ _('The slideshow as one video file (its photos, words and videos), to send to someone') }}">{% trans %}Save as a video{% endtrans %}</button>
+  <form class="inline-facts video-ask" data-api="{{ ask }}" data-busy="{{ _('Asking…') }}">
+    <button type="submit" title="{{ _('The slideshow as one video file (its photos, words and videos), to send to someone') }}">{% trans %}Save as a video{% endtrans %}</button>
+    <label><input type="checkbox" name="music" value="true" checked> {% trans %}with music{% endtrans %}</label>
+    <input type="hidden" name="asked" value="true">
+  </form>
   <span class="hint inline">{% trans most_minutes=video.most_minutes %}One file to send, up to {{ most_minutes }} minutes long. Making it takes a few minutes;
     this page says when it is ready.{% endtrans %}</span>
 {%- endif %}

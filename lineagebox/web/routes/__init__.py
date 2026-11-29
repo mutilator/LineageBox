@@ -15,6 +15,8 @@ from lineagebox.web.routes import language  # the language picked in this browse
 from lineagebox.web.routes import reorganize  # the photo folders moved into year and month folders
 from lineagebox.web.routes import private  # Cleanup → Private papers: identity cards, tax forms and the like to hide
 from lineagebox.web.routes import historical  # the family's historical papers: letters, certificates, deeds
+from lineagebox.web.routes import api, connect  # the API and MCP endpoint for apps, and letting apps in
+from lineagebox.web.routes import music  # the music behind slideshows
 
 MODULES = (browse, details, places, gedcom, reading, family, tours, faces, naming, cleanup,
            photos, comments, folders, status, settings, files, uploads, sharing, home, signin, passkeys, accounts,
@@ -24,3 +26,5 @@ MODULES += (first_run,)
 MODULES += (language,)
 MODULES += (reorganize,)
 MODULES += (historical,)
+MODULES += (music,)
+MODULES = (api, connect) + MODULES  # first: no other route may take an /api/v1/ address

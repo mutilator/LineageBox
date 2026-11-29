@@ -1,0 +1,20 @@
+{#- One moment from the family history (moments.py, routes/historical.py _shown): who and what they are to the viewer,
+    the year and what it was, and where; it leads to the page of the paper that tells it, else to the person's page #}
+<li class="moment">
+  <a class="moment-card" href="{{ m.href }}">
+    <span class="moment-top">
+      {%- if m.face %}<img class="moment-face" src="/face/{{ m.face }}" alt="" loading="lazy" width="40" height="40">
+      {%- else %}<span class="moment-face ph" aria-hidden="true">{{ m.names[0][:1] }}</span>{% endif %}
+      <span class="moment-who">
+        <span class="moment-name">{{ m.names|join(" & ") }}</span>
+        {%- if m.kin == "you" %}<span class="meta">{% trans %}you{% endtrans %}</span>
+        {%- elif m.kin %}<span class="meta">{% trans kin=m.kin %}your {{ kin }}{% endtrans %}</span>{% endif %}
+      </span>
+    </span>
+    <span class="moment-label">{% if m.year %}<span class="moment-year">{{ m.year }}</span> {% endif %}{{ m.label }}{% if m.war %} · {{ m.war }}{% endif %}</span>
+    {%- if m.what %}<span class="moment-what">{{ m.what }}</span>{% endif %}
+    {%- set when = m.date if m.date and m.date != m.year|string else "" %}
+    {%- if when or m.place %}<span class="meta">{{ when }}{% if when and m.place %} · {% endif %}{{ m.place }}</span>{% endif %}
+    {%- if m.paper %}<span class="moment-source">{% trans title=m.paper.title %}Told in {{ title }}{% endtrans %}</span>{% endif %}
+  </a>
+</li>

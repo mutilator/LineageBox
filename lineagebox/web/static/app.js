@@ -853,10 +853,70 @@ document.addEventListener("click", (e) => {
   if (play) playTour(JSON.parse(document.querySelector(play.dataset.play).textContent), Number(play.dataset.seconds) || 5);
 });
 
+// Slideshow music (music.py): the tracks the page lists (#slideshow-music), in a random order, one after another and
+// round again, quieter while a video plays its own sound. Muted in this browser while someone wants it so (the
+// player's ♪ button, or m), for every slideshow after.
+const MUSIC_MUTED = "lineagebox-music-muted";
+const MUSIC_VOLUME = 0.6;
+
+function slideshowMusic() {
+  let tracks = [];
+  try { tracks = JSON.parse(document.getElementById("slideshow-music")?.textContent || "[]"); } catch {}
+  if (!tracks.length) return null;
+  const shuffle = () => {
+    const out = [...tracks];
+    for (let k = out.length - 1; k > 0; k--) {
+      const j = Math.floor(Math.random() * (k + 1));
+      [out[k], out[j]] = [out[j], out[k]];
+    }
+    return out;
+  };
+  let order = shuffle(), at = 0, failed = 0, playing = false;
+  const audio = new Audio();
+  audio.volume = MUSIC_VOLUME;
+  let muted = false;
+  try { muted = localStorage.getItem(MUSIC_MUTED) === "1"; } catch {}
+  audio.muted = muted;
+  const load = () => { audio.src = order[at].url; if (playing) audio.play().catch(() => {}); };
+  const next = () => {
+    at += 1;
+    if (at >= order.length) { order = shuffle(); at = 0; }
+    load();
+  };
+  audio.addEventListener("ended", () => { failed = 0; next(); });
+  audio.addEventListener("error", () => { if (++failed < tracks.length) next(); });  // one that won't play: the next
+  load();
+  return {
+    play() { playing = true; audio.play().catch(() => {}); },
+    pause() { playing = false; audio.pause(); },
+    quieter(on) { audio.volume = on ? MUSIC_VOLUME / 5 : MUSIC_VOLUME; },
+    stop() { playing = false; audio.pause(); audio.removeAttribute("src"); audio.load(); },
+    get muted() { return muted; },
+    toggle() {
+      muted = !muted;
+      audio.muted = muted;
+      try { localStorage.setItem(MUSIC_MUTED, muted ? "1" : "0"); } catch {}
+      return muted;
+    },
+  };
+}
+
+// The ♪ button of a player: music on or off, as it says and shows (pressed: off).
+function musicButton(button, player) {
+  const said = () => {
+    button.setAttribute("aria-pressed", player.muted ? "true" : "false");
+    button.setAttribute("aria-label", player.muted ? t("Music off") : t("Music on"));
+    button.classList.toggle("off", player.muted);
+  };
+  said();
+  return () => { player.toggle(); said(); };
+}
+
 function playTour(slides, seconds) {
   let i = 0;
   let paused = false;
   let timer;
+  const music = slideshowMusic();
   const opener = document.activeElement;
   const box = document.createElement("dialog");
   box.className = "player";
@@ -865,11 +925,13 @@ function playTour(slides, seconds) {
     <div class="controls"><button type="button" data-act="prev" aria-label="${attrText(t("Previous photo"))}" title="${attrText(t("Previous photo (←)"))}">‹</button>
     <button type="button" data-act="pause" aria-label="${attrText(t("Pause"))}" title="${attrText(t("Pause or go on (space)"))}">❚❚</button>
     <button type="button" data-act="next" aria-label="${attrText(t("Next photo"))}" title="${attrText(t("Next photo (→)"))}">›</button><span class="count"></span>
+    ${music ? `<button type="button" class="music-mute" data-act="mute" title="${attrText(t("Music on or off (m), in this browser"))}">♪</button>` : ""}
     <button type="button" data-act="close" aria-label="${attrText(t("Close the slideshow"))}" title="${attrText(t("Close the slideshow (Esc)"))}">×</button></div>`;
   document.body.append(box);
   box.showModal();  // the page behind it can't be reached until it closes
   const stage = box.querySelector(".slide");
   const pauseButton = box.querySelector('[data-act="pause"]');
+  const mute = music ? musicButton(box.querySelector('[data-act="mute"]'), music) : () => {};
   pauseButton.focus();
 
   // a photo shows for the tour's seconds; a video plays to its end (or, one that can't be played, for those seconds)
@@ -888,6 +950,7 @@ function playTour(slides, seconds) {
       media.addEventListener("error", () => { if (!paused) timer = setTimeout(next, seconds * 1000); });
     }
     stage.replaceChildren(media);
+    music?.quieter(Boolean(s.video));  // a video's own sound over the music
     box.querySelector(".words").textContent = s.caption || "";
     box.querySelector(".when").textContent = s.when;
     box.querySelector(".who").textContent = s.people;
@@ -913,10 +976,12 @@ function playTour(slides, seconds) {
     pauseButton.setAttribute("aria-label", paused ? t("Play") : t("Pause"));
     const video = stage.querySelector("video");
     if (video) paused ? video.pause() : video.play();
+    if (music) paused ? music.pause() : music.play();
     schedule();
   };
   const close = () => {
     clearTimeout(timer);
+    music?.stop();
     document.removeEventListener("keydown", keys, true);
     document.removeEventListener("fullscreenchange", left);
     if (document.fullscreenElement) document.exitFullscreen();
@@ -929,6 +994,7 @@ function playTour(slides, seconds) {
     else if (e.key === "ArrowRight") next();
     else if (e.key === "ArrowLeft") prev();
     else if (e.key === " ") setPaused(!paused);
+    else if (e.key === "m" && music) mute();
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -941,10 +1007,12 @@ function playTour(slides, seconds) {
     if (act === "prev") prev();
     else if (act === "next") next();
     else if (act === "pause") setPaused(!paused);
+    else if (act === "mute") mute();
     else if (act === "close") close();
   });
   box.requestFullscreen?.().then(() => document.addEventListener("fullscreenchange", left), () => {});
   show();
+  music?.play();  // Play was pressed: browsers let sound start now
 }
 
 // Tags page: the list follows the filter box as you type.
@@ -1595,6 +1663,26 @@ document.querySelectorAll("[data-upload]").forEach((zone) => {
     else [...e.dataTransfer.files].forEach((f) => add(f, f.name));
   });
   addEventListener("beforeunload", (e) => { if (left) e.preventDefault(); });  // leaving mid-upload asks first
+});
+
+// Slideshow music (music.html): each track picked goes as a request's body of its own, one after another.
+document.getElementById("music-upload")?.addEventListener("click", async () => {
+  const files = [...document.getElementById("music-file").files], note = document.getElementById("music-note");
+  if (!files.length) { note.textContent = t("Pick a file first."); return; }
+  for (const [n, file] of files.entries()) {
+    note.textContent = t("Adding {name} ({n} of {count})…", { name: file.name, n: n + 1, count: files.length });
+    let r, result = {};
+    try {
+      r = await fetch(`/api/music?name=${encodeURIComponent(file.name)}`, {
+        method: "POST", body: file, headers: { "X-Requested-With": "lineagebox", "Content-Type": "application/octet-stream" } });
+      try { result = JSON.parse(await r.text()); } catch {}
+    } catch {
+      note.textContent = t("The file didn't get through: check the connection and try again.");
+      return;
+    }
+    if (!r.ok) { note.textContent = result.detail || t("That didn't work ({status}).", { status: r.status }); return; }
+  }
+  location.reload();
 });
 
 // Family page: a GEDCOM file to bring in goes as the request's body; the matches are then shown for checking.
@@ -3340,6 +3428,7 @@ document.querySelectorAll("[data-years-player]").forEach((box) => {
   function play() {
     playing = true;
     playButton.textContent = playButton.dataset.pauseLabel;
+    music?.play();
     if (at >= years.length - 1) show(0);
     else timer = setTimeout(next, 250);
   }
@@ -3348,6 +3437,16 @@ document.querySelectorAll("[data-years-player]").forEach((box) => {
     clearTimeout(timer);
     timer = null;
     playButton.textContent = playButton.dataset.playLabel;
+    music?.pause();
+  }
+  const music = slideshowMusic(), muteButton = box.querySelector("[data-music-mute]");
+  if (music && muteButton) {
+    muteButton.hidden = false;
+    const mute = musicButton(muteButton, music);
+    muteButton.addEventListener("click", mute);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "m" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.target.closest?.("input, select, textarea")) mute();
+    });
   }
   setFade();
   speed.addEventListener("change", setFade);

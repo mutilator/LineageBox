@@ -7,12 +7,13 @@ from urllib.parse import urlencode
 import pytest
 from fastapi.testclient import TestClient
 
-from lineagebox import access, accounts, catalog, devices, memories, outbox, settings, sharing, tours
+from lineagebox import access, accounts, apps, catalog, devices, memories, outbox, settings, sharing, tours
 from lineagebox import albums, cleanup, comments, documents, face_ages, favorites, historical, life, places, stories
 from lineagebox.web import app as webapp
 from lineagebox.web import common
 from lineagebox.web import site as site_module
 from lineagebox.web.common import from_app
+from lineagebox.web.routes import api as api_routes
 from lineagebox.web.routes import cleanup as cleanup_routes
 from lineagebox.web.routes import naming as naming_routes
 from tests import family_fixture as fx
@@ -112,15 +113,17 @@ def test_every_route_has_a_rule(cfg):
 
 
 # POSTs that come without the app's header, as plain posts that change nothing: the phone's share sheet (which can't
-# add one; it only leads to Upload), and the ticked photos' zip (a form, so the browser saves the file)
-PLAIN_POSTS = {"/upload/shared", "/download"}
+# add one; it only leads to Upload), and the ticked photos' zip (a form, so the browser saves the file); and what an
+# app sends before it is let in (routes/connect.py: registering, its code for its tokens), which no session counts for
+PLAIN_POSTS = {"/upload/shared", "/download", "/oauth/register", "/oauth/token"}
 
 
 def test_every_change_comes_from_the_apps_own_scripts(cfg):
     """Every POST needs X-Requested-With (common._from_app), which a page on another site can't send: so no other
-    site can make a signed-in browser change anything."""
+    site can make a signed-in browser change anything. The API's and MCP's need an app's token instead (api.bearer),
+    which a browser never sends on its own."""
     def needs(dependant):
-        return any(d.call is from_app or needs(d) for d in dependant.dependencies)
+        return any(d.call in (from_app, api_routes.bearer) or needs(d) for d in dependant.dependencies)
     app = webapp.create_app(cfg)
     posts = {r.path: r for r in webapp.all_routes(app) if "POST" in getattr(r, "methods", ())}
     assert len(posts) > 100
@@ -209,9 +212,11 @@ def _urls(app, con, site):
         "name": [r[0] for r in con.execute("SELECT name FROM tag")] + ["nothing"],
         "sha": [r[0] for r in con.execute("SELECT sha256 FROM image")],
         "value": ["gps", "videos", "format/jpeg"], "import_id": [1], "reading_id": [1], "kind": ["papers"], "type_id": ["new", "1"],
+        "theme": ["service", "weddings", "nothing"],
         "part": list(cleanup_routes.COUNTS),
         "event_id": [r[0] for r in con.execute("SELECT id FROM outbox")] + [99999],
         "story_id": [r[0] for r in con.execute("SELECT id FROM story")] + [99999],
+        "track_id": [r[0] for r in con.execute("SELECT id FROM music")] + [99999],
     }
     out = []
     for route in webapp.all_routes(app):
@@ -337,6 +342,99 @@ def test_the_leak_sweep(swept, cfg, con, who):
         spec = {"title": "{person}", "who": {"mode": "person", "person_ids": [pid]}}
         assert c.get(memories.try_href({"spec": spec})).status_code == 404
     assert "/status#storage" not in c.get("/home").text  # how full the disks are is for admins
+
+
+def _holds_nothing_hidden(text: str, url: str, hidden: dict, hank_sam: int) -> None:
+    for sha in hidden["shas"]:
+        assert sha not in text, (url, "a hidden photo's picture")
+    for pid in hidden["people"]:
+        assert not re.search(rf'/person/{pid}\b|"person_id": ?{pid}\b|"id": ?{pid}\b|"people": ?\[[^\]]*\b{pid}\b',
+                             text), (url, pid)
+    for name in hidden["names"]:
+        if name in url or (name == "Hank" and f"{hank_sam}" in url):
+            continue
+        assert not re.search(rf"\b{name}\b", text), (url, name)
+
+
+@pytest.mark.parametrize("who", ["Cora", "Tina"])
+def test_the_api_leak_sweep(swept, cfg, con, who):
+    """A member's app sees what she sees and no more: every address of the API and every tool of the MCP endpoint
+    that looks, with every id there is, and searches for every name."""
+    site = swept
+    hidden = _hidden(site, con, who)
+    token = apps.make_token(con, site["who"][who]["id"], "sweep", "read")
+    c = TestClient(webapp.create_app(cfg), client=LAN)
+    h = {"Authorization": f"Bearer {token}"}
+    hank_sam = site["photos"]["hank_sam.jpg"]
+    urls = [u for u in _urls(c.app, con, site) if u.startswith("/api/v1/")]
+    urls += [f"/api/v1/people?q={n}" for n in fx.PEOPLE] + [
+        "/api/v1/people?q=a&limit=500", "/api/v1/files", "/api/v1/files?limit=500", "/api/v1/papers",
+        "/api/v1/papers?q=farm", "/api/v1/papers?q=sold", "/api/v1/moments", f"/api/v1/moments?q={fx.SECRET}"]
+    c.get("/api/v1/me", headers=h)  # the token's first use is noted now (apps.TOUCH_EVERY), not during the sweep
+    before = _snapshot(con)
+    checked = 0
+    for url in urls:
+        r = c.get(url, headers=h)
+        assert r.status_code < 500, (url, r.status_code, r.text[:300])
+        if r.status_code == 200:
+            checked += 1
+            _holds_nothing_hidden(r.text, url, hidden, hank_sam)
+    assert checked > 10
+    for pid in hidden["people"]:
+        assert c.get(f"/api/v1/people/{pid}", headers=h).status_code == 404
+    for i in hidden["images"]:
+        assert c.get(f"/api/v1/papers/{i}", headers=h).status_code == 404
+    assert c.get("/api/v1/status", headers=h).status_code == 404
+    assert c.get("/api/v1/imports/1", headers=h).status_code == 404
+    calls = [("find_people", {"q": n}) for n in fx.PEOPLE] + [("find_files", {}), ("find_papers", {"q": "farm"}),
+                                                              ("find_moments", {}), ("about", {})]
+    calls += [("get_person", {"person_id": p}) for p in site["people"].values()]
+    calls += [("get_paper", {"paper_id": i}) for i in site["photos"].values()]
+    listed = c.post("/mcp", headers=h, json={"jsonrpc": "2.0", "id": 0, "method": "tools/list"}).json()
+    assert not {"start_import", "merge_people", "worker_status"} & {t["name"] for t in listed["result"]["tools"]}
+    for name, args in calls:
+        r = c.post("/mcp", headers=h, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                            "params": {"name": name, "arguments": args}})
+        assert r.status_code == 200, (name, args, r.text[:300])
+        _holds_nothing_hidden(r.text, f"{name} {json.dumps(args)}", hidden, hank_sam)
+    assert _snapshot(con) == before, "looking changed the catalog"
+
+
+def test_the_api_write_sweep(swept, cfg, con):
+    """A member's app that may make changes is refused every change about what is outside her part of the family,
+    as on the site, and nothing changes."""
+    site = swept
+    p, ph = site["people"], site["photos"]
+    zed, zp, cora = ph["zed.jpg"], p["Zed"], p["Cora"]
+    event = con.execute("SELECT id FROM event WHERE person_id = ?", (zp,)).fetchone()[0]
+    nick = con.execute("SELECT id FROM person_name WHERE person_id = ?", (zp,)).fetchone()[0]
+    paper = con.execute("SELECT image_id FROM document").fetchone()[0]
+    token = apps.make_token(con, site["who"]["Cora"]["id"], "sweep", "write")
+    c = TestClient(webapp.create_app(cfg), client=LAN)
+    h = {"Authorization": f"Bearer {token}"}
+    attempts = [
+        (f"/api/v1/people/{zp}", {"name": "x"}), (f"/api/v1/people/{zp}/names", {"name": "x y", "type": "aka"}),
+        (f"/api/v1/names/{nick}/remove", {}), (f"/api/v1/people/{zp}/events", {"tag": "BIRT", "date": "1900"}),
+        (f"/api/v1/people/{cora}/events", {"tag": "BIRT", "id": event}), (f"/api/v1/events/{event}/remove", {}),
+        (f"/api/v1/people/{cora}/family", {"word": "brother", "other_id": zp}),
+        (f"/api/v1/people/{zp}/family", {"word": "son", "other_id": cora}),
+        ("/api/v1/family/unlink", {"kind": "parent", "a": zp, "b": cora}),
+        ("/api/v1/family/kind", {"child": zp, "parent": cora, "kind": "adopted"}),
+        ("/api/v1/papers", {"image_ids": [zed], "kind": "Letter", "title": "x"}),
+        (f"/api/v1/papers/{paper}", {"title": "x"}), (f"/api/v1/papers/{paper}/pages/1", {"words": "x"}),
+        (f"/api/v1/papers/{paper}/people", {"people": [{"person_id": cora}]}),
+        (f"/api/v1/papers/{paper}/citations", {"person_id": cora}),
+        (f"/api/v1/people/{cora}/events", {"tag": "BIRT", "paper_id": paper}),
+        (f"/api/v1/people/{zp}/merge", {"into": cora}), (f"/api/v1/people/{zp}/remove", {}),
+        ("/api/v1/imports", {"gedcom": "0 HEAD\n0 TRLR\n"}), ("/api/v1/backups", {}),
+    ]
+    c.get("/api/v1/me", headers=h)  # the token's first use is noted now, not during the attempts
+    before = _snapshot(con)
+    for url, body in attempts:
+        r = c.post(url, json=body, headers=h)
+        assert r.status_code in (403, 404, 409), (url, r.status_code, r.text[:200])
+    assert c.post("/api/v1/files?path=x.jpg&into=lib", headers=h, content=b"x").status_code == 403
+    assert _snapshot(con) == before
 
 
 def test_pictures_are_not_kept_by_proxies(site, cfg, con):

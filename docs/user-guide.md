@@ -597,12 +597,49 @@ their page and found by searching, and they stay out of the places for photos: H
 pages, the map, tours and photo frames. Family members see the papers they would see as photos: those about people
 in their part of the family, those they uploaded, and those shared with them.
 
+### Moments and people
+
+A family history can name a thousand people, too many to read through. So the Historical page starts with
+**moments from the family history**, a few of each kind: crossing to a new country and becoming its citizens,
+military service (with the war it was likely in), the weddings of your parents' and grandparents' generations,
+offices people were elected or appointed to, land and farms bought and sold, and honors. Each card says who it was
+and what they are to you, when and where, and what happened; open it to read the page of the paper that tells it.
+**See all** lists every moment of that kind, your own line and closest family first, or the oldest first. Moments
+come from the life events in the family tree (those a family tree program's file brings in, or added on someone's
+page), so they grow with it.
+
+**Timeline** shows the moments along the years, a century at a time and a decade under it, with the weddings of the
+direct line in every generation; the buttons above it show one kind. It starts with **your family**, your blood
+relatives (your ancestors and everyone descended from them). **Whose family** switches to your husband's or wife's
+family, so that someone who married into the family can follow their partner's line as well as their own, or to each of
+your parents' sides, or to **everyone**; **Direct line only** keeps to the parents, grandparents and further back, and
+those they married. A search of the papers finds moments too: search for *immigration*, *the Civil War*, *weddings*
+or a place, and the moments come first, above the papers whose words match.
+
+Under the moments are the people in the papers closest to you; **People** lists everyone, A to Z by surname, with a box
+to find someone by name. **Not linked to anyone yet** holds the papers no one is linked to: open one and add whom it is
+about by name, or say **Yes** to the AI's guess. **All documents** lists every paper by collection, kind and decade.
+
+Open someone to see their papers hung as a museum would. Under their portrait, a line runs across their life, from
+birth to death when the tree knows them, with a dot for each year a paper was written; click a dot to go to that
+paper. Then come the galleries, one for each part of a life: life records, in the news, letters and cards, school and
+honors, work and service, home and money, identity and health, notes and recipes, keepsakes, and other papers. Each
+paper is framed, with a card under it: its title, when it was written, its kind, and how it is theirs (about them,
+written by them or to them, they are in it, or it names them). **Might be theirs too**, at the foot, lists the papers
+in which the AI found a name like theirs but wasn't sure: **Yes** hangs one with the rest. The Papers part of a
+person's own page leads there too.
+
+A long paper, such as a chapter of a family history, may name someone on only a page or two of it. When the AI links
+someone to a paper of several pages, it notes the pages that name them: their frame then shows their page, its card
+says "on pages 12-13 of 30", and it opens at that page. On the paper's own page, each name says which pages it is on,
+and each page lists the people on it under **On this page**.
+
 ### Adding papers
 
 Put them in the photo folders, or upload them on **Add photos**:
 
 - **Scans and photos of papers.** Scan them into a folder of their own, one folder for each box, binder or album they
-  came from ("Grandma's letters", "Deeds to the farm"): the Historical page lists them by that folder, as a
+  came from ("Grandma's letters", "Deeds to the farm"): **All documents** lists them by that folder, as a
   collection, and Reorganize folders leaves them where they are. 300 dots an inch in grayscale or color lets the AI
   read faint ink and handwriting; black and white loses them. The AI finds the documents among the photos (it says
   which are letters or certificates rather than screenshots), and copies out each page's words.
@@ -636,8 +673,8 @@ documents). Corrections, like other changes, can be undone.
 The search box at the top finds papers by their words too: they are listed under **Historical**, between the people
 and the photos, each with the lines that matched, the words marked, and the page they are on. A name finds the
 papers of that person by any of their names, and the search's people and years narrow these as well. The Historical
-page has a search box of its own, for its papers alone, and narrows them by collection, kind and the decade they were
-written.
+page has a search box of its own, for its papers alone; **All documents** narrows them by collection, kind and the
+decade they were written, and to those not linked to anyone yet.
 
 ### From your family's history
 
@@ -801,7 +838,14 @@ photos: with more ticked, the bar says so, and nothing is done to only some of t
 - **Play** starts with a title card (the tour's name and the time its photos span), then shows each photo with its
   caption, who is in it and when it was taken, as exactly as that is known: "Summer 1987" for a date typed as a
   season, "1990" for a photo dated by its folder. A video plays to its end, with its sound.
-- **Save as a video** makes the slideshow into one video file (an MP4, 1280 × 720) to send to someone or play on a TV.
+- **Music** plays behind the slideshow, a track at a time in a random order, and quieter while a video plays its own
+  sound. The **♪** button in the slideshow (or **m**) turns it off in that browser, for every slideshow after, until
+  it is turned on again. The same music plays behind albums, favorites and Through the years.
+- **♪ Music**, beside Play, lists the music: LineageBox comes with a few tracks, and **Add** puts in your own (MP3,
+  M4A, Ogg, WAV or FLAC). Your own tracks play behind your own slideshows, with LineageBox's unless you choose
+  **Don't play them**. An admin can have a track play behind everyone's slideshows (**For everyone**).
+- **Save as a video** makes the slideshow into one video file (an MP4, 1280 × 720) to send to someone or play on a TV,
+  with the music under it, round again as often as it takes (untick **with music** for none).
   The worker makes it in a few minutes; the page says how far it has got and offers **Download the video** when it
   is ready. It holds what you see of the tour, and is kept 30 days (**Make it again** makes a new one). A slideshow
   of more than 300 photos, or longer than 40 minutes, is too long for one.
@@ -982,6 +1026,19 @@ A family member's Cleanup page has **Confirm faces** and **Family tree** for the
 blurry** and **Similar shots** for the photos they uploaded themselves (those with no copy anywhere else). They tick
 and move those to Removed as they can their uploads anywhere; an admin can put them back. Keep, and moving the ticked
 photos of every group at once, are admins' only.
+
+## AI assistants
+
+An AI assistant, such as Claude or ChatGPT, can work with LineageBox for you: answer questions about the family ("who
+were my great-grandparents on my mother's side?"), or do the typing, such as reading a pile of scanned letters into
+papers with who they mention, or putting a family history book into the tree. Add LineageBox as a connector (an MCP
+server) in the assistant, with the address shown on **Connected apps** in the round button's menu. The assistant
+opens LineageBox for you to sign in, and you choose whether it may only look, or also make changes.
+
+It works as you, and does no more than you can: a family member's assistant sees only their part of the family. Each
+change it makes is on **Cleanup → Recent changes**, where it can be undone. **Connected apps** lists the assistants
+you let in, when each was last used, and **Take it back** stops one at once. It also makes a token for a script of
+your own. [The API and MCP](api.md) says how to connect each assistant, and lists everything they can do.
 
 ## Status
 

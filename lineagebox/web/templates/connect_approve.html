@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{#- Letting an app in (routes/connect.py authorize, apps.py): an AI assistant or a script that is connecting itself
+    to LineageBox sent the person here, signed in as themselves. They see what it is, whom it would act as and where
+    they go back to, and pick whether it may only look or also make changes. #}
+{% block title %}{% trans name=app.name %}Let {{ name }} in?{% endtrans %}{% endblock %}
+{% block main %}
+<h1>{% trans name=app.name %}Let {{ name }} in?{% endtrans %}</h1>
+<p>
+  {%- if account %}
+  {%- if account.role == "admin" %}{% trans name=app.name, email=account.email %}{{ name }} asks to use LineageBox as you, {{ email }}: it could do what you can as an admin.{% endtrans %}
+  {%- else %}{% trans name=app.name, email=account.email %}{{ name }} asks to use LineageBox as you, {{ email }}: it sees only what you see, your part of the family.{% endtrans %}{% endif %}
+  {%- else %}{% trans name=app.name %}{{ name }} asks to use this home's LineageBox. Family accounts are off, so it would see everything, as anyone at home does.{% endtrans %}{% endif %}
+</p>
+<p class="hint">{% if on_this_computer %}{% trans %}It runs on this computer: you go back to it after you answer.{% endtrans %}{% else %}{% trans host=back_to %}After you answer, you go back to {{ host }}.{% endtrans %}{% endif %}
+  {% trans %}Only let in an app you are connecting yourself, just now.{% endtrans %}</p>
+
+{%- if wait %}
+<p class="note">{{ wait }}</p>
+<p class="actions"><button type="button" class="primary" data-api="/auth/signout?next={{ here|urlencode }}">{% trans %}Sign out and in again{% endtrans %}</button></p>
+{%- else %}
+<form class="connect-form" data-api="/api/oauth/approve">
+  <input type="hidden" name="client_id" value="{{ app.id }}">
+  <input type="hidden" name="redirect_uri" value="{{ redirect_uri }}">
+  <input type="hidden" name="code_challenge" value="{{ challenge }}">
+  <input type="hidden" name="state" value="{{ state }}">
+  <input type="hidden" name="allow" value="true">
+  <fieldset class="connect-scopes">
+    <legend>{% trans %}What may it do?{% endtrans %}</legend>
+    <label><input type="radio" name="scope" value="read"{% if wanted == "read" %} checked{% endif %}>
+      <span><b>{% trans %}Look only{% endtrans %}</b>
+      <span class="hint">{% trans %}It can read the family tree, the papers and what is known about the photos you see. It changes nothing.{% endtrans %}</span></span></label>
+    <label><input type="radio" name="scope" value="write"{% if wanted == "write" %} checked{% endif %}>
+      <span><b>{% trans %}Look and make changes{% endtrans %}</b>
+      <span class="hint">{% trans %}It can also add and change people, life events, family links and papers, and add files, as you can. Each change shows on Cleanup → Recent changes, where it can be undone.{% endtrans %}</span></span></label>
+  </fieldset>
+  <p class="actions">
+    <button type="submit" class="primary">{% trans %}Let it in{% endtrans %}</button>
+    <button type="button" data-api="/api/oauth/approve" data-body='{{ {"client_id": app.id, "redirect_uri": redirect_uri, "code_challenge": challenge, "state": state, "allow": false}|tojson }}'>{% trans %}No{% endtrans %}</button>
+  </p>
+</form>
+{%- endif %}
+<p class="hint">{% trans %}You can take it back whenever you like, on the <a href="/connected-apps">Connected apps</a> page.{% endtrans %}</p>
+{% endblock %}

@@ -38,6 +38,7 @@ from lineagebox.config import Config
 from lineagebox.folders import FolderIndex
 
 MOST = 100 * 2**20  # the largest GEDCOM file taken, and the largest .ged unpacked from a zip
+TYPE_MOST = 80  # an event's type, as events.save keeps it: a longer attribute ("1 OCCU ...") is the note too
 PERSON_TAGS = set(events.PERSON_EVENTS)
 COUPLE_TAGS = set(events.COUPLE_EVENTS)
 # what a file is, by GEDCOM 7's MEDI or 5.5.1's TYPE: these are records of someone (documents); the rest, photos of them
@@ -241,15 +242,35 @@ def _event(n: gedcom.Node) -> dict:
     payload = n.payload.strip()
     # "1 OCCU Teacher", "1 EVEN Moved to Oregon"; not the place, nor what an export writes when it knows no more
     # ("1 RESI Lived in", "1 EVEN Event")
-    if payload not in ("", "Y", "Event", events.PERSON_EVENTS.get(tag)) and payload != place and (
-            tag in events.ATTRIBUTES or tag == "EVEN" and not kind):
-        kind = payload
+    note = n.value("NOTE") or None
+    if payload not in ("", "Y", "Event", events.PERSON_EVENTS.get(tag)) and payload != place:
+        if tag in events.ATTRIBUTES or tag == "EVEN" and not kind:
+            kind = payload
+        elif tag == "EVEN":  # "1 EVEN Constable of York Township / 2 TYPE Office": the type, and what it was
+            note = f"{payload}\n{note}" if note and payload not in note else note or payload
+    if kind and len(kind) > TYPE_MOST:  # a sentence ("1 OCCU farmer; the farm land purchased from ..."): all of it
+        # is kept as the note, under a type short enough for one (before 1.14.0 it was cut off at 80 characters)
+        note = f"{kind}\n{note}" if note and kind not in note else note or kind
+        kind = shorter(kind)
     date, sort = _date(n.value("DATE"))
     lat = lon = None
     if (at := n.first("PLAC")) and (where := at.first("MAP")):
         lat, lon = _degrees(where.value("LATI"), "NS"), _degrees(where.value("LONG"), "EW")
-    return {"tag": tag, "type": kind[:80] if kind else None, "date": date, "sort": sort, "place": place,
-            "note": n.value("NOTE") or None, "lat": lat, "lon": lon, "sources": _citations(n)}
+    return {"tag": tag, "type": kind or None, "date": date, "sort": sort, "place": place,
+            "note": note, "lat": lat, "lon": lon, "sources": _citations(n)}
+
+
+def shorter(text: str, most: int = TYPE_MOST) -> str:
+    """A long attribute's type, short enough for one: its first part, before a semicolon or colon ("farmer",
+    "Syntex Inc."), else its words up to the most, with "…"."""
+    text = " ".join(text.split())
+    if len(text) <= most:
+        return text
+    for mark in ("; ", ": "):
+        first = text.split(mark, 1)[0].strip()
+        if 2 < len(first) <= most:
+            return first
+    return text[:most - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
 
 
 def _degrees(text: str, signs: str) -> float | None:
@@ -694,21 +715,12 @@ def apply(con: sqlite3.Connection, import_id: int) -> dict:
     return report
 
 
-def _free_name(con, name: str, born: int | None, pid: int | None = None) -> str:
-    """The name, or, when someone else here has it, the name told apart by the birth year (renamable later)."""
-    taken = lambda n: con.execute("SELECT 1 FROM person WHERE lower(name) = lower(?) AND id IS NOT ?",
-                                  (n, pid)).fetchone()
-    if not taken(name):
-        return name
-    told, n = f"{name} ({born or 'imported'})", 2
-    while taken(told):
-        told, n = f"{name} ({born or 'imported'} {n})", n + 1
-    return told
-
-
 def _new_person(con, p: dict) -> int:
+    """Someone the file brings who isn't here yet, under the name it gives them. Someone here may have that name too
+    (two John Smiths): names needn't differ, and the name boxes tell namesakes apart by their years, relationship and
+    face. (Before 1.14.0 the second one became "John Smith (1950)", or "(imported)" with no birth year.)"""
     first = p["names"][0]
-    name = _free_name(con, first["full"] or "?", birth_year(p["events"]))
+    name = first["full"] or "?"
     uid = p["uid"] if p["uid"] and not con.execute("SELECT 1 FROM person WHERE uid = ?", (p["uid"],)).fetchone() else None
     return con.execute("""INSERT INTO person(name, uid, given_name, surname, name_type, names_checked, sex)
                           VALUES (?, ?, ?, ?, ?, 1, ?)""",
@@ -727,17 +739,18 @@ def _merge_person(con, pid: int, p: dict, report: dict, matched: bool, found: "_
     first = p["names"][0]
     if matched and resolve.get("name") == "theirs" and first["full"] and norm(first["full"]) != norm(here["name"]):
         old = here["name"]  # renamed as in the file; the name they had here is kept as another name
-        new = _free_name(con, first["full"], birth_year(p["events"]), pid)
+        new = first["full"]
         people.rename(con, pid, new, merge_same=False)
         con.execute("UPDATE person SET given_name = ?, surname = ?, names_checked = 1 WHERE id = ?",
                     (first["given"] or None, first["surname"], pid))
         events.add_name(con, pid, old, "aka")
         report["renamed"].append(f"{old} → {new}")
         here = con.execute("SELECT * FROM person WHERE id = ?", (pid,)).fetchone()
-    elif matched and not here["names_checked"] and first["given"]:
+    elif matched and not here["names_checked"] and first["given"] and _better_parts(first, here):
         con.execute("UPDATE person SET given_name = ?, surname = ? WHERE id = ?", (first["given"], first["surname"], pid))
     for n in p["names"] if matched else p["names"][1:]:
-        if n["full"] and norm(n["full"]) != norm(here["name"]):
+        if n["full"] and norm(n["full"]) != norm(here["name"]) and not (
+                n["type"] in ("", "aka", "nickname") and _adds_nothing(n["full"], here["name"])):
             kind = {"maiden": "birth", "": "aka"}.get(n["type"], n["type"])
             if con.execute("INSERT OR IGNORE INTO person_name(person_id, name, given_name, surname, type) "
                            "VALUES (?, ?, ?, ?, ?)", (pid, n["full"], n["given"], n["surname"], kind)).rowcount:
@@ -764,6 +777,24 @@ def _merge_person(con, pid: int, p: dict, report: dict, matched: bool, found: "_
         for m in p.get("media", ()):
             found.media_of(pid, m)
     events.sync_person(con, pid)
+
+
+def _adds_nothing(name: str, to: str) -> bool:
+    """A name that is only part of the one someone has here, so not worth keeping as another name: "Betty" for Betty
+    Miller, "Ann M. Baker" for Ann Marie Baker, "Ann Baker" for Ann Baker (1950), as namesakes are told apart."""
+    have = norm(to).split()
+    return all(w in have or len(w) == 1 and any(h.startswith(w) for h in have) for w in norm(name).split())
+
+
+def _better_parts(first: dict, here) -> bool:
+    """Whether the file's first and last name are worth taking for someone whose name here was split by guesswork.
+    The same name, as a family tree program split it ("Anna /Van Dyke/"), or a fuller one ("Lucas James /Miller/" for
+    Lucas, written so in an export): yes. Only part of the name here ("Betty" for Betty Miller), or a name with no
+    surname for someone who has one here: no, it would lose what is here (a sheet that names a wife by her first name
+    alone cleared her surname)."""
+    if norm(first["full"]) == norm(here["name"]):
+        return True
+    return not _adds_nothing(first["full"], here["name"]) and bool(first["surname"] or not here["surname"])
 
 
 def _merge_event(con, e: dict, report: dict, who: str, person_id: int | None = None,

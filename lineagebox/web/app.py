@@ -33,8 +33,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from lineagebox import access, db, demo, errors, i18n
 from lineagebox.config import Config
 from lineagebox.web import frames, routes
-from lineagebox.web.common import (ADMIN, HERE, PUBLIC, LiveProxyHeaders, address_allowed, body_fits, content_policy,
-                                   host_allowed, is_page, plain_error, public_path, small_body)
+from lineagebox.web.common import (ADMIN, HERE, PUBLIC, LiveProxyHeaders, address_allowed, api_path, body_fits,
+                                   content_policy, host_allowed, is_page, plain_error, public_path, small_body)
 from lineagebox.web.deps import answer, viewer
 from lineagebox.web.site import Site
 
@@ -95,6 +95,7 @@ def create_app(cfg: Config, google_http: httpx.Client | None = None) -> FastAPI:
         request.state.at_home = address_allowed(request.client.host if request.client else "", s.networks)
         request.state.account = None
         request.state.device = None
+        request.state.token = None  # an app's (apps.py): on the API and the MCP endpoint only
         token = request.scope.get(frames.TOKEN)  # a photo frame's link: frames.DevicePath took it off the address
         if not now.accounts_enabled and not request.state.at_home:
             return PlainTextResponse("This photo catalog is only available on the home network.", status_code=403)
@@ -108,6 +109,13 @@ def create_app(cfg: Config, google_http: httpx.Client | None = None) -> FastAPI:
             if link["home_only"] and not request.state.at_home:
                 return PlainTextResponse(frames.AWAY, status_code=404)
             request.state.device = link
+        elif api_path(request.url.path):  # an app's token, never a browser's session: no cookie counts here
+            found = await run_in_threadpool(s.app_token, request, now)
+            if found is None:
+                return JSONResponse({"detail": "This needs an app's token: connect the app to LineageBox (it opens the "
+                                               "sign-in page), or make a token on the Connected apps page."},
+                                    status_code=401, headers={"WWW-Authenticate": s.token_challenge(request)})
+            request.state.account, request.state.token = found["account"], found["grant"]
         elif now.accounts_enabled:
             request.state.account = await run_in_threadpool(s.signed_in, request, now)
             if request.state.account is None and not public_path(request.url.path):
@@ -129,7 +137,7 @@ def create_app(cfg: Config, google_http: httpx.Client | None = None) -> FastAPI:
         took = time.perf_counter() - started
         s.note_if_slow(request, took, response.status_code)
         response.headers.setdefault("Server-Timing", f"app;dur={took * 1000:.0f}")  # in the browser's developer tools
-        if request.method == "POST" and response.status_code < 400:
+        if request.method == "POST" and response.status_code < 400 and getattr(request.state, "changed", True):
             s.viewers.changed()  # who sees what may follow from it: worked out again on the next page
             s.kept.changed()  # and the counts kept a while, and who is signed in (signing out, an account turned off)
         if not request.url.path.startswith("/static/"):

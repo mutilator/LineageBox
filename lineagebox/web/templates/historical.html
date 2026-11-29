@@ -51,11 +51,88 @@ are copied out so that they can be read here and found by searching.{% endtrans 
   <a href="/status#progress">{% trans %}Status{% endtrans %}</a></p>
 {% endif %}
 
+{%- if by_person %}{% include "_historical_nav.html" %}{% endif %}
+
+{% if not listed %}
+{%- if strips %}
+{#- a few moments of each kind from the family history, to start from (moments.py) #}
+<section class="moments" aria-labelledby="moments-h">
+  <h2 id="moments-h">{% trans %}Moments from the family history{% endtrans %}</h2>
+  <p class="hint">{% trans %}A few of each kind to start from. Open one to read the page that tells it.{% endtrans %}</p>
+  {%- for theme, items, total in strips %}
+  <section class="moment-theme" aria-labelledby="theme-{{ theme.key }}-h">
+    <div class="moment-theme-head">
+      <h3 id="theme-{{ theme.key }}-h">{{ _(theme.title) }}</h3>
+      <span class="meta">{{ _(theme.caption) }}</span>
+      {%- if total > items|length %}
+      <a class="moment-more" href="/historical/moments/{{ theme.key }}">{% trans n=total|number %}See all {{ n }}{% endtrans %}</a>
+      {%- endif %}
+    </div>
+    <ul class="moment-cards">
+      {%- for m in items %}{% include "_moment.html" %}{% endfor %}
+    </ul>
+  </section>
+  {%- endfor %}
+</section>
+{%- endif %}
+
+{%- if span %}
+<a class="timeline-teaser" href="/historical/timeline">
+  <span class="tt-years">{{ span[0] }}–{{ span[1] }}</span>
+  <span class="tt-what"><b>{% trans %}The family's timeline{% endtrans %}</b>
+    <span class="meta">{% trans count=on_timeline, n=on_timeline|number %}{{ n }} moment along the years, by century and decade{% pluralize %}{{ n }} moments along the years, by century and decade{% endtrans %}</span></span>
+</a>
+{%- endif %}
+
+{#- the people the papers are about, the viewer's closest family first; everyone on /historical/people #}
+<section class="history-near" aria-labelledby="near-h">
+  <h2 id="near-h">{% if me %}{% trans %}Your family in the papers{% endtrans %}{% else %}{% trans %}People in the papers{% endtrans %}{% endif %}</h2>
+  <ul class="near-people">
+    {%- for p in near %}
+    <li>
+      <a class="near-person" href="/historical/person/{{ p.id }}">
+        {%- if p.face %}<img class="near-face" src="/face/{{ p.face }}" alt="" loading="lazy" width="48" height="48">
+        {%- else %}<span class="near-face ph" aria-hidden="true">{{ p.name[:1] }}</span>{% endif %}
+        <span class="near-who">
+          <span class="near-name">{{ p.name }}</span>
+          {%- if p.kin or p.years %}
+          <span class="meta">{% if p.kin == "you" %}{% trans %}you{% endtrans %}{% elif p.kin %}{% trans kin=p.kin %}your {{ kin }}{% endtrans %}{% endif %}{% if p.kin and p.years %} · {% endif %}{{ p.years }}</span>
+          {%- endif %}
+          <span class="meta">{% trans count=p.count, n=p.count|number %}{{ n }} document{% pluralize %}{{ n }} documents{% endtrans %}</span>
+        </span>
+      </a>
+    </li>
+    {%- endfor %}
+  </ul>
+  <p class="near-more"><a href="/historical/people">{% trans count=people.people|length, n=people.people|length|number %}All {{ n }} person in the papers{% pluralize %}All {{ n }} people in the papers{% endtrans %}</a>
+    {%- if people.nobody %} · <a href="/historical?nobody=1">{% trans count=people.nobody|length, n=people.nobody|length|number %}{{ n }} document not linked to anyone yet{% pluralize %}{{ n }} documents not linked to anyone yet{% endtrans %}</a>{% endif %}</p>
+</section>
+
+{%- if facets.collections %}
+<section class="history-collections" aria-labelledby="collections-h">
+  <h2 id="collections-h">{% trans %}Collections{% endtrans %}</h2>
+  <div class="search-chips">
+    {%- for col in facets.collections %}
+    <a class="search-chip" href="/historical?folder={{ col.id }}" title="{{ col.path }}">{{ col.name }} <small>{{ col.count|number }}</small></a>
+    {%- endfor %}
+  </div>
+</section>
+{%- endif %}
+{% else %}
+
 <div class="historical-facets">
   {%- if facets.to_check %}
   <div class="search-group" role="group" aria-label="{{ _('To check') }}">
     <span class="facet-label">{% trans %}To check{% endtrans %}</span>
     <a class="search-chip" href="{{ href(check=None if check else 1) }}"{% if check %} aria-current="true"{% endif %} title="{{ _('Documents with lines the AI was not sure it read right: check them against the page') }}">{% trans %}Lines the AI wasn't sure of{% endtrans %} <small>{{ facets.to_check|number }}</small></a>
+    {%- if unlinked and by_person %}
+    <a class="search-chip" href="{{ href(nobody=None if nobody else 1) }}"{% if nobody %} aria-current="true"{% endif %} title="{{ _('Documents not linked to anyone in the family yet: open one to say who it is about') }}">{% trans %}Not linked to anyone{% endtrans %} <small>{{ unlinked|number }}</small></a>
+    {%- endif %}
+  </div>
+  {%- elif unlinked and by_person %}
+  <div class="search-group" role="group" aria-label="{{ _('To check') }}">
+    <span class="facet-label">{% trans %}To check{% endtrans %}</span>
+    <a class="search-chip" href="{{ href(nobody=None if nobody else 1) }}"{% if nobody %} aria-current="true"{% endif %} title="{{ _('Documents not linked to anyone in the family yet: open one to say who it is about') }}">{% trans %}Not linked to anyone{% endtrans %} <small>{{ unlinked|number }}</small></a>
   </div>
   {%- endif %}
   {%- if facets.collections|length > 1 %}
@@ -84,12 +161,13 @@ are copied out so that they can be read here and found by searching.{% endtrans 
   {%- endif %}
 </div>
 
-{% if here %}
+{% if here and here != {"all": 1} %}
 <div class="search-chips" role="group" aria-label="{{ _('Showing only') }}">
+  {%- if nobody %}<a class="search-chip on" href="{{ href(nobody=None) }}">{% trans %}Not linked to anyone{% endtrans %} <span aria-hidden="true">×</span><span class="vh"> {% trans %}(take off){% endtrans %}</span></a>{% endif %}
   {%- if folder_name %}<a class="search-chip on" href="{{ href(folder='') }}">{{ folder_name }} <span aria-hidden="true">×</span><span class="vh"> {% trans %}(take off){% endtrans %}</span></a>{% endif %}
   {%- if kind %}<a class="search-chip on" href="{{ href(kind='') }}">{{ kind }} <span aria-hidden="true">×</span><span class="vh"> {% trans %}(take off){% endtrans %}</span></a>{% endif %}
   {%- if decade %}<a class="search-chip on" href="{{ href(decade='') }}">{% if decade == undated %}{% trans %}No date{% endtrans %}{% else %}{{ decade }}s{% endif %} <span aria-hidden="true">×</span><span class="vh"> {% trans %}(take off){% endtrans %}</span></a>{% endif %}
-  <a class="search-chip quiet" href="/historical">{% trans %}Show all{% endtrans %}</a>
+  <a class="search-chip quiet" href="/historical{% if by_person %}?all=1{% endif %}">{% trans %}Show all{% endtrans %}</a>
 </div>
 {% endif %}
 
@@ -98,6 +176,16 @@ are copied out so that they can be read here and found by searching.{% endtrans 
   {% if sort == value %}<b>{{ label }}</b>{% else %}<a href="{{ href(sort=value) }}">{{ label }}</a>{% endif %}{% if not loop.last %} ·{% endif %}
   {%- endfor %}</p>
 
+{% if moments %}
+{#- the moments a search is about: a kind it names ("immigration", "the Civil War"), or words, places and names #}
+<section class="moments searched" aria-labelledby="searched-h">
+  <h2 id="searched-h">{% if asked %}{% for t in asked %}{% if not loop.first %}, {% endif %}{{ _(t.title) }}{% endfor %}{% else %}{% trans %}Moments{% endtrans %}{% endif %}</h2>
+  <ul class="moment-cards">
+    {%- for m in moments %}{% include "_moment.html" %}{% endfor %}
+  </ul>
+  {%- if asked|length == 1 %}<p><a href="/historical/moments/{{ asked[0].key }}">{% trans title=_(asked[0].title) %}Every moment of {{ title }}{% endtrans %}</a></p>{% endif %}
+</section>
+{% endif %}
 {% if q and not papers %}
 <p class="note">{% trans %}No document's words match that. Fewer words find more; a name may be spelled another way in an old
 paper, or read wrong by the AI.{% endtrans %}</p>
@@ -133,5 +221,6 @@ paper, or read wrong by the AI.{% endtrans %}</p>
   {%- if pg < pages %}<a href="{{ href(sort=sort, page=pg + 1) }}" rel="next">{% trans %}Next ›{% endtrans %}</a>{% endif %}
 </nav>
 {% endif %}
+{% endif %}{#- listed #}
 {% endif %}
 {% endblock %}

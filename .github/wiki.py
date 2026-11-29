@@ -40,6 +40,7 @@ PAGES = {
     "docs/configuration.md": "Configuration-reference",
     "docs/command-line.md": "Command-line",
     "docs/export.md": "Export-format",
+    "docs/api.md": "API-and-MCP",
     "docs/architecture.md": "Architecture",
     "docs/design-notes.md": "Design-notes",
     "docs/access-control.md": "Access-control",
@@ -80,6 +81,7 @@ GUIDE_ABOUT = {
     "Status": "what the worker is doing, what is waiting, storage, backups and alerts",
     "Settings": "each part of the Settings page",
     "Keyboard": "the keys on every page, and turning the one-letter keys off",
+    "AI assistants": "connecting Claude or another AI assistant to LineageBox, and tokens for scripts",
 }
 
 # "On this page:", before the first section of a page (Home aside) with at least this many sections and characters.
@@ -116,6 +118,7 @@ SIDEBAR = """\
 
 - [Configuration reference](Configuration-reference)
 - [Command line](Command-line)
+- [The API and MCP](API-and-MCP)
 - [Export format](Export-format)
 
 **Development**

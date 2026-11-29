@@ -20,14 +20,18 @@
 <section class="paper-people" aria-labelledby="paper-people-h">
   <h2 id="paper-people-h" class="vh">{% trans %}Who is in it{% endtrans %}</h2>
   {%- if in_it or added %}
-  <p>{% trans %}In it:{% endtrans %}
+  {%- set folded = in_it|length + added|length > many %}
+  {%- if folded %}<details class="paper-people-all"><summary>{% trans n=(in_it|length + added|length)|number %}In it: {{ n }} people{% endtrans %}</summary>{% endif %}
+  <p>{% if not folded %}{% trans %}In it:{% endtrans %}{% endif %}
     {%- for x in in_it %} <span class="chip"><a href="/person/{{ x.person_id }}">{{ x.name }}</a>
       {%- if x.role == "wrote" %} <span class="meta">{% trans %}wrote it{% endtrans %}</span>{% elif x.role == "received" %} <span class="meta">{% trans %}received it{% endtrans %}</span>{% elif x.role == "about" %} <span class="meta">{% trans %}about them{% endtrans %}</span>{% endif %}
+      {%- if x.at %} <a class="meta" href="#page-{{ x.at[0] }}">{% trans count=x.at|length, pages=x.at_label %}page {{ pages }}{% pluralize %}pages {{ pages }}{% endtrans %}</a>{% endif %}
       <button type="button" class="x" title="{{ _('Not them') }}" aria-label="{% trans name=x.name %}{{ name }} isn't in it{% endtrans %}" data-api="/api/historical/{{ paper.image_id }}/people/{{ x.person_id }}" data-body='{"yes": false}' data-reload>×</button></span>
     {%- endfor %}
     {%- for x in added %} <span class="chip"><a href="/person/{{ x.person_id }}">{{ x.name }}</a>
       <button type="button" class="x" title="{{ _('Not in it') }}" aria-label="{% trans name=x.name %}{{ name }} isn't in it{% endtrans %}" data-api="/api/images/{{ paper.image_id }}/people/{{ x.person_id }}/remove" data-reload>×</button></span>
     {%- endfor %}</p>
+  {%- if folded %}</details>{% endif %}
   {%- endif %}
   {%- for x in suggested %}
   <p class="paper-suggested">{% trans written=x.as_written or x.name, name=x.name %}Is “{{ written }}” {{ name }}?{% endtrans %}{% if x.years %} <span class="meta">({{ x.years }})</span>{% endif %}
@@ -76,6 +80,10 @@
         <button type="button" class="quiet" data-api="/api/historical/{{ paper.image_id }}/pages/{{ p.n }}/take-out" data-reload title="{{ _('It is a document of its own, or none') }}">{% trans %}Take this page out{% endtrans %}</button>
       </span>
       {%- endif %}</h2>
+    {%- if p.people %}
+    <p class="page-people">{% trans %}On this page:{% endtrans %}
+      {%- for x in p.people %} <a class="chip" href="/historical/person/{{ x.person_id }}" title="{% trans name=x.name %}{{ name }} in the papers{% endtrans %}">{{ x.name }}</a>{% endfor %}</p>
+    {%- endif %}
     {%- if p.picture %}
     <a class="page-picture" href="{{ p.picture }}" target="_blank" rel="noopener"><img src="{{ p.picture }}" alt="{% trans n=p.n, title=paper.title %}Page {{ n }} of {{ title }}{% endtrans %}" loading="lazy"></a>
     {%- endif %}

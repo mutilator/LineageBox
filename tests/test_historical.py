@@ -384,8 +384,12 @@ def test_members_see_papers_as_photos(con, cfg):
     c = TestClient(webapp.create_app(cfg), client=LAN, follow_redirects=False)
     c.cookies.set(accounts.COOKIE, accounts.new_session(con, member, 30))
     page = c.get("/historical").text
-    assert "Letter to Emma" in page and "Letter to Zed" not in page
+    every = c.get("/historical?all=1").text
+    assert "Letter to Emma" in every and "Letter to Zed" not in every
     assert c.get(f"/historical/{hers}").status_code == 200 and c.get(f"/historical/{theirs}").status_code == 404
+    assert f'"/historical/person/{emma}"' in page and f'"/historical/person/{zed}"' not in page  # by person
+    assert c.get(f"/historical/person/{emma}").status_code == 200
+    assert c.get(f"/historical/person/{zed}").status_code == 404  # outside her part of the family
     sha = catalog.image(con, page2)["sha256"]
     assert f"/p/{sha}" in c.get(f"/historical/{hers}").text  # her paper's later page, which no list shows
     assert 'href="/historical"' in c.get("/people").text

@@ -10,7 +10,7 @@ from lineagebox import access, accounts, albums, catalog, changes, favorites, jo
 from lineagebox.catalog import VISIBLE
 from lineagebox.web.common import MEMBER, from_app, images_or_404, share_panel
 from lineagebox.web.deps import con, page, site, viewer, writer
-from lineagebox.web.routes.tours import ask_for_video, video_file, video_part
+from lineagebox.web.routes.tours import VideoBody, ask_for_video, video_file, video_part
 from lineagebox.web.routes.uploads import zipped
 from lineagebox.web.site import Site
 
@@ -352,14 +352,14 @@ def delete_album(album_id: int, v=Depends(viewer), c=Depends(con), w=Depends(wri
 
 
 @router.post("/api/albums/{album_id}/video", dependencies=[Depends(from_app)])
-def album_video(album_id: int, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
+def album_video(album_id: int, body: VideoBody | None = None, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
     """Save as a video: the album's slideshow as the viewer sees it, made by the worker."""
     a = _album_or_404(c, album_id)
     photos = albums.photos(c, album_id)
     chosen = tours.picked(c, [p["id"] for p in photos])
     slides = [tours.title_card(a["name"], chosen, a["about"]),
               *tours.slides(c, chosen, {p["id"]: p["caption"] for p in photos})] if chosen else []
-    return ask_for_video(w, v, "album", album_id, a["name"], slides, SECONDS)
+    return ask_for_video(w, v, "album", album_id, a["name"], slides, SECONDS, body)
 
 
 @router.post("/api/images/{image_id}/favorite", dependencies=[Depends(from_app)])

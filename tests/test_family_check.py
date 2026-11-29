@@ -104,3 +104,40 @@ def test_a_member_is_shown_what_the_whole_tree_has(site, cfg, con):
     family_page = cora.get("/family").text
     unplaced = family_page.split("Not placed yet")[1]
     assert f'/person/{wes}"' in unplaced and f'/person/{p["Hal"]}"' not in unplaced
+
+
+def test_namesakes_are_not_one_person_twice(con):
+    """A family history names cousins after one grandparent: two of a name born years apart, one dead before the other
+    was born, or with different parents, are two people. A wife known by her first name alone is paired only with
+    someone of her family's surname, and Anna Mary is not Anna Sofia; but two of one name with the same husband are
+    still asked about."""
+    pid = lambda name: con.execute("INSERT INTO person(name) VALUES (?)", (name,)).lastrowid  # noqa: E731
+    born = lambda p, year, tag="BIRT": events.save(con, None, tag=tag, person_id=p, date_text=year)  # noqa: E731
+    a1, a2, a3 = pid("Anna Maria Wittmeyer"), pid("Anna Maria Wittmeyer"), pid("Anna Maria Wittmeyer")
+    born(a1, "1807")
+    born(a2, "1826")
+    simon, john = pid("Simon Wittmeyer"), pid("John Wittmeyer")
+    born(simon, "1770")
+    born(simon, "1806", "DEAT")
+    family.link(con, a1, "father", simon)
+    family.link(con, a3, "father", john)  # a3: no dates, but other parents than a1
+    barbara, barbara_r, barbara_p = pid("Barbara"), pid("Barbara Ruppert"), pid("Barbara Powell")
+    family.link(con, simon, "wife", barbara)
+    family.link(con, john, "wife", barbara_r)
+    mary, sofia = pid("Anna Mary Gossler"), pid("Anna Sofia Gossler")
+    jacob = pid("Jacob Noffsinger")
+    kohn, jacob2 = pid("Mary Elizabeth Kohn"), pid("Jacob Noffsinger")
+    family.link(con, kohn, "husband", jacob)
+    family.link(con, jacob2, "ex-wife", kohn)
+    con.commit()
+    twice = {tuple(sorted(i.people)) for i in family_check.check(con) if i.kind == "twice"}
+    assert (a1, a2) not in twice and (a1, a3) not in twice  # born 19 years apart; other fathers
+    assert (barbara, barbara_r) not in twice and (barbara, barbara_p) not in twice  # Simon's Barbara: a Wittmeyer
+    assert (mary, sofia) not in twice
+    assert tuple(sorted((jacob, jacob2))) in twice  # both Mary Elizabeth Kohn's husband: one man entered twice
+    # given names no source gives are never compared: two "(unknown) Gossler" children, a wife whose married name is so
+    u1, u2, wife = pid("(unknown) Gossler"), pid("(unknown) Gossler"), pid("(unknown) Snell")
+    con.execute("INSERT INTO person_name(person_id, name, type) VALUES (?, '(unknown) Gossler', 'married')", (wife,))
+    con.commit()
+    twice = {tuple(sorted(i.people)) for i in family_check.check(con) if i.kind == "twice"}
+    assert not any({u1, u2, wife} & set(pair) for pair in twice)

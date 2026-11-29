@@ -1,0 +1,7 @@
+{#- The ways of seeing the Historical pages (routes/historical.py); current is the one shown #}
+<nav class="tree-mode historical-mode" aria-label="{{ _('How the documents are shown') }}">
+  <a href="/historical"{% if current == "overview" %} aria-current="page"{% endif %} title="{{ _('Moments from the family history, and the people closest to you') }}">{% trans %}Overview{% endtrans %}</a>
+  <a href="/historical/timeline"{% if current == "timeline" %} aria-current="page"{% endif %} title="{{ _('The family history along the years') }}">{% trans %}Timeline{% endtrans %}</a>
+  <a href="/historical/people"{% if current == "people" %} aria-current="page"{% endif %} title="{{ _('Everyone the documents are about, A to Z') }}">{% trans %}People{% endtrans %}</a>
+  <a href="/historical?all=1"{% if current == "all" %} aria-current="page"{% endif %} title="{{ _('Every document, by collection, kind and the decade it was written') }}">{% trans %}All documents{% endtrans %}</a>
+</nav>

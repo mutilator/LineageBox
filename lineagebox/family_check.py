@@ -44,6 +44,8 @@ KINDS = {
                      "together or former). Add them as such on either parent's page."),
 }
 YOUNGEST_PARENT, OLDEST_PARENT = 12, 70  # by birth; an adoptive or foster parent can be any age
+TWICE_YEARS = 3  # born further apart than this, two of one name are two people (a birth year read or typed wrong by one
+                 # or two is still one person)
 _AFTER_DEATH_OK = {"BURI", "CREM", "PROB", "WILL"}
 # Years after the year of someone's death from which photos of them are listed: a funeral, a memorial or the photos
 # looked at the next year are expected; the year after that, they are most likely scans dated the day they were made.
@@ -250,13 +252,57 @@ def _span(a: str, b: str) -> str:
 def _twice(con: sqlite3.Connection, g: family.Graph) -> list[Issue]:
     """Pairs whose names could be one person's: "Emma" and "Emma Carter" (a first name alone), "Tom Miller" and "Tom
     James Miller" (the same first and last names), or someone's other name (a maiden name) as another's name. Never
-    a parent and child, siblings or partners (a Jr. and Sr.)."""
-    names = {p: _words(r["name"]) for p, r in g.people.items()}
+    a parent and child, siblings or partners (a Jr. and Sr.), and never two whose own facts tell them apart (apart):
+    born years apart, one dead before the other was born, or with different birth parents. A family history names
+    many cousins after one grandparent (five Anna Maria Wittmeyers in three generations): they are namesakes."""
+    # a given name no source gives, "(unknown) Gossler", tells nothing: such names aren't compared at all
+    names = {p: _words(r["name"]) for p, r in g.people.items() if _words(r["name"])[:1] != ["unknown"]}
     others = defaultdict(set)
     for pid, name in con.execute("SELECT person_id, name FROM person_name"):
-        others[pid].add(tuple(_words(name)))
+        if _words(name)[:1] != ["unknown"]:
+            others[pid].add(tuple(_words(name)))
+    lived = defaultdict(dict)  # person -> {"BIRT": year, "DEAT": year}
+    for pid, tag, sort in con.execute("""SELECT person_id, tag, min(sort_date) FROM event WHERE person_id IS NOT NULL
+                                         AND sort_date IS NOT NULL AND tag IN ('BIRT', 'DEAT', 'BURI')
+                                         GROUP BY person_id, tag"""):
+        year = int(sort[:4])
+        if tag == "BIRT":
+            lived[pid]["BIRT"] = year
+        else:  # died, or was buried: by then at the latest
+            lived[pid]["DEAT"] = min(year, lived[pid].get("DEAT", year))
+
+    def apart(a: int, b: int) -> bool:
+        x, y = lived.get(a, {}), lived.get(b, {})
+        if "BIRT" in x and "BIRT" in y and abs(x["BIRT"] - y["BIRT"]) > TWICE_YEARS:
+            return True
+        if ("DEAT" in x and "BIRT" in y and x["DEAT"] < y["BIRT"]) or ("DEAT" in y and "BIRT" in x
+                                                                        and y["DEAT"] < x["BIRT"]):
+            return True
+        pa, pb = g.birth_parents(a), g.birth_parents(b)
+        return bool(pa and pb and not pa & pb)
+
     close = lambda a, b: (b in g.parents.get(a, ()) or a in g.parents.get(b, ()) or b in g.all_siblings(a)
-                          or b in g.partners.get(a, {}))
+                          or b in g.partners.get(a, {}) or apart(a, b))
+    kin = lambda p: {*g.parents.get(p, ()), *g.partners.get(p, {}), *g.children.get(p, ())}  # noqa: E731
+
+    def family_names(p: int) -> set[str]:
+        """The surnames about someone: their family's, and their own other names'."""
+        return {names[q][-1] for q in kin(p) if names.get(q)} | {o[-1] for o in others[p] if o}
+
+    def first_name_alone(a: int, x: list[str], b: int) -> bool:
+        """Someone known by a first name alone ("Barbara", a wife whose surname the papers don't give) may be
+        another of that first name: anyone's, when nothing else is known of them; else one whose surname is their
+        family's (Barbara, wife of a Wittmeyer, and Barbara Wittmeyer), not every Barbara in the tree."""
+        if not kin(a) and not lived.get(a):
+            return True
+        theirs = family_names(a)
+        return names[b][-1] in theirs or any(len(o) > 1 and o[-1] in theirs for o in others[b])
+
+    def middles_fit(x: list[str], y: list[str]) -> bool:
+        """The names between the first and last fit: one has none, or each starts as the other's ("Tom J. Miller"
+        and "Tom James Miller"), but not "Anna Mary" and "Anna Sofia"."""
+        return all(m[0] == n[0] for m, n in zip(x[1:-1], y[1:-1]))
+
     out = []
     ids = sorted(names)
     for i, a in enumerate(ids):
@@ -264,7 +310,9 @@ def _twice(con: sqlite3.Connection, g: family.Graph) -> list[Issue]:
             x, y = names[a], names[b]
             if not x or not y or x[0] != y[0] and tuple(x) not in others[b] and tuple(y) not in others[a]:
                 continue
-            alike = (len(x) == 1 or len(y) == 1 or (len(x) > 1 and len(y) > 1 and x[-1] == y[-1] and x != y)
+            alike = ((len(x) == 1 and len(y) > 1 and first_name_alone(a, x, b))
+                     or (len(y) == 1 and len(x) > 1 and first_name_alone(b, y, a))
+                     or (len(x) > 1 and len(y) > 1 and x[-1] == y[-1] and x != y and middles_fit(x, y))
                      or tuple(x) in others[b] or tuple(y) in others[a] or x == y)
             if alike and not close(a, b):
                 out.append(Issue("twice", f"twice:{a}:{b}", [a, b], f"{g.name(a)} and {g.name(b)}"))

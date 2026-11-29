@@ -4,7 +4,7 @@ import hmac
 import secrets
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from lineagebox import accounts, activity, address, demo, passkeys
@@ -231,11 +231,14 @@ def signed_out(request: Request, response: Response) -> Response:
 
 
 @router.post("/auth/signout", dependencies=[Depends(from_app)])
-def sign_out(request: Request, s: Site = Depends(site)):
+def sign_out(request: Request, next: str = Query("", max_length=2000), s: Site = Depends(site)):  # noqa: A002
+    """Sign out of this browser; next: a page of this site to come back to once signed in again (letting an app in
+    needs a recent sign-in: connect_approve.html)."""
     with s.own_con() as c:
         accounts.end_session(c, request.cookies.get(cookie_name(request, accounts.COOKIE))
                              or request.cookies.get(accounts.COOKIE))
-    return signed_out(request, JSONResponse({"go": "/signin"}))
+    back = local_path(next) if next else "/"
+    return signed_out(request, JSONResponse({"go": "/signin" + (f"?{urlencode({'next': back})}" if back != "/" else "")}))
 
 
 @router.post("/auth/signout-everywhere", dependencies=[Depends(from_app)])

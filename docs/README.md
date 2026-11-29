@@ -36,6 +36,8 @@ photos and home videos they appear in, and shared with relatives who sign in wit
 
 - [Configuration](configuration.md): every setting, config file and environment variable.
 - [Command line](command-line.md): every `python -m lineagebox` command.
+- [The API and MCP](api.md): AI assistants (Claude and others) and scripts working with LineageBox as you: connecting
+  them, what they may do, tokens, and every tool.
 - [The export format](export.md): the zip that Settings → Backup → Download everything makes, file by file. The
   nightly copies of the catalog, and putting one back, are in the [installation guide](install.md#updating-and-backups).
 

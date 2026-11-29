@@ -33,7 +33,7 @@ def viewer(request: Request) -> access.Viewer:
     elif account["role"] == "admin":
         v = access.admin(account)
         see = request.cookies.get(cookie_name(request, SEE_AS), "")
-        if see.isdecimal():
+        if see.isdecimal() and getattr(request.state, "token", None) is None:  # an app's token acts as the account
             with s.own_con() as c:
                 other = accounts.get(c, int(see))
                 if other is not None and other["role"] == "member" and other["disabled_at"] is None:
@@ -56,15 +56,22 @@ def writer(request: Request, c=Depends(con), v: access.Viewer = Depends(viewer))
     """Where a change is written. A member's own connection is all views: their changes are first checked against
     what they see (by each route), then written on one that sees everything, so that what follows from them (the
     search index, names in videos) is worked out from everything, as for an admin."""
-    if v.admin:
-        yield c
-        return
-    w = db.connect(site(request).cfg, migrate_schema=False, check_same_thread=False)
-    w.me = v.me
+    w = writer_for(site(request), c, v)
     try:
         yield w
     finally:
-        w.close()
+        if w is not c:
+            w.close()
+
+
+def writer_for(s: Site, c, v: access.Viewer):
+    """writer's connection, for what opens its own (the API's tools, api_tools.Call): an admin's own, else a new one
+    that sees everything, which the caller closes."""
+    if v.admin:
+        return c
+    w = db.connect(s.cfg, migrate_schema=False, check_same_thread=False)
+    w.me = v.me
+    return w
 
 
 def page(request: Request, name: str, **context) -> HTMLResponse:
@@ -99,6 +106,8 @@ def page(request: Request, name: str, **context) -> HTMLResponse:
         # and a mark by it: a paper of their family waiting to be introduced to them (introductions.py)
         context.setdefault("papers_waiting", lambda: papers_waiting(s, context["viewer"],
                                                                     getattr(request.state, "catalog", None)))
+        # the tracks that play behind a slideshow on this page (music.py): its name and where to fetch it
+        context.setdefault("slideshow_music", lambda: slideshow_music(s, context["viewer"]))
     with tiles.reading(getattr(request.state, "catalog", None)):  # who is in the grids' photos, as the viewer sees
         response = s.templates.TemplateResponse(request, name, context)
     if (paging := context.get("paging")) and paging.chosen:  # remembered for this list
@@ -133,6 +142,13 @@ def has_papers(s: Site, v: access.Viewer, c) -> bool:
         ).fetchone()[0] == 1)
     except sqlite3.Error:
         return False
+
+
+def slideshow_music(s: Site, v: access.Viewer) -> list[dict]:
+    """The tracks behind the viewer's slideshows (music.heard), for the pages that play one."""
+    from lineagebox import music
+    with s.own_con() as c:
+        return [{"name": t["name"], "url": t["url"]} for t in music.heard(c, v.account_id)]
 
 
 def papers_waiting(s: Site, v: access.Viewer, c) -> bool:

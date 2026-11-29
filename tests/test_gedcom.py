@@ -332,3 +332,47 @@ def test_merging_carries_events_over(fam):
     assert born[0] == "1950"
     trip = con.execute("SELECT couple_a, couple_b FROM event WHERE type = 'fishing trip'").fetchone()
     assert sorted(trip) == sorted((ids["Mike Baker"], ids["Walter Baker"]))
+
+
+def test_an_event_keeps_both_what_it_was_and_its_type():
+    """"1 EVEN Constable of York Township / 2 TYPE Office": the type is Office and what it was is kept, as its note
+    (before, the words were dropped when a type was given)."""
+    raw = (b"0 HEAD\n1 GEDC\n2 VERS 5.5.1\n0 @I1@ INDI\n1 NAME Ben /Baker/\n"
+           b"1 EVEN Constable of York Township\n2 TYPE Office\n2 DATE 1768\n"
+           b"1 EVEN Bought the mill\n2 TYPE Land\n2 NOTE On the creek.\n"
+           b"1 EVEN Moved to Oregon\n2 DATE 1850\n0 TRLR\n")
+    found = {e["type"]: e for e in gedcom_import.read(raw)["people"]["@I1@"]["events"]}
+    assert found["Office"]["note"] == "Constable of York Township"
+    assert found["Land"]["note"] == "Bought the mill\nOn the creek."
+    assert found["Moved to Oregon"]["note"] is None  # with no type, what it was is its type, as before
+
+
+def test_a_namesake_comes_in_under_their_own_name(con):
+    """Someone in the file with the name of someone here, who isn't them, comes in under that same name (two John
+    Smiths), as the name boxes tell namesakes apart: not "John Smith (1950)", nor "(imported)" with no birth year."""
+    con.execute("INSERT INTO person(name) VALUES ('John Smith')")
+    con.commit()
+    raw = (b"0 HEAD\n1 GEDC\n2 VERS 5.5.1\n0 @I1@ INDI\n1 NAME John /Smith/\n1 BIRT\n2 DATE 1950\n"
+           b"0 @I2@ INDI\n1 NAME John /Smith/\n0 TRLR\n")
+    import_id = gedcom_import.start(con, "smiths.ged", raw)
+    gedcom_import.set_choices(con, import_id, {"@I1@": "new", "@I2@": "new"})
+    gedcom_import.apply(con, import_id)
+    assert [r[0] for r in con.execute("SELECT name FROM person ORDER BY id")] == ["John Smith"] * 3
+
+
+def test_a_long_occupation_is_kept_whole(con):
+    """An attribute written as a sentence ("1 OCCU farmer; the farm land purchased from ...") keeps all of it as the
+    event's note, under a short type: before 1.14.0 it was cut off at 80 characters, and the date at its end lost."""
+    from lineagebox import gedcom_import
+    long = ("farmer; the farm land purchased from his first wife's father, John Dauberman, on Oct. 25, 1864, in "
+            "Kaneville Twp.")
+    ged = ("0 HEAD\n1 GEDC\n2 VERS 5.5.1\n1 CHAR UTF-8\n0 @I1@ INDI\n1 NAME Sam /Harter/\n"
+           f"1 OCCU {long}\n1 RESI {'presumably moved there after living in York County for some time after his marriage and then'}\n"
+           "0 TRLR\n")
+    p = gedcom_import.read(ged.encode())["people"]["@I1@"]
+    occu = next(e for e in p["events"] if e["tag"] == "OCCU")
+    assert occu["type"] == "farmer" and occu["note"] == long
+    resi = next(e for e in p["events"] if e["tag"] == "RESI")
+    assert len(resi["type"]) <= 80 and resi["type"].endswith("…") and resi["note"].endswith("and then")
+    assert gedcom_import.shorter("Syntex Inc.: responsible for the laboratory animal colony; section manager, "
+                                 "pathology") == "Syntex Inc.: responsible for the laboratory animal colony"

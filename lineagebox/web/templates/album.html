@@ -11,7 +11,8 @@
 <p class="meta">{% trans count=photos|length, photos=photos|length|number %}{{ photos }} photo{% pluralize %}{{ photos }} photos{% endtrans %}{% if slides and slides[0].span %} · {{ slides[0].span }}{% endif %}</p>
 {% if from_whom %}<p class="note">{% trans %}{{ from_whom }} shared this album with you.{% endtrans %}</p>{% endif %}
 <p class="tour-actions">
-  {%- if slides %}<button type="button" class="primary" data-play="#slides" data-seconds="{{ seconds }}" data-key="p" data-key-label="{{ _('Play the slideshow') }}">{% trans %}▶ Play{% endtrans %}</button>{% endif %}
+  {%- if slides %}<button type="button" class="primary" data-play="#slides" data-seconds="{{ seconds }}" data-key="p" data-key-label="{{ _('Play the slideshow') }}">{% trans %}▶ Play{% endtrans %}</button>
+  <a class="button quiet" href="/music" title="{{ _('The music behind slideshows: add your own') }}">{% trans %}♪ Music{% endtrans %}</a>{% endif %}
   {%- if stops >= least %}<a class="button" href="/album/{{ album.id }}/journey">{% trans %}🗺 See the journey{% endtrans %}</a>{% endif %}
   {%- if photos and mine %}<a class="button quiet" href="/map?place=album:{{ album.id }}" title="{{ _("Say where this album's photos were taken: one place for all of them") }}">{% trans %}Put them on the map{% endtrans %}</a>{% endif %}
   {%- if photos %}<a class="button quiet" href="/download/album/{{ album.id }}" download>{% trans %}Download all{% endtrans %}</a>{% endif %}
@@ -95,4 +96,5 @@
 </details>
 {% endif %}
 <script type="application/json" id="slides">{{ slides|tojson }}</script>
+{%- if slideshow_music is defined %}<script type="application/json" id="slideshow-music">{{ slideshow_music()|tojson }}</script>{% endif %}
 {% endblock %}

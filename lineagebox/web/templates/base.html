@@ -88,10 +88,13 @@
         {%- if signed_in.person_name %}<span>{{ signed_in.email }}</span>{% endif %}
         <span class="hint">{{ _("Admin: sees and changes everything") if signed_in.role == "admin" else _("Family member") }}</span></p>
       <a href="/passkeys">{% trans %}Passkeys{% endtrans %}</a>
+      <a href="/connected-apps">{% trans %}Connected apps{% endtrans %}</a>
       {%- endif %}
       {%- if signed_in.role == "admin" and not demo_resets %}
       <a href="/settings/codes">{% trans %}Code for signing in at home{% endtrans %}</a>
       {%- endif %}
+      {%- elif not signed_out and not demo_resets %}
+      <a href="/connected-apps">{% trans %}Connected apps{% endtrans %}</a>
       {%- endif %}
       {#- how the site looks, kept in this browser only (app.js, theme.js) #}
       <div class="theme-pick" role="group" aria-labeledby="theme-pick-label">

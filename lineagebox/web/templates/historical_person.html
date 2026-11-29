@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{#- Someone's papers, hung as a museum would (routes/historical.py person_history): their portrait and years, a line
+    across their life with the papers along it (historical.timeline), and a gallery for each part of a life
+    (historical.GALLERIES), each paper framed with its card beside it, at the page they are on when that is known
+    (historical.their_pages); last, the papers the AI wasn't sure name them. #}
+{% block title %}{% trans name=who.name %}{{ name }} in the papers{% endtrans %}{% endblock %}
+{% block main %}
+{%- set rooms = {
+  "life": (_("Life records"), _("Births, marriages and deaths, as the records and the family kept them")),
+  "news": (_("In the news"), _("Obituaries and clippings from the papers")),
+  "letters": (_("Letters and cards"), _("Written by them, to them, or about them")),
+  "school": (_("School and honors"), _("Report cards, diplomas and awards")),
+  "work": (_("Work and service"), _("Jobs, and service in the military")),
+  "home": (_("Home and money"), _("Property, wills and legal papers, money and taxes")),
+  "papers": (_("Identity and health"), _("Identity cards, passports and medical records")),
+  "writings": (_("Notes and recipes"), _("Diaries, notes and recipes")),
+  "keepsakes": (_("Keepsakes"), _("Programs, tickets, booklets, maps, drawings and photo records")),
+  "other": (_("Other papers"), _("Everything else")),
+} %}
+{%- macro how(p) -%}
+  {%- if p.how == "wrote" %}{% trans %}written by them{% endtrans %}
+  {%- elif p.how == "received" %}{% trans %}written to them{% endtrans %}
+  {%- elif p.how in ("about", "record") %}{% trans %}about them{% endtrans %}
+  {%- elif p.how == "shown" %}{% trans %}they are in it{% endtrans %}
+  {%- else %}{% trans %}names them{% endtrans %}{% endif %}
+{%- endmacro %}
+<p class="crumbs"><a href="/historical">{% trans %}Historical{% endtrans %}</a></p>
+
+<header class="exhibit-head">
+  <span class="exhibit-portrait">
+    {%- if face %}<img src="/face/{{ face }}" alt="{{ who.name }}" width="132" height="132">{% else %}<span class="ph" aria-hidden="true">{{ who.name[:1] }}</span>{% endif %}
+  </span>
+  <div class="exhibit-title">
+    <h1>{{ who.name }}</h1>
+    {%- if years or kin or who.id == me %}
+    <p class="exhibit-life">{{ years }}{% if years and (kin or who.id == me) %} · {% endif %}{% if kin %}{% trans kin=kin %}your {{ kin }}{% endtrans %}{% elif who.id == me %}{% trans %}you{% endtrans %}{% endif %}</p>
+    {%- endif %}
+    <p class="meta">{% trans count=total, n=total|number %}{{ n }} document{% pluralize %}{{ n }} documents{% endtrans %}
+      {%- if written and written[0] != written[1] %}, {% trans first=written[0], last=written[1] %}written from {{ first }} to {{ last }}{% endtrans %}
+      {%- elif written %}, {% trans year=written[0] %}written in {{ year }}{% endtrans %}{% endif %}</p>
+    <p class="exhibit-links"><a href="/person/{{ who.id }}">{% trans %}Their page{% endtrans %}</a>
+      <a href="/family/tree?person={{ who.id }}">{% trans %}In the family tree{% endtrans %}</a></p>
+  </div>
+</header>
+
+{%- if timeline %}
+<section class="life-line" aria-labelledby="life-line-h">
+  <h2 id="life-line-h" class="vh">{% trans %}Through the years{% endtrans %}</h2>
+  <div class="life-band">
+    <span class="life-rule" aria-hidden="true"></span>
+    {%- for m in timeline.marks %}
+    <span class="life-mark{% if m.at == 0 %} start{% elif m.at == 100 %} end{% endif %}" style="left: {{ m.at }}%" aria-hidden="true">{{ m.year }}</span>
+    {%- endfor %}
+    {%- for e, label in ((timeline.born, _("born")), (timeline.died, _("died"))) if e %}
+    <span class="life-event{% if e.at <= 8 %} start{% elif e.at >= 92 %} end{% endif %}" style="left: {{ e.at }}%">{{ label }} {{ e.year }}</span>
+    {%- endfor %}
+    {%- for pt in timeline.points %}
+    <a class="life-point{% if pt.papers|length > 1 %} many{% endif %}" href="#paper-{{ pt.papers[0].id }}" style="left: {{ pt.at }}%" title="{{ pt.year }}: {% for p in pt.papers %}{% if not loop.first %}; {% endif %}{{ p.title }}{% endfor %}">
+      {%- if pt.papers|length > 1 %}<span aria-hidden="true">{{ pt.papers|length }}</span>{% endif %}<span class="vh">{{ pt.year }}: {% for p in pt.papers %}{% if not loop.first %}; {% endif %}{{ p.title }}{% endfor %}</span></a>
+    {%- endfor %}
+  </div>
+</section>
+{%- endif %}
+
+{%- if galleries|length > 1 %}
+<nav class="gallery-index" aria-label="{{ _('Galleries') }}">
+  {%- for key, items in galleries %}
+  <a class="search-chip" href="#gallery-{{ key }}">{{ rooms[key][0] }} <small>{{ items|length|number }}</small></a>
+  {%- endfor %}
+</nav>
+{%- endif %}
+
+{%- for key, items in galleries %}
+<section class="gallery" id="gallery-{{ key }}" aria-labelledby="gallery-{{ key }}-h">
+  <h2 id="gallery-{{ key }}-h">{{ rooms[key][0] }}</h2>
+  <p class="gallery-caption">{{ rooms[key][1] }}</p>
+  <ul class="exhibits">
+    {%- for p in items %}
+    <li id="paper-{{ p.id }}">
+      <a class="exhibit" href="/historical/{{ p.id }}{% if p.at %}#page-{{ p.at[0] }}{% endif %}">
+        <span class="exhibit-frame"><img src="/t/{{ p.cover or p.sha256 }}" alt="" loading="lazy"></span>
+        <span class="placard">
+          <span class="placard-title">{{ p.title }}</span>
+          <span class="placard-line">{% if p.written %}{{ p.written }}{% else %}<span class="meta">{% trans %}No date{% endtrans %}</span>{% endif %} · {{ p.kind }}</span>
+          {%- if p.sender or p.recipient %}
+          <span class="meta">{% if p.sender %}{% trans who=p.sender %}from {{ who }}{% endtrans %}{% endif %}{% if p.sender and p.recipient %} · {% endif %}{% if p.recipient %}{% trans who=p.recipient %}to {{ who }}{% endtrans %}{% endif %}</span>
+          {%- endif %}
+          <span class="placard-how">{{ how(p) }}
+            {%- if p.at %} · {% trans count=p.at|length, pages=p.label, n=p.pages %}on page {{ pages }} of {{ n }}{% pluralize %}on pages {{ pages }} of {{ n }}{% endtrans %}
+            {%- elif p.pages > 1 %} · {% trans n=p.pages %}{{ n }} pages{% endtrans %}{% endif %}</span>
+          {%- if p.summary %}<span class="placard-summary">{{ p.summary }}</span>{% endif %}
+        </span>
+      </a>
+    </li>
+    {%- endfor %}
+  </ul>
+</section>
+{%- endfor %}
+
+{%- if not galleries %}
+<p class="note">{% trans %}No document is linked to them yet. On a document's page, add them under who it is about or
+names.{% endtrans %} <a href="/historical?all=1">{% trans %}All documents{% endtrans %}</a></p>
+{%- endif %}
+
+{%- if suggested %}
+<section class="panel exhibit-suggested" aria-labelledby="exhibit-suggested-h">
+  <h2 id="exhibit-suggested-h">{% trans %}Might be theirs too{% endtrans %}</h2>
+  <p class="hint">{% trans name=who.name %}The AI found a name like {{ name }}'s in these, but wasn't sure it is them.{% endtrans %}</p>
+  <ul class="papers">
+    {%- for p in suggested %}
+    <li class="paper-card">
+      <a href="/historical/{{ p.id }}"><img src="/t/{{ p.sha256 }}" alt="" loading="lazy" width="80" height="104"></a>
+      <span class="paper-what">
+        <a class="paper-title" href="/historical/{{ p.id }}">{{ p.title }}</a>
+        <span class="meta">{{ p.kind }}{% if p.written %} · {{ p.written }}{% endif %}</span>
+        <span class="paper-suggested">{% trans written=p.as_written or who.name, name=who.name %}Is “{{ written }}” {{ name }}?{% endtrans %}
+          <button type="button" data-api="/api/historical/{{ p.id }}/people/{{ who.id }}" data-body='{"yes": true}' data-reload>{% trans %}Yes{% endtrans %}</button>
+          <button type="button" class="quiet" data-api="/api/historical/{{ p.id }}/people/{{ who.id }}" data-body='{"yes": false}' data-reload>{% trans %}No{% endtrans %}</button></span>
+      </span>
+    </li>
+    {%- endfor %}
+  </ul>
+</section>
+{%- endif %}
+{% endblock %}

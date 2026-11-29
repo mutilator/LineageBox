@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{#- Every moment of one kind from the family history (routes/historical.py historical_moments, moments.py): the
+    viewer's closest family first, or the oldest first #}
+{% block title %}{{ _(theme.title) }} · {% trans %}Historical{% endtrans %}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="/historical">{% trans %}Historical{% endtrans %}</a></p>
+<h1>{{ _(theme.title) }}</h1>
+<p class="meta">{{ _(theme.caption) }} · {% trans count=items|length, n=items|length|number %}{{ n }} moment{% pluralize %}{{ n }} moments{% endtrans %}</p>
+
+<nav class="search-chips moment-kinds" aria-label="{{ _('Kinds of moments') }}">
+  {%- for t, n in themes %}
+  <a class="search-chip" href="/historical/moments/{{ t.key }}"{% if t.key == theme.key %} aria-current="true"{% endif %}>{{ _(t.title) }} <small>{{ n|number }}</small></a>
+  {%- endfor %}
+</nav>
+<p class="meta">
+  {%- for value, label in (("family", _("closest family first")), ("date", _("oldest first"))) %}
+  {% if order == value %}<b>{{ label }}</b>{% else %}<a href="?order={{ value }}">{{ label }}</a>{% endif %} ·
+  {%- endfor %}
+  <a href="/historical/timeline?theme={{ theme.key }}">{% trans %}see them on the timeline{% endtrans %}</a></p>
+
+{% if items %}
+<ul class="moment-cards all">
+  {%- for m in items %}{% include "_moment.html" %}{% endfor %}
+</ul>
+{% else %}
+<p class="note">{% trans %}None yet. These come from the life events in the family tree, such as those a family tree
+program's file brings in, and the documents that tell them.{% endtrans %}</p>
+{% endif %}
+{% endblock %}

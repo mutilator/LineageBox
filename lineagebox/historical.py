@@ -8,7 +8,8 @@ list (catalog.VISIBLE), as a Live Photo's clip does.
 
 Papers are seen as photos are (access.py), with their pages. They stay out of Home, memories, the Timeline, year
 pages, the map, photo frames and tours (catalog.NOT_PAPER) and have the Historical page instead
-(web/routes/historical.py), whose lists are worked out here: by collection (the folder a paper came from, which
+(web/routes/historical.py), whose lists are worked out here: by person (whom each is about, by, to or names, and
+each person's papers in galleries, as a museum would hang them), by collection (the folder a paper came from, which
 Reorganize folders leaves where it is), by kind, and by decade written.
 
 What a person says wins: details and words given by hand (document.source, paper_page.text_source 'user') are never
@@ -183,6 +184,7 @@ def add_pages(con: sqlite3.Connection, paper_id: int, image_ids: list[int]) -> i
                         (paper_id, last, image_id, r["text"], r["text_source"], r["unsure"], r["blank"], r["model"],
                          r["version"], r["read_at"], r["edited_at"]))
             con.execute("""UPDATE OR IGNORE citation SET image_id = ? WHERE image_id = ?""", (paper_id, image_id))
+            _carry_people(con, image_id, paper_id, last)
             con.execute("DELETE FROM document WHERE image_id = ?", (image_id,))
         else:
             con.execute("INSERT INTO paper_page(paper_id, n, image_id) VALUES (?, ?, ?)", (paper_id, last, image_id))
@@ -214,7 +216,11 @@ def take_out(con: sqlite3.Connection, paper_id: int, n: int) -> int:
                    VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (image_id, image_id, page["text"], page["text_source"], page["unsure"], page["blank"],
                  page["model"], page["version"], page["read_at"], page["edited_at"]))
-    _renumber(con, paper_id)
+    for r in con.execute("SELECT * FROM paper_person WHERE paper_id = ? AND pages IS NOT NULL", (paper_id,)).fetchall():
+        if n in page_list(r["pages"]):  # on that page: in the paper it is now
+            con.execute("""INSERT INTO paper_person(paper_id, person_id, role, name, state, at) VALUES (?, ?, ?, ?, ?, ?)""",
+                        (image_id, r["person_id"], r["role"], r["name"], r["state"], r["at"]))
+    _renumber(con, paper_id)  # and no longer on a page of this one
     return image_id
 
 
@@ -231,11 +237,97 @@ def move_page(con: sqlite3.Connection, paper_id: int, n: int, to: int) -> None:
 
 
 def _renumber(con: sqlite3.Connection, paper_id: int, order: list[int] | None = None) -> None:
-    """Number a paper's pages 1, 2, ... in this order of their numbers now (by default, as they are)."""
+    """Number a paper's pages 1, 2, ... in this order of their numbers now (by default, as they are), and the pages
+    people are on with them."""
     order = order or [r[0] for r in con.execute("SELECT n FROM paper_page WHERE paper_id = ? ORDER BY n", (paper_id,))]
     con.execute("UPDATE paper_page SET n = -n WHERE paper_id = ?", (paper_id,))  # out of each other's way first
     for new, old in enumerate(order, 1):
         con.execute("UPDATE paper_page SET n = ? WHERE paper_id = ? AND n = ?", (new, paper_id, -old))
+    _repage_people(con, paper_id, {old: new for new, old in enumerate(order, 1)})
+
+
+# ---- the pages people are on (paper_person.pages) --------------------------------------------------------------------
+
+def page_list(pages: str | None) -> list[int]:
+    """The pages a link to a paper says someone is on, in order: [] when not known (the whole paper)."""
+    try:
+        found = json.loads(pages) if pages else []
+    except ValueError:
+        return []
+    if not isinstance(found, list):
+        return []
+    return sorted({n for n in found if isinstance(n, int) and not isinstance(n, bool) and n > 0})
+
+
+def page_ranges(pages: list[int]) -> str:
+    """Page numbers as a reader writes them: [3, 4, 5, 9] is "3-5, 9"."""
+    runs: list[list[int]] = []
+    for n in sorted(set(pages)):
+        if runs and n == runs[-1][-1] + 1:
+            runs[-1].append(n)
+        else:
+            runs.append([n])
+    return ", ".join(str(r[0]) if len(r) == 1 else f"{r[0]}-{r[-1]}" for r in runs)
+
+
+def pages_naming(con: sqlite3.Connection, paper_id: int, names) -> list[int]:
+    """The pages of a paper whose words name someone, by any of these names as whole words, in any case; [] for a
+    paper of one page (it is all of it) or when no page does."""
+    rows = con.execute("SELECT n, text FROM paper_page WHERE paper_id = ? ORDER BY n", (paper_id,)).fetchall()
+    if len(rows) < 2:
+        return []
+    found = [re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, name.split())) + r"(?!\w)", re.I)
+             for name in {str(x).strip() for x in names if x and str(x).strip()}]
+    return [n for n, text in rows if text and any(f.search(text) for f in found)]
+
+
+def _repage_people(con: sqlite3.Connection, paper_id: int, new_of: dict[int, int]) -> None:
+    """The pages people are on, after a paper's pages were numbered again (old number -> new): a page that left the
+    paper leaves their pages, and someone on no page of it any more isn't in it (their word that it isn't them stays,
+    for the whole paper)."""
+    for r in con.execute("SELECT person_id, state, pages FROM paper_person WHERE paper_id = ? AND pages IS NOT NULL",
+                         (paper_id,)).fetchall():
+        kept = sorted(new_of[n] for n in page_list(r["pages"]) if n in new_of)
+        if kept or r["state"] == "not":
+            con.execute("UPDATE paper_person SET pages = ? WHERE paper_id = ? AND person_id = ?",
+                        (json.dumps(kept) if kept else None, paper_id, r["person_id"]))
+        else:
+            con.execute("DELETE FROM paper_person WHERE paper_id = ? AND person_id = ?", (paper_id, r["person_id"]))
+
+
+def _carry_people(con: sqlite3.Connection, one_page: int, paper_id: int, n: int) -> None:
+    """The people linked to a paper of one page that is now page n of another: linked to that one, on page n.
+    Someone linked to it already keeps their link, with page n added to the pages they are on (if those are known)."""
+    for r in con.execute("SELECT * FROM paper_person WHERE paper_id = ?", (one_page,)).fetchall():
+        have = con.execute("SELECT pages FROM paper_person WHERE paper_id = ? AND person_id = ?",
+                           (paper_id, r["person_id"])).fetchone()
+        if have is None:
+            con.execute("""INSERT INTO paper_person(paper_id, person_id, role, name, state, at, pages)
+                           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                        (paper_id, r["person_id"], r["role"], r["name"], r["state"], r["at"], json.dumps([n])))
+        elif have["pages"] is not None:
+            con.execute("UPDATE paper_person SET pages = ? WHERE paper_id = ? AND person_id = ?",
+                        (json.dumps(sorted({*page_list(have["pages"]), n})), paper_id, r["person_id"]))
+
+
+def people_on_pages(con: sqlite3.Connection, paper_id: int) -> dict[int, list[int]]:
+    """person id -> the pages of a paper they are on, for those linked to it whose pages are known."""
+    return {pid: ns for pid, pages in con.execute(
+        "SELECT person_id, pages FROM paper_person WHERE paper_id = ? AND state IN ('auto', 'user')", (paper_id,))
+        if (ns := page_list(pages))}
+
+
+def their_pages(con: sqlite3.Connection, person_id: int) -> dict[int, dict]:
+    """paper id -> the pages of it someone is on, for each paper linked to them with its pages known: {'at': [3, 4],
+    'label': "3-4", 'cover': the thumbnail of the first of them (a scan's own page; a file's pages have none)}."""
+    out = {}
+    for paper_id, pages in con.execute("""SELECT paper_id, pages FROM paper_person WHERE person_id = ?
+                                          AND state IN ('auto', 'user') AND pages IS NOT NULL""", (person_id,)):
+        if ns := page_list(pages):
+            cover = con.execute("""SELECT i.sha256 FROM paper_page p JOIN image i ON i.id = p.image_id
+                                   WHERE p.paper_id = ? AND p.n = ?""", (paper_id, ns[0])).fetchone()
+            out[paper_id] = {"at": ns, "label": page_ranges(ns), "cover": cover[0] if cover else None}
+    return out
 
 
 def set_text(con: sqlite3.Connection, paper_id: int, n: int, text: str) -> None:
@@ -394,25 +486,158 @@ def facets(con: sqlite3.Connection) -> dict:
     }
 
 
+# ---- the papers of each person ----------------------------------------------------------------------------------------
+
+# How a paper is someone's, the nearest first: about them, by or to them (the card's word or a person's: paper_person),
+# a record of them or of one of their life events (citation), showing them (a face named on one of its pages, or
+# added by hand), or naming them in passing.
+NEAR = {"about": 0, "wrote": 0, "received": 0, "record": 1, "shown": 2, "named": 3}
+LINKS = """
+    SELECT paper_id, person_id, role AS how FROM paper_person WHERE state IN ('auto', 'user')
+    UNION ALL SELECT image_id, person_id, 'record' FROM citation WHERE person_id IS NOT NULL
+    UNION ALL SELECT c.image_id, e.person_id, 'record' FROM citation c JOIN event e ON e.id = c.event_id
+      WHERE e.person_id IS NOT NULL
+    UNION ALL SELECT c.image_id, e.couple_a, 'record' FROM citation c JOIN event e ON e.id = c.event_id
+      WHERE e.couple_a IS NOT NULL
+    UNION ALL SELECT c.image_id, e.couple_b, 'record' FROM citation c JOIN event e ON e.id = c.event_id
+      WHERE e.couple_b IS NOT NULL
+    UNION ALL SELECT d.image_id, f.person_id, 'shown' FROM document d JOIN face f ON f.image_id = d.image_id
+      WHERE f.person_id IS NOT NULL AND f.assigned_by IN ('user', 'auto')
+    UNION ALL SELECT i.page_of, f.person_id, 'shown' FROM image i JOIN face f ON f.image_id = i.id
+      WHERE i.page_of IS NOT NULL AND f.person_id IS NOT NULL AND f.assigned_by IN ('user', 'auto')
+    UNION ALL SELECT d.image_id, l.person_id, 'shown' FROM document d JOIN image_person l ON l.image_id = d.image_id"""
+SAMPLE = 3  # papers shown on someone's card on the Historical page
+
+
+def links(con: sqlite3.Connection, person_id: int | None = None) -> dict[int, dict[int, str]]:
+    """person id -> {paper id: how it is theirs (NEAR)}, the nearest way when there are several; everyone's, or one
+    person's. Every paper is in it, seen or not: listing() says which the connection sees."""
+    out: dict[int, dict[int, str]] = {}
+    sql = f"SELECT * FROM ({LINKS})" + (" WHERE person_id = ?" if person_id is not None else "")
+    for paper_id, pid, how in con.execute(sql, () if person_id is None else (person_id,)):
+        theirs = out.setdefault(pid, {})
+        if paper_id not in theirs or NEAR.get(how, 3) < NEAR.get(theirs[paper_id], 3):
+            theirs[paper_id] = how
+    return out
+
+
 def for_person(con: sqlite3.Connection, person_id: int) -> list[dict]:
-    """The papers the connection sees that are about someone, by or to them, or name them (linked by the card or by
-    hand: paper_person), that are a record of them or of one of their life events (citation), or that show them (a
-    face named on one of its pages, or added by hand): oldest written first, each with how."""
-    how: dict[int, str] = {}
-    for paper_id, role in con.execute("""
-            SELECT paper_id, role FROM paper_person WHERE person_id = :p AND state IN ('auto', 'user')
-            UNION ALL SELECT c.image_id, 'record' FROM citation c LEFT JOIN event e ON e.id = c.event_id
-              WHERE c.person_id = :p OR e.person_id = :p OR :p IN (e.couple_a, e.couple_b)
-            UNION ALL SELECT coalesce(i.page_of, i.id), 'shown' FROM face f JOIN image i ON i.id = f.image_id
-              WHERE f.person_id = :p AND f.assigned_by IN ('user', 'auto')
-            UNION ALL SELECT image_id, 'shown' FROM image_person WHERE person_id = :p""", {"p": person_id}):
-        if paper_id not in how or how[paper_id] in ("named", "shown"):
-            how[paper_id] = role
+    """The papers the connection sees that are someone's (links()): oldest written first, each with how, and the
+    pages of it they are on when those are known (their_pages: 'at', 'label', 'cover'; else 'at' is [])."""
+    how = links(con, person_id).get(person_id, {})
     if not how:
         return []
     found = listing(con, ids=sorted(how))
+    pages = their_pages(con, person_id)
     for p in found:
         p["how"] = how[p["id"]]
+        p.update(pages.get(p["id"], {"at": [], "label": "", "cover": None}))
+    return found
+
+
+def by_person(con: sqlite3.Connection) -> dict:
+    """The Historical page's people: everyone the connection sees whom the papers it sees are about, by, to, show or
+    name, the most papers first, each with their life's years, how many papers of each kind, and a few of them to
+    show (SAMPLE: the nearest to them, of different kinds); and the papers none of them is linked to."""
+    from lineagebox import paper_cards  # it reads papers through this module
+
+    seen = {p["id"]: p for p in listing(con)}
+    theirs = {pid: {i: how for i, how in papers.items() if i in seen} for pid, papers in links(con).items()}
+    theirs = {pid: how for pid, how in theirs.items() if how}
+    who = {r["id"]: r for r in con.execute(f"SELECT p.id, p.name, {paper_cards.LIFE} FROM person p "
+                                           "WHERE p.id IN (SELECT value FROM json_each(?))",
+                                           (json.dumps(sorted(theirs)),))}
+    people, linked = [], set()
+    for pid, how in theirs.items():
+        if pid not in who:  # someone outside a member's part of the family
+            continue
+        found = sorted((seen[i] | {"how": h} for i, h in how.items()), key=_nearest_first)
+        linked |= how.keys()
+        people.append({"id": pid, "name": who[pid]["name"],
+                       "years": paper_cards.life_years(who[pid]["birth_date"], who[pid]["death_date"]),
+                       "count": len(found), "kinds": Counter(p["kind"] for p in found).most_common(),
+                       "sample": _sample(found)})
+    people.sort(key=lambda p: (-p["count"], p["name"].casefold()))
+    return {"people": people, "nobody": [p for i, p in seen.items() if i not in linked]}
+
+
+def _nearest_first(p: dict) -> tuple:
+    return NEAR.get(p["how"], 3), p["dated"] is None, p["dated"] or "", p["title"].casefold()
+
+
+def _sample(found: list[dict]) -> list[dict]:
+    """A few of someone's papers, nearest first: one of each kind, then more of those."""
+    kinds, first, rest = set(), [], []
+    for p in found:
+        (rest if p["kind"] in kinds else first).append(p)
+        kinds.add(p["kind"])
+    return (first + rest)[:SAMPLE]
+
+
+# Someone's papers as a museum would hang them: a gallery for each part of a life, in this order. A kind someone typed
+# in goes with Other.
+GALLERIES = (
+    ("life", ("Birth certificate", "Marriage certificate", "Death certificate", "Church record", "Census record",
+              "Family record")),
+    ("news", ("Obituary", "Newspaper clipping")),
+    ("letters", ("Letter", "Card or note", "Email")),
+    ("school", ("School record", "Diploma", "Award or certificate")),
+    ("work", ("Work record", "Military record")),
+    ("home", ("Property record", "Will or legal paper", "Money or tax paper")),
+    ("papers", ("Passport or ID", "Medical record")),
+    ("writings", ("Diary or journal", "Notes", "Recipe")),
+    ("keepsakes", ("Program or ticket", "Book or booklet", "Map or drawing", "Photo record")),
+    ("other", ("Other",)),
+)
+
+
+def galleries(found: list[dict]) -> list[tuple[str, list[dict]]]:
+    """[(gallery, its papers oldest written first)], those with papers, in GALLERIES' order."""
+    where = {kind: key for key, kinds in GALLERIES for kind in kinds}
+    rooms: dict[str, list[dict]] = {key: [] for key, _ in GALLERIES}
+    for p in found:
+        rooms[where.get(p["kind"], "other")].append(p)
+    by_date = lambda p: (p["dated"] is None, p["dated"] or "", p["title"].casefold())  # noqa: E731
+    return [(key, sorted(rooms[key], key=by_date)) for key, _ in GALLERIES if rooms[key]]
+
+
+def timeline(found: list[dict], born: str | None, died: str | None) -> dict | None:
+    """Someone's dated papers along the years of their life, for the line across their page: its first and last year
+    (their birth's and death's when known, or a paper's from before or after), the years marked along it, their birth
+    and death, and the papers of each year, each with how far along the line it is (0 to 100). None when there is
+    nothing to draw: no dated paper, or one year in all."""
+    years: dict[int, list[dict]] = {}
+    for p in found:
+        if p["dated"]:
+            years.setdefault(int(p["dated"][:4]), []).append(p)
+    b, d = _year(born), _year(died)
+    ends = [*years, *(y for y in (b, d) if y is not None)]
+    if not years or max(ends) == min(ends):
+        return None
+    first, last = min(ends), max(ends)
+    at = lambda y: round((y - first) / (last - first) * 100, 2)  # noqa: E731
+    step = next(s for s in (1, 2, 5, 10, 20, 25, 50, 100, 200, 500) if (last - first) / s <= 6)
+    marks = [first, *range(first // step * step + step, last, step), last]
+    marks = [y for n, y in enumerate(marks) if n in (0, len(marks) - 1) or
+             min(y - first, last - y) >= step / 2]  # none crowding the ends
+    return {"first": first, "last": last, "marks": [{"year": y, "at": at(y)} for y in marks],
+            "born": {"year": b, "at": at(b)} if b is not None else None,
+            "died": {"year": d, "at": at(d)} if d is not None else None,
+            "points": [{"year": y, "at": at(y), "papers": ps} for y, ps in sorted(years.items())]}
+
+
+def _year(text: str | None) -> int | None:
+    return int(text[:4]) if text and text[:4].isdecimal() else None
+
+
+def suggested_for(con: sqlite3.Connection, person_id: int) -> list[dict]:
+    """Papers the connection sees in which the AI took a name for someone's but wasn't sure, to say yes or no: each
+    with the name as written in it."""
+    written = dict(con.execute("SELECT paper_id, name FROM paper_person WHERE person_id = ? AND state = 'suggested'",
+                               (person_id,)).fetchall())
+    found = listing(con, ids=sorted(written)) if written else []
+    for p in found:
+        p["as_written"] = written[p["id"]]
     return found
 
 

@@ -20,6 +20,7 @@
 
 {%- if years %}
 {%- set first = years[0].faces[0] %}
+{%- if slideshow_music is defined %}<script type="application/json" id="slideshow-music">{{ slideshow_music()|tojson }}</script>{% endif %}
 <div class="years-player" data-years-player data-person="{{ person.id }}" data-mode="{{ mode }}" data-ctx="{{ ctx }}">
   <div class="years-stage" data-years-stage>
     <img class="years-face on" src="/face/{{ first.id }}/eyes" alt="{{ _('%(name)s in %(year)s', name=person.name, year=years[0].year) }}" width="400" height="500">
@@ -29,6 +30,7 @@
     <button type="button" data-years-step="-1" title="{{ _('The year before (←)') }}" aria-label="{{ _('The year before') }}">‹</button>
     <button type="button" class="primary" data-years-play data-key="p" data-key-label="{{ _('Play or pause') }}" data-play-label="{{ _('▶ Play') }}" data-pause-label="{{ _('❚❚ Pause') }}">{% trans %}▶ Play{% endtrans %}</button>
     <button type="button" data-years-step="1" title="{{ _('The year after (→)') }}" aria-label="{{ _('The year after') }}">›</button>
+    <button type="button" class="quiet music-mute" data-music-mute hidden aria-pressed="false" data-on-label="{{ _('Music on') }}" data-off-label="{{ _('Music off') }}" title="{{ _('Music on or off while it plays (m), in this browser') }}">♪</button>
     <label class="years-speed">{% trans %}Speed{% endtrans %}
       <select data-years-speed>
         <option value="2.4">{% trans %}Slow{% endtrans %}</option>
