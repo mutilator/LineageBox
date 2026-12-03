@@ -1037,7 +1037,7 @@ opens LineageBox for you to sign in, and you choose whether it may only look, or
 
 It works as you, and does no more than you can: a family member's assistant sees only their part of the family. Each
 change it makes is on **Cleanup → Recent changes**, where it can be undone. **Connected apps** lists the assistants
-you let in, when each was last used, and **Take it back** stops one at once. It also makes a token for a script of
+you let in, when each was last used, and **Revoke** stops one at once. It also makes a token for a script of
 your own. [The API and MCP](api.md) says how to connect each assistant, and lists everything they can do.
 
 ## Status

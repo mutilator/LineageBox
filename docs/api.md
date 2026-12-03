@@ -54,7 +54,7 @@ and then brings you back to it.
 - It sees and changes only what the account does. A member's app sees their part of the family
   ([access control](access-control.md)), and a member's files go into their own uploads folder. The admins' tools
   (folders, imports, merges, removals, backups, the worker's queue) are hidden from members' apps.
-- **Connected apps** lists the apps and tokens you let in, with when each was last used. **Take it back** stops one at
+- **Connected apps** lists the apps and tokens you let in, with when each was last used. **Revoke** stops one at
   once. Admins also see everyone else's, and can take them back too.
 - Without family accounts, nobody signs in. Whoever is on the home network lets an app in for the whole house, and it
   works only from the home network, as the site does. Once family accounts are turned on, such tokens stop working.
@@ -64,7 +64,7 @@ and then brings you back to it.
 
 A program of your own can use the API with a token made by hand. On **Connected apps**, under **A token for a
 script**, give it a name, pick what it may do, and press **Make a token**. The token is shown only once: copy it and
-keep it as you would a password. It starts with `lbt_` and lasts until you take it back.
+keep it as you would a password. It starts with `lbt_` and lasts until you revoke it.
 
 Send it with every request, in the `Authorization` header:
 

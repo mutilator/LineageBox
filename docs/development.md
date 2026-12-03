@@ -266,7 +266,7 @@ page to its list when it shows something the others don't.
 - Write on `w=Depends(writer)`, after checking a member's ids on `c`. Every change goes through `changes.tracking`
   (a member's, an admin's, or anyone's at home), so it shows on Recent changes and can be undone. Its `specs` name
   the rows the change can touch; `with changes.tracking(...) as kept:` gives the change's id after the block, and a
-  route returns it as `"undo"` when someone may want to take it back at once: app.js then shows an Undo button.
+  route returns it as `"undo"` when someone may want to revoke at once: app.js then shows an Undo button.
 - A route that should ask before acting (a rename that merges two people) answers `{"confirm": "..."}`; app.js asks
   and sends the same request again with `merge: true`, or with what the answer's `"again"` holds.
 - Messages for the person go through app.js's `notice()` (never `alert()`), and errors as `errors.Problem`.

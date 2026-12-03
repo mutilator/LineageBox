@@ -6,6 +6,24 @@ copies it there when the version is tagged ([releases](docs/development.md#relea
 A **catalog update** adds to the catalog's tables. LineageBox copies the catalog before it updates it, and earlier
 versions can't open the updated one.
 
+## 1.14.1 (2026-12-03)
+
+### New
+
+- **Whisper for Home Assistant's voice assistant.** The Whisper service can also turn Home Assistant's spoken
+  commands into text, over the Wyoming protocol, so one Whisper on the PC with the graphics card does both jobs. It is
+  off until the service is started with `--wyoming-port 10300` (`start.ps1` and `autostart.ps1` pass it on). Then let
+  TCP port 10300 through the PC's firewall, and add the **Wyoming Protocol** integration in Home Assistant with the
+  PC's address and that port. It answers the home network only, and while a video is being transcribed, a command
+  waits for it up to 15 seconds.
+
+### Updated
+
+- **Connected apps:** **Take it back** is now **Revoke**.
+- **The README is shorter:** the demo, what LineageBox does, what it needs and how to install it. The rest is in the
+  [docs](docs/README.md), the [wiki](https://github.com/mutilator/LineageBox/wiki) and on
+  [lineagebox.com](https://lineagebox.com).
+
 ## 1.14.0 (2026-11-28)
 
 **Catalog update** (migrations 043 to 045).

@@ -25,6 +25,10 @@ recognition runs on the LineageBox machine's own processor.
 - **Internet access the first time faces are looked for.** The face models (InsightFace `buffalo_l`, about 280 MB) are
   downloaded into the catalog folder. InsightFace licenses them for non-commercial research purposes only: check
   that your use fits, or turn faces off on the Settings page.
+- **Photos it can read:** JPEG, PNG, TIFF (scans, shown through a JPEG copy browsers can display), HEIC (iPhones'
+  photos, with Live Photos kept as one photo) and most cameras' raw files (Nikon, Canon, Sony, Fujifilm, Olympus,
+  Panasonic, Pentax, DNG and more), plus most video formats (MP4, MOV, MTS, 3GP, AVI, WMV, MKV, WebM and more) and
+  sound recordings (MP3, M4A, WAV, WMA, Ogg, FLAC, AMR), in a local folder or on a network share (SMB).
 - **HTTPS by a name** (optional), for putting LineageBox on phones' home screens and sharing photos to it from them:
   phones install a site only over HTTPS with a certificate they trust ([remote access](remote-access.md)). Over plain
   http everything else works.

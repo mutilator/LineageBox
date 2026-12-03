@@ -14,7 +14,7 @@
     {%- if g.last_used_at %} · {% trans last_used_at=g.last_used_at|date(false) %}last used {{ last_used_at }}{% endtrans %}{% else %} · {% trans %}not used yet{% endtrans %}{% endif %}
     {%- if g.lapsed %} · {% trans %}not used for two months: connect it again to use it{% endtrans %}{% endif %}</span>
   <button type="button" class="quiet" data-api="/api/connected-apps/{{ g.id }}/remove"
-    data-confirm="{{ _('Take %(name)s back? It stops reaching LineageBox at once.', name=g.name) }}">{% trans %}Take it back{% endtrans %}</button>
+    data-confirm="{{ _('Revoke %(name)s? It stops reaching LineageBox at once.', name=g.name) }}">{% trans %}Revoke{% endtrans %}</button>
 </li>
 {% endmacro %}
 {% block main %}

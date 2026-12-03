@@ -1,5 +1,6 @@
 """The HTTP side: GET /health and POST /transcribe (a 16 kHz mono 16-bit WAV as the body), for the catalog's worker.
-Home network only, like the catalog's web UI; there is no other access control."""
+With a Wyoming port it also starts wyoming.py's listener, for Home Assistant. Home network only, like the catalog's
+web UI; there is no other access control."""
 import asyncio
 import ipaddress
 import logging
@@ -11,7 +12,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from whisper_service.engine import Engine, EngineError, read_wav
+from whisper_service import wyoming
+from whisper_service.engine import Engine, EngineError, log, read_wav
 
 # The home network, as LineageBox has it (its config.PRIVATE_NETWORKS; tests/test_whisper_service.py checks they are
 # the same), and any others in WHISPER_ALLOWED_NETWORKS, comma-separated (a VPN's 100.64.0.0/10, say).
@@ -22,10 +24,19 @@ MAX_BODY = 300 * 2**20  # ~45 minutes is ~90 MB
 AT_ONCE = 2  # transcriptions at a time: each request's audio is held in memory while it waits
 
 
-def create_app(engine: Engine) -> FastAPI:
+def create_app(engine: Engine, wyoming_port: int = 0, host: str = "0.0.0.0") -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        voice = None
+        if wyoming_port:
+            try:
+                voice = await wyoming.serve(engine, host, wyoming_port, _allowed)
+                log(f"Wyoming (Home Assistant) on {host}:{wyoming_port}")
+            except OSError as e:  # the port is taken: the catalog's transcripts still go on over HTTP
+                log(f"could not listen for Wyoming on port {wyoming_port}: {e}")
         yield
+        if voice:
+            voice.close()
         engine.close()
 
     app = FastAPI(title="LineageBox Whisper", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)

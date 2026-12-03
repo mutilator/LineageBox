@@ -46,6 +46,7 @@ PAD = 0.3           # seconds of audio kept on each side of a stretch of speech
 JOIN_GAP = 1.0      # stretches closer than this go to Whisper together
 MAX_REGION = 300.0  # seconds per request to whisper-server
 MIN_REGION = 1.1    # whisper.cpp ignores input under 1 s; shorter stretches are padded with silence
+COMMAND_WAIT = 15   # seconds a voice command waits for Whisper while a video is being transcribed
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # Windows: no console window flashes up
 
 
@@ -237,9 +238,7 @@ class Engine:
         threading.Thread(target=run, daemon=True, name="download").start()
 
     def transcribe(self, pcm: bytes, language: str) -> dict:
-        if missing := self.missing():
-            raise EngineError("not ready: " + (f"downloading {self.downloading['file']}" if self.downloading
-                                               else "missing " + ", ".join(Path(m).name for m in missing)), 503)
+        self._check_ready()
         with self.lock:
             began = self.last_used = time.monotonic()
             try:
@@ -264,9 +263,35 @@ class Engine:
         return {"model": self.s.model.name, "language": language, "duration": round(duration, 3),
                 "seconds": round(seconds, 2), "segments": segments}
 
+    def transcribe_command(self, pcm: bytes, language: str) -> str:
+        """The words of a short spoken command, for Home Assistant's voice assistant (wyoming.py). The audio goes to
+        Whisper whole, without voice detection first: the assistant has already cut the recording where the speaking
+        stopped, so detection would only add its start-up (about 2 s with a CUDA build). A video being transcribed
+        holds Whisper until it is done, so a command waits for it only COMMAND_WAIT seconds."""
+        self._check_ready()
+        if len(pcm) < BYTES_PER_SECOND // 10:
+            return ""  # nothing said: silence padded out to a second would only get Whisper inventing "Thank you."
+        if not self.lock.acquire(timeout=COMMAND_WAIT):
+            raise EngineError("busy transcribing a video; try again once it is done", 503)
+        try:
+            began = self.last_used = time.monotonic()
+            duration = len(pcm) / BYTES_PER_SECOND
+            self._ensure_running()
+            segments, _ = self._transcribe_region(pcm, 0.0, duration, "en" if self.english_only else language)
+            log(f"heard a {duration:.1f} s voice command in {time.monotonic() - began:.1f} s on {self.device}")
+        finally:
+            self.last_used = time.monotonic()
+            self.lock.release()
+        return " ".join(s["text"] for s in segments if s["text"])
+
     def close(self) -> None:
         with self.lock:
             self._stop("the service is stopping")
+
+    def _check_ready(self) -> None:
+        if missing := self.missing():
+            raise EngineError("not ready: " + (f"downloading {self.downloading['file']}" if self.downloading
+                                               else "missing " + ", ".join(Path(m).name for m in missing)), 503)
 
     def _find_speech(self, pcm: bytes) -> list[tuple[float, float]]:
         fd, path = tempfile.mkstemp(suffix=".wav", dir=HOME / "tmp")

@@ -6,7 +6,7 @@ client registration, RFC 7591), sends the person to the approval page in their b
 always do and pick whether it may only look or also make changes, and gets a code back at the address it registered,
 which it trades for its tokens. Its access token lasts ACCESS_HOURS; its refresh token gets it a new one, for
 REFRESH_DAYS after it was last used. Someone can also make a token by hand on the Connected apps page, for a script of
-their own: it lasts until they take it back.
+their own: it lasts until they revoke it.
 
 Only SHA-256 hashes of codes and tokens are kept (as for sessions, accounts.token_hash). Without family accounts there
 is nobody to sign in: whoever is on the home network lets an app in for the house (account_id NULL), and such a

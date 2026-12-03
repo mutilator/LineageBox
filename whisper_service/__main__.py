@@ -16,6 +16,8 @@ def main() -> None:
     p = argparse.ArgumentParser(prog="python -m whisper_service")
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=9300)
+    p.add_argument("--wyoming-port", type=int, default=0,
+                   help="also answer Home Assistant's voice assistant (Wyoming protocol) on this port, e.g. 10300")
     p.add_argument("--model", type=Path, default=d.model,
                    help="a whisper.cpp ggml model file, or the name of one in the models folder")
     p.add_argument("--device", choices=("auto", "cpu"), default=d.device,
@@ -41,7 +43,7 @@ def main() -> None:
         engine.download_missing()
     elif missing := engine.missing():
         log("missing: " + ", ".join(missing))
-    uvicorn.run(create_app(engine), host=a.host, port=a.port, log_level="info")
+    uvicorn.run(create_app(engine, a.wyoming_port, a.host), host=a.host, port=a.port, log_level="info")
 
 
 if __name__ == "__main__":
