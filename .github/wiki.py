@@ -31,6 +31,7 @@ PAGES = {
     "docs/quick-start/from-source.md": "Quick-start-from-source",
     "docs/install.md": "Installation-guide",
     "docs/ollama.md": "AI-descriptions-with-Ollama",
+    "docs/models.md": "Choosing-an-AI-model",
     "docs/whisper.md": "Transcripts-with-Whisper",
     "docs/remote-access.md": "Remote-access-and-HTTPS",
     "docs/family-accounts.md": "Family-accounts",
@@ -103,6 +104,7 @@ SIDEBAR = """\
 
 - [Installation guide](Installation-guide)
 - [AI descriptions with Ollama](AI-descriptions-with-Ollama)
+- [Choosing an AI model](Choosing-an-AI-model)
 - [Transcripts with Whisper](Transcripts-with-Whisper)
 - [Remote access and HTTPS](Remote-access-and-HTTPS)
 - [Family accounts](Family-accounts)

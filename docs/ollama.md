@@ -19,10 +19,14 @@ The model must be able to look at pictures (a "vision" model). LineageBox checks
 
 | Model | Download | License | Notes |
 |---|---|---|---|
-| `ministral-3` (the default) | about 6 GB | Apache-2.0 | What LineageBox was tuned with. About 6.5 GB of graphics memory with one photo at a time; with a desktop graphics card, a few seconds a photo. |
-| `gemma3:12b` | about 8 GB | [Gemma Terms of Use](https://ai.google.dev/gemma/terms) | More accurate than ministral-3, about half as fast. |
-| `ministral-3:3b` | about 3 GB | Apache-2.0 | For smaller graphics cards, or a processor without one. Faster, and wrong more often. |
-| `gemma3:4b` | about 3.5 GB | [Gemma Terms of Use](https://ai.google.dev/gemma/terms) | The same, from Google. |
+| `qwen3.5:4b` (the default) | 3.3 GB | Apache-2.0 | About 4 GB of memory, on a small graphics card or a processor alone. Read the dates on the backs of prints and counted the people in photos as well as any model tried. |
+| `qwen3.5:9b` | 6.6 GB | Apache-2.0 | For a graphics card with 8 GB or more: the best at reading family notices into the tree, at about half the speed. |
+| `ministral-3` | 6.0 GB | Apache-2.0 | Found the most life events in family notices, but read fewer dates on the backs of prints and counted people less well. |
+| `gemma3:12b` | 8.2 GB | [Gemma Terms of Use](https://ai.google.dev/gemma/terms) | Read fewer dates on the backs of prints than `qwen3.5`, and slower. |
+| `gemma3:4b` | 3.3 GB | [Gemma Terms of Use](https://ai.google.dev/gemma/terms) | Small and fast, but often wrong about how many people are in a photo, and sure of it. |
+
+[Choosing an AI model](models.md) puts them side by side: the memory each needs, how often each was right and how
+fast, on real family photos, backs of prints and family notices.
 
 On a processor alone, the model is held in the machine's own memory, with room to work beside it: plan on the
 download's size and at least 1.5 GB more free. When that was tested, `qwen3-vl:2b`, a 1.9 GB download, didn't fit in a
@@ -36,8 +40,9 @@ Each model comes with its own license, which applies to how you use it. The mode
 [Historical papers](user-guide.md#historical-papers)) are copied out page by page by the same model, or by another
 one set as **Model for reading documents** on the same panel. Tried on real scanned family papers: `ministral-3` read
 typed pages right in a few seconds each, but misread a handwritten date, which it marked as a line it wasn't sure
-of; `qwen3.8:27b` read the date right, at about a minute a page. For a box of handwritten letters, a larger model is
-worth the wait; it only reads what isn't read yet.
+of; `qwen3.8:27b` read the date right, at about a minute a page. On the handwritten backs of 71 prints, `qwen3.5:4b`
+and `qwen3.5:9b` read 69 dates right and `ministral-3` 58 ([Choosing an AI model](models.md)). For a box of
+handwritten letters, a larger model is worth the wait; it only reads what isn't read yet.
 
 You set the model on the Settings page (**AI (Ollama)**, **Model**). Changing it describes every photo again with the new one. Descriptions are kept per model, so going back to the old model doesn't redo them. A photo someone had described again with another model (below) keeps that description.
 
@@ -86,7 +91,7 @@ How it works:
    New-NetFirewallRule -DisplayName 'Ollama (TCP 11434)' -Direction Inbound -Protocol TCP -LocalPort 11434 -Profile Private -RemoteAddress 192.168.1.0/24 -Action Allow
    ```
 4. **Point LineageBox at it:** `OLLAMA_URL=http://<that machine's address>:11434` in `.env`, or the **Address** on the Settings page.
-5. **Download the model:** **Download ministral-3 to Ollama** on the Settings page, or `ollama pull ministral-3` on that machine. The Status page's **Downloads** shows progress for downloads started from LineageBox.
+5. **Download the model:** **Download qwen3.5:4b to Ollama** on the Settings page, or `ollama pull qwen3.5:4b` on that machine. The Status page's **Downloads** shows progress for downloads started from LineageBox.
 
 Good to know:
 
@@ -104,11 +109,11 @@ The [setup wizard](install.md#the-setup-wizard) writes Ollama into its compose f
    COMPOSE_FILE=compose.manual.yaml:compose.ollama.yaml
    ```
 2. `docker compose up -d`. LineageBox uses this Ollama, at `http://ollama:11434`, unless an address was already saved on the Settings page. If one was, change it there to `http://ollama:11434`.
-3. **Download the model:** press **Download ministral-3 to Ollama** on the Settings page and follow it under **Downloads** on the Status page. Or run `docker compose exec ollama ollama pull ministral-3`. The models are kept in the Docker volume `lineagebox_ollama`.
+3. **Download the model:** press **Download qwen3.5:4b to Ollama** on the Settings page and follow it under **Downloads** on the Status page. Or run `docker compose exec ollama ollama pull qwen3.5:4b`. The models are kept in the Docker volume `lineagebox_ollama`.
 
 This Ollama is not published on your network; only LineageBox's containers can reach it. To use it from other machines too, add `ports: ["11434:11434"]` to it in `compose.ollama.yaml`.
 
-**Without a graphics card**, Ollama runs on the processor. That works, but slowly: a NAS processor can take minutes per photo. A small model (`ministral-3:3b`, `gemma3:4b`) is much faster. Leave `OLLAMA_NUM_PARALLEL` at 1 and **Photos at a time** at 1 or 2.
+**Without a graphics card**, Ollama runs on the processor. That works, but slowly: a NAS processor can take minutes per photo. The default `qwen3.5:4b` is a small model made for it: [Choosing an AI model](models.md#how-fast) has the times. Leave `OLLAMA_NUM_PARALLEL` at 1 and **Photos at a time** at 1 or 2.
 
 **With an NVIDIA graphics card:**
 

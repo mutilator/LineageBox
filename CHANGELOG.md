@@ -6,6 +6,27 @@ copies it there when the version is tagged ([releases](docs/development.md#relea
 A **catalog update** adds to the catalog's tables. LineageBox copies the catalog before it updates it, and earlier
 versions can't open the updated one.
 
+## 1.15.0 (2026-12-04)
+
+**Catalog update** (migrations 046 and 047).
+
+### New
+
+- **Backs of prints.** A scanner that scans both sides of each print, like an Epson FastFoto, saves the back beside
+  the front (`Photo_0001_b.jpg` beside `Photo_0001_a.jpg`). Switch on **Settings → Folders → Backs of prints**, and
+  the AI reads what is written on each back, whichever way up it is, and gives the date written there to its photo,
+  in the catalog and in its file. It reads dates as people write them (`2-19-77`, `11-89`, `summer 87`) and the date a
+  lab printed on an APS print. A date set by hand stays. **Cleanup → Backs of prints** shows what was read: tick the
+  backs whose date is right to remove them, or put a date right and the photo gets it. Backs with more written on them,
+  such as a name, are kept, and what a back says shows on its photo's page.
+- **Choosing an AI model:** a [new page in the docs](docs/models.md) compares the models tried on real family photos,
+  backs of prints and family notices, side by side: the memory each needs, how often each was right and how fast.
+
+### Updated
+
+- **The default AI model is `qwen3.5:4b`**, in place of `ministral-3`.
+- **Read into the family tree** has instructions tuned for `qwen3.5`.
+
 ## 1.14.1 (2026-12-03)
 
 ### New

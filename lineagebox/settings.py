@@ -32,6 +32,7 @@ EDITABLE += ("whisper_language",)  # Settings → Speech (speech.py)
 EDITABLE += ("partners_share",)  # Settings → Family accounts: couples share what they add (access.py)
 EDITABLE += ("memories_keep", "memories_unit")  # Settings → Browsing: how long Home's memories are kept (home.py)
 EDITABLE += ("google_relay",)  # Family accounts: Sign in with Google through ourplace.here (address.py)
+EDITABLE += ("photo_backs",)  # Settings → Folders: the backs of prints scanned front and back (photo_backs.py)
 SCHEDULES =("always", "hours", "paused")
 TURN_LEVELS = ("sure", "more", "off")  # Cleanup → Turned photos, see orientation.py
 AGAIN_EVERY = (6, 12, 0)  # Settings → Faces: months between looking again at every photo (faces.py); 0: when asked
@@ -600,7 +601,7 @@ def _backup_folder(value, cfg: Config) -> str:
 def _model(value, cfg: Config) -> str:
     value = str(value).strip()
     if not value or len(value) > 100 or any(c.isspace() for c in value):
-        raise Invalid("Give the model's name as Ollama lists it, e.g. ministral-3.")
+        raise Invalid("Give the model's name as Ollama lists it, e.g. qwen3.5:4b.")
     return value
 
 
@@ -660,6 +661,7 @@ _CHECKS.update(sidecars_enabled=_switch, import_enabled=_switch)
 _CHECKS["whisper_language"] = _whisper_language
 _CHECKS.update(memories_keep=_ranged("memories_keep", "How long memories are kept"), memories_unit=_memories_unit)
 _CHECKS["google_relay"] = _switch
+_CHECKS["photo_backs"] = _switch
 
 
 def check(key: str, value, cfg: Config):

@@ -761,8 +761,8 @@ def steps(p):
              "started: watch your photos' folder first (Settings → Watched folders), and the worker starts within a "
              "minute. Status shows how far it has got."]
     if p.ollama == "docker":
-        lines.append("Then download a model to Ollama on Settings → AI (ministral-3 with a graphics card, gemma3:4b "
-                     "on a processor alone).")
+        lines.append("Then download the model to Ollama on Settings → AI: qwen3.5:4b, or qwen3.5:9b with a graphics "
+                     "card of 8 GB or more (docs/models.md compares them).")
     if p.ollama == "host":
         lines.append("Ollama on this machine must answer more than itself: set OLLAMA_HOST=0.0.0.0 for it and restart "
                      "it (docs/ollama.md).")

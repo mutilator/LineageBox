@@ -6,7 +6,7 @@ changes.
 1. transcribe: photos of the text are copied out by the vision model, word for word (one request a photo), into the
    text that is then read, which the person can check and correct.
 2. extract: the AI lists the people the text names and what it says of each, in the text's own words
-   (EXTRACT_SYSTEM). That is all the AI does: it reads. Everything after it is worked out here, where it can be tested.
+   (EXTRACT_SYSTEM, or the instructions the model was tuned with: instructions()). That is all the AI does: it reads. Everything after it is worked out here, where it can be tested.
    A text naming more people than one answer has room for is read in two halves.
 3. tidy: dates and places as the catalog keeps them, and what follows from how family notices are written: those
    "preceded in death" died before it was written, "his wife of 65 years" married about 65 years before, a son named
@@ -40,7 +40,7 @@ from lineagebox import clock, documents, errors, events, family, gedcom_import
 from lineagebox.config import Config
 from lineagebox.people import person_from_box
 
-PROMPT_VERSION = 4
+PROMPT_VERSION = 5
 MOST_TEXT = 20_000  # characters read at once (in halves when long); an obituary is 300 to 4,000
 MOST_PHOTOS = 6
 MOST_TICKS = 5_000  # changes ticked or not, kept per reading: a long obituary lists a few hundred
@@ -127,7 +127,8 @@ _ABOUT = {"born": _FACT, "born_place": _FACT, "died": _FACT, "died_place": _FACT
           "age": {"type": "integer"}, "buried": _FACT, "buried_place": _FACT, "cremated": {"type": "boolean"}}
 # Each person carries their own relationship (is, of) rather than a list of its own, and no name besides its parts:
 # measured on a 47-person obituary, that is a third fewer tokens, and an answer that fits the model's 8,000.
-SCHEMA = {
+# The answer's form ministral-3 was tuned with (the default model before 1.15.0), kept as it was for it.
+SCHEMA_MINISTRAL = {
     "type": "object",
     "required": ["kind", "written", "about", "people", "marriages"],
     "properties": {
@@ -160,8 +161,17 @@ SCHEMA = {
                            "years": {"type": "integer"}}}},
     },
 }
+# The answer's form for qwen3.5 and any other model: everyone but p1 says how they are related ("" for p1), and when
+# they were born and died ("" when the text doesn't say). Left to choose, qwen3.5 left these out for most people however
+# it was told: 4b found 186 of the 262 relationships in the 24 test texts without them, 222 with them. Events required
+# too found more of them, and fewer relationships, with more wrong (210 found, 33 wrong against 17).
+_PERSON = SCHEMA_MINISTRAL["properties"]["people"]["items"]
+SCHEMA = {**SCHEMA_MINISTRAL, "properties": {**SCHEMA_MINISTRAL["properties"], "people": {"type": "array", "items": {
+    "type": "object", "required": [*_PERSON["required"], "is", "of", "born", "died"],
+    "properties": {**_PERSON["properties"], "is": {"type": "string", "enum": ["", *RELATION_WORDS]}}}}}}
 
-EXTRACT_SYSTEM = """You read family history: obituaries, death and funeral notices, birth, wedding and anniversary
+# The instructions ministral-3 was tuned with (the default model before 1.15.0), kept word for word for it.
+EXTRACT_SYSTEM_MINISTRAL = """You read family history: obituaries, death and funeral notices, birth, wedding and anniversary
 announcements, letters, certificates, pages of family Bibles, and notes people type about their family. You record,
 as JSON, every family member the text names and what it says about each of them, for a family tree. Someone checks
 each fact against the text before it goes in the tree, so record only what the text says. Never guess, and never add
@@ -278,6 +288,148 @@ Answer:
 {"id": "p12", "given": "Alice", "surname": "", "sex": "female", "living": "deceased", "is": "sister", "of": "p1"}],
 "marriages": [{"a": "p1", "b": "p4", "date": "May 5, 1951"}]}"""
 
+# The instructions for qwen3.5 and any other model, tuned on 2026-12-04 with qwen3.5:4b and 9b on the same 24 texts
+# (docs/models.md): who p1 is in each kind of notice, a notice that never names them, who isn't family, married
+# women named by their husband's name, words for family in other languages, letters, and birth and death years.
+EXTRACT_SYSTEM = """You read family history: obituaries, death and funeral notices, birth, wedding and anniversary
+announcements, letters, certificates, pages of family Bibles, and notes people type about their family. You record,
+as JSON, every family member the text names and what it says about each of them, for a family tree. Someone checks
+each fact against the text before it goes in the tree, so record only what the text says. Never guess, and never add
+anything you know from elsewhere.
+
+THE TEXT
+- kind: what the text is. written: the date it was written, if the text says or makes it plain (for an obituary,
+  the date of death).
+- about: the birth, death and burial of the person the text is mainly about (p1), each field as described under FOR
+  EACH PERSON. Answer every one: "" for a date or place the text doesn't give, 0 for an age it doesn't give, false
+  for cremated when it doesn't say.
+
+PEOPLE
+- Every family member named, even by a first name only, gets one entry in people, with an id: "p1", "p2" and so on,
+  in the order the text names them. p1 is the person the text is mainly about: in an obituary or a funeral card, the
+  one who died; in a birth announcement, the baby; in a wedding or engagement announcement, the bride; in an
+  anniversary announcement, the husband; in a letter, the one it tells of. Never the parents who announce it.
+- A notice cut from its heading may not name p1 ("Beloved husband of Hazel Baker. Dear father of..."): p1 then has
+  given "" and surname "", and everyone the notice names is still listed, to the end.
+- One entry per person, however often they are named: Henry L. "Hank" Miller, then "Hank", then "her father Hank"
+  are one person. Two people with the same first name (a father and a son both named Thomas) are two entries.
+- Leave out people who are not family, even when they have the family's surname: pastors and officiants,
+  pallbearers and bearers, bridesmaids, groomsmen and ushers, doctors, the funeral home, friends, employers, and
+  people the text only thanks. Keep one of them only when the text says how they are related ("maid of honor was
+  Sarah Baker, sister of the bride"), as that relative. Leave out relatives who are only counted, with no names ("16
+  grandchildren", "many nieces and nephews"); but those named after a count are named: "his 3 grandchildren: Emma,
+  Jake and Lily" are three entries.
+
+NAMES
+- given: the first and middle names or initials, as written ("Robert Lee", "Henry L.", "Mary Ann"), without
+  nicknames, suffixes or titles (Mr., Dr., Rev.).
+- nickname: a name in quotation marks ("Hank"), or in parentheses right after the full name of the person the text
+  is about ("Robert Miller (Bob)"), or the short name the text calls them by ("Peggy" for Margaret).
+- surname: the surname they had when the text was written (a married woman's married name). Leave it empty when the
+  text gives no surname for them.
+- birth_surname: only a surname from birth that the text gives (a maiden name): in parentheses between the first
+  name and the surname ("Ruth (Klein) Baker": Klein), after "nee" or "born" ("Mary Smith, nee Jones"), or the one a
+  wife has where her wedding is told ("He married Ann Jones in 1950": her birth_surname is Jones, her surname his).
+- suffix: Jr., Sr., II or III, when written.
+
+HOW FAMILIES ARE LISTED
+- Relatives are listed for the person whose family it is: in an obituary, the one who died. "His grandsons Tom Carter
+  and Ben Miller" are p1's grandsons, whatever their surnames, and "his sons-in-law" are p1's sons-in-law.
+- A first name in parentheses inside a relative's name is that relative's husband or wife, sharing the surname:
+  "her daughter Susan (David) Carter" is Susan Carter and her husband David Carter, two entries; "her son James (Kim)
+  Miller" is James Miller and his wife Kim Miller. After a son's or a brother's name it is his wife; after a
+  daughter's or a sister's, her husband.
+- A full name in parentheses is a partner with their own surname: "Jane (Tom Baker) Miller" is Jane Miller and her
+  partner Tom Baker.
+- A surname in parentheses is a maiden name, not a person: in "born to Walter and Ruth (Klein) Baker", Klein is Ruth's.
+- Names joined by "and" or "&" share the surname that ends them: "Walter and Ruth (Klein) Baker" are Walter Baker and
+  Ruth Baker, born Klein; "Tim & Kate Miller" are Tim Miller and Kate Miller.
+- "Survived by" lists those living; "preceded in death by", "predeceased by" and "the late" list those who had died.
+- A married woman named by her husband's name, with her own first name in parentheses, is two entries: "Mrs. Frank
+  Miller (Joan)" is Joan Miller and her husband Frank Miller. Named by her husband's name alone ("Mrs. Edward
+  Baker"), she has given "" and his surname, and her husband Edward Baker is an entry too.
+- A list headed "Children:" names the children of the couple the text has just told of.
+- Words for family in other languages are those relatives: pepere and memere (French: grandfather, grandmother),
+  opa and oma (German), nonno and nonna (Italian).
+- In a letter, the writer and the one it is written to are family when the letter says how: "Dear Ellen ... your
+  sister Martha" makes Ellen and Martha sisters, and "Mother", who died, is p1 and the mother of both.
+
+RELATIONSHIPS
+- is, of: how each person but p1 is related to someone named before them, read "is the <is> of <of>". Give is and of
+  for everyone but p1:
+  {"is": "daughter", "of": "p1"} is p1's daughter, {"is": "husband", "of": "p5"} is p5's husband. Use the text's word;
+  a child, a brother or sister, or a grandchild whose sex the text doesn't give is a "child", "sibling" or
+  "grandchild".
+- also: any other relationship the text states for them, in the same form. A child of a couple ("Clara, daughter
+  of William and Martha", "Joe and Maria had four children", "they are the parents of Mark") is the child of both:
+  one in is and of, the other in also.
+- Grandparents named in a birth announcement are p1's grandparents: each is p1's "grandfather" or "grandmother". Don't
+  make them the parents of p1's father or mother unless the text says whose parents they are.
+- A couple who divorced or separated are each other's "former husband" and "former wife". An engaged couple are each
+  other's "fiance" and "fiancee", and an engagement or a wedding still to come is not a marriage.
+- Record only the relationships the text states. Never work out others: don't say whose children the grandchildren
+  are unless the text says so. When the text lists someone where they seem not to belong (a son-in-law among the
+  children), record them as listed.
+
+FOR EACH PERSON
+- sex: from the words the text uses for them (husband, daughter, he, her), else from a first name that is plainly a
+  man's or a woman's, else "unknown".
+- living: "deceased" for the one who died and everyone the text says had died; "living" for those who survive them;
+  else "unknown".
+- Dates: write each as the text gives it, with its year: "January 21, 1938", "June 1955", "1997". When the text gives
+  only a weekday, or a day and month, add the year from the dates around it. Leave a date out when the text doesn't
+  give one; never work one out from an age.
+- Years in parentheses after a name are their birth and death: "Paul (1926-2001)" is born "1926", died "2001";
+  "Margaret (b. 1930)" is born "1930"; "Robert, who died as a baby in 1933" died "1933".
+- Places: a town with its state or country, the state written out: "Lima, OH" is "Lima, Ohio". A town given without
+  its state is in the state of the other places in the text.
+- born, born_place: the date and town of birth.
+- died, died_place, died_at: the date and town of death, and where in that town they died ("home", "Mercy Hospital").
+- age: the age they died at, if the text gives it.
+- buried, buried_place: the date of the burial (or of the funeral it followed), and the cemetery with its town ("Oak
+  Hill Cemetery, Lakeview, Ohio"). Never a church or a funeral home: leave both out when no cemetery is named.
+- cremated: true when the text says they were or will be cremated ("cremation will follow the service").
+- lived_in: where they lived when the text was written ("her daughter Susan Carter of Dayton": Dayton, Ohio).
+- events: only these facts of their life, each as {kind, what, date, place}: their work ("worked as"), retiring
+  ("retired": what = what they retired from), military service, school ("graduated", "studied"), moving ("moved":
+  what = where from; place = where to) and baptism. what: a short phrase in the text's words ("dairy farmer on the
+  family farm", "the Lima Road Commission", "US Army in Korea"). date: a year or a date, or leave it out ("for many
+  years" goes in what). Nothing else is an event: never hobbies, sports, church or club memberships, volunteering,
+  or what they enjoyed or were known for.
+
+MARRIAGES
+- marriages: each wedding the text tells of, as {a, b, date, place, years}: "She married Thomas Miller on May 5, 1951
+  in Lima" is date "May 5, 1951", place "Lima, Ohio". years: how many years they had been married when the text was
+  written, if it says ("his wife of 65 years": 65).
+
+EXAMPLE
+Text:
+Margaret "Peggy" (Baker) Miller, 84, of Lakeview, Ohio, died Tuesday, March 3, 2015 at Mercy Hospital in Lima. She
+was born June 2, 1930 in Lima, OH to Walter and Ruth (Klein) Baker. She married Thomas Miller on May 5, 1951; he died
+in 2001. She was a school cook for 25 years. She is survived by her children Susan (David) Carter of Dayton and James
+(Kim) Miller of Lakeview; her grandchildren Emma and Jake Carter; and her brother Paul Baker. She was preceded in death
+by her husband, her parents and her sister Alice. Burial will be at Oak Hill Cemetery, Lakeview.
+Answer:
+{"kind": "obituary", "written": "March 3, 2015",
+"about": {"born": "June 2, 1930", "born_place": "Lima, Ohio", "died": "March 3, 2015", "died_place": "Lima, Ohio", "died_at": "Mercy Hospital", "age": 84, "buried": "", "buried_place": "Oak Hill Cemetery, Lakeview, Ohio", "cremated": false},
+"people": [
+{"id": "p1", "given": "Margaret", "nickname": "Peggy", "surname": "Miller", "birth_surname": "Baker", "sex": "female", "living": "deceased", "lived_in": "Lakeview, Ohio", "events": [{"kind": "worked as", "what": "school cook for 25 years"}]},
+{"id": "p2", "given": "Walter", "surname": "Baker", "sex": "male", "living": "deceased", "is": "father", "of": "p1", "also": [{"is": "husband", "of": "p3"}]},
+{"id": "p3", "given": "Ruth", "surname": "Baker", "birth_surname": "Klein", "sex": "female", "living": "deceased", "is": "mother", "of": "p1"},
+{"id": "p4", "given": "Thomas", "surname": "Miller", "sex": "male", "living": "deceased", "is": "husband", "of": "p1", "died": "2001"},
+{"id": "p5", "given": "Susan", "surname": "Carter", "sex": "female", "living": "living", "is": "daughter", "of": "p1", "lived_in": "Dayton, Ohio"},
+{"id": "p6", "given": "David", "surname": "Carter", "sex": "male", "living": "living", "is": "husband", "of": "p5"},
+{"id": "p7", "given": "James", "surname": "Miller", "sex": "male", "living": "living", "is": "son", "of": "p1", "lived_in": "Lakeview, Ohio"},
+{"id": "p8", "given": "Kim", "surname": "Miller", "sex": "female", "living": "living", "is": "wife", "of": "p7"},
+{"id": "p9", "given": "Emma", "surname": "Carter", "sex": "female", "living": "living", "is": "grandchild", "of": "p1"},
+{"id": "p10", "given": "Jake", "surname": "Carter", "sex": "male", "living": "living", "is": "grandchild", "of": "p1"},
+{"id": "p11", "given": "Paul", "surname": "Baker", "sex": "male", "living": "living", "is": "brother", "of": "p1"},
+{"id": "p12", "given": "Alice", "surname": "", "sex": "female", "living": "deceased", "is": "sister", "of": "p1"}],
+"marriages": [{"a": "p1", "b": "p4", "date": "May 5, 1951"}]}"""
+# The instructions and the answer's form for each model they were tuned with, by the start of its name as Ollama
+# lists it; any other model reads by EXTRACT_SYSTEM and SCHEMA (instructions).
+TUNED = {"ministral": (EXTRACT_SYSTEM_MINISTRAL, SCHEMA_MINISTRAL)}
+
 TRANSCRIBE_SYSTEM = """You copy out the text in a photo of a document: a newspaper clipping, an obituary, a funeral
 card, a letter, a certificate, a page of a family Bible, the back of a photo. Copy it word for word, as written, in
 reading order (column by column in a newspaper). Keep every name, date and number exactly as written, even where they
@@ -325,6 +477,13 @@ def transcribe(cfg: Config, photos: list[bytes]) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
+def instructions(model: str) -> tuple[str, dict]:
+    """What the AI reads by, and the form of its answer, for a model: those it was tuned with (TUNED), else
+    EXTRACT_SYSTEM and SCHEMA."""
+    name = model.lower().rsplit("/", 1)[-1]  # "ministral-3:latest", or "library/ministral-3"
+    return next((tuned for start, tuned in TUNED.items() if name.startswith(start)), (EXTRACT_SYSTEM, SCHEMA))
+
+
 def extract(cfg: Config, text: str, _depth: int = 0) -> dict:
     """The AI's reading of the text (SCHEMA), with how long it took: {'answer', 'seconds', 'tokens'}. A text naming
     more people than one answer has room for (a long obituary names fifty) is read in two halves, each with the
@@ -341,7 +500,9 @@ def extract(cfg: Config, text: str, _depth: int = 0) -> dict:
     try:
         if halves:  # plainly too many for one answer: asking would only waste the time an answer takes
             raise TooLong("too many names")
-        answer, usage = _ask(Ollama(cfg), EXTRACT_SYSTEM, f"Text:\n{text}\nAnswer:", SCHEMA, [], ANSWER_TOKENS)
+        client = Ollama(cfg)
+        system, schema = instructions(client.model)
+        answer, usage = _ask(client, system, f"Text:\n{text}\nAnswer:", schema, [], ANSWER_TOKENS)
     except TooLong:
         halves = halves or _halves(text)
         if halves is None or _depth >= 2:
@@ -549,7 +710,7 @@ def tidy(answer: dict, day_first: bool = False, text: str = "") -> dict:
     """The AI's answer as the rest of this works with it: names in parts with what was worked out marked, dates and
     places as the catalog keeps them, and the life facts each person's events would be. See the module's step 3.
     text: what it read, to check the answer against (_from_text)."""
-    answer = _one_each(answer)
+    answer = _one_each(answer, text)
     about_raw = answer.get("about") if isinstance(answer.get("about"), dict) else {}
     people, seen = [], set()
     for raw in answer.get("people") or []:
@@ -704,7 +865,12 @@ def tidy(answer: dict, day_first: bool = False, text: str = "") -> dict:
 
 _LIST_WORD = re.compile(r"\b(?:friends?|sons?|daughters?|children|child|sisters?|brothers?|siblings|grand\w+|"
                         r"great[- ]?\w+|wife|husband|spouse|partner|parents|mother|father|nieces?|nephews?|cousins?|"
-                        r"aunts?|uncles?|in-laws?|step\w+)\b", re.I)
+                        r"aunts?|uncles?|in-laws?|step\w+|grand-p[eè]re|grand-m[eè]re|p[eé]p[eéè]re|pepeer|"
+                        r"m[eé]m[eéè]re|pallbearers?|bearers?|bridesmaids?|groomsmen|groomsman|ushers?)\b", re.I)
+# lists of those who are not family, however the AI listed them: "friend" to _list_word
+_NOT_FAMILY = ("friend", "pallbearer", "bearer", "bridesmaid", "groomsm", "usher")
+# French words for a grandparent, as French-Canadian notices use them ("cherished pepere of"), one as misprinted
+_GRANDPARENT_WORD = re.compile(r"grand-p[eè]re|grand-m[eè]re|p[eé]p[eéè]re|pepeer|m[eé]m[eéè]re", re.I)
 _WORD = re.compile(r"[^\W\d_][\w'’-]*")
 
 
@@ -780,11 +946,15 @@ def _middle_names(people: list, relatives: list, text: str, about: str | None) -
 def _from_text(people: list, relatives: list, text: str, about: str | None) -> tuple[list, list]:
     """The AI's people checked against the text itself, for what a small model gets wrong however it is told:
     - someone named only in a list of friends ("her dear friends Madonna, June and Anna") is a friend, not family,
-      however the AI listed them: left out;
+      however the AI listed them: left out, as are those named only as pallbearers, bridesmaids, groomsmen or ushers;
     - a full name in parentheses ("Jane (Tom Baker) Miller") is a partner of their own surname, which the AI gave
       as the relative's;
     - a husband or wife the AI made of a surname ("his sister Joyce Spoor" read as Joyce and her husband, Spoor), with
-      no surname, whose given name is their partner's surname: left out."""
+      no surname, whose given name is their partner's surname: left out;
+    - a child of the one it is about named only in a list of grandchildren ("cherished pepere of Jennifer, Shayne and
+      Mark", the French word for a grandfather, read as his children; or after "grandfather of"): a grandchild;
+    - a parent of their father or mother named only in a list of grandparents ("Grandparents are David and Susan
+      Carter", read as the mother's parents): their grandparent."""
     if not text:
         return people, relatives
     norm = gedcom_import.norm
@@ -824,17 +994,35 @@ def _from_text(people: list, relatives: list, text: str, about: str | None) -> t
                                                                 text)):
             p["surname"] = m[1]
             relatives = [(a, "partner" if a == p["id"] and KIN[w][0] == "husband" else w, b) for a, w, b in relatives]
-    for a, w, b in relatives:
-        if KIN[w][0] == "husband" and not by_id[a]["surname"] and norm(by_id[a]["given"]) == norm(by_id[b]["surname"]):
+    for a, w, b in relatives:  # never the one it is about, and never a name that is nothing ("" is "")
+        if (KIN[w][0] == "husband" and a != about and by_id[a]["given"] and not by_id[a]["surname"]
+                and norm(by_id[a]["given"]) == norm(by_id[b]["surname"])):
             drop.add(a)
+    grand = lambda word: word.startswith("grand") or bool(_GRANDPARENT_WORD.fullmatch(word))
+
+    def among_grand(x: str) -> bool:  # named only in a list of grandparents or grandchildren
+        first = (by_id[x]["given"].split() or [""])[0]
+        spots = [m.start() for m in re.finditer(rf"\b{re.escape(first)}\b", text)] if len(first) > 1 else []
+        return bool(spots) and all(grand(_list_word(text, at)) for at in spots)
+
+    parents = {a for a, w, b in relatives if b == about and KIN[w][0] == "father"} | {
+        b for a, w, b in relatives if a == about and KIN[w][0] == "son"}
+    for i, (a, w, b) in enumerate(relatives):
+        sex = by_id[a]["sex"]
+        if b == about and KIN[w][0] == "son" and among_grand(a):
+            relatives[i] = (a, {"male": "grandson", "female": "granddaughter"}.get(sex, "grandchild"), b)
+        elif b in parents and KIN[w][0] == "father" and among_grand(a):
+            # "Grandparents are David and Susan Carter and Mark and Julie Klein" read as the mother's parents: the
+            # baby's grandparents, on whichever side
+            relatives[i] = (a, {"male": "grandfather", "female": "grandmother"}.get(sex, "grandparent"), about)
     return ([p for p in people if p["id"] not in drop],
             [r for r in relatives if r[0] not in drop and r[2] not in drop])
 
 
 def _told_relationships(people: list, relatives: list, text: str, about: str | None, marriages: list) -> list:
     """Relationships the text states in so many words, which small models leave out: "Clara, daughter of William and
-    Martha"; "Carl and Rita had two sons, Erik and Lars"; "their children" of the couple a notice is about; and "they
-    divorced". Only between people the AI named."""
+    Martha"; "Carl and Rita had two sons, Erik and Lars"; "their children" (or "they are the parents of") of the
+    couple a notice is about; and "they divorced". Only between people the AI named."""
     if not text:
         return relatives
     norm = gedcom_import.norm
@@ -874,7 +1062,8 @@ def _told_relationships(people: list, relatives: list, text: str, about: str | N
             a, b = one(m[1]), one(m[2])
             pair = (a, b) if a and b and frozenset((a["id"], b["id"])) in couples else None
             rest = sentence[m.end():]
-        elif m := re.search(r"\b[Tt]heir\s+(?:children|sons|daughters|kids|son|daughter)\b", sentence):
+        elif m := re.search(r"\b(?:[Tt]heir\s+(?:children|sons|daughters|kids|son|daughter)|[Tt]hey\s+(?:are|were)\s+"
+                            r"the\s+(?:proud\s+)?parents\s+of)\b", sentence):
             spouses = [c for c in couples if about in c]
             if len(spouses) == 1 and len(spouses[0]) == 2:
                 pair = tuple(by_id[i] for i in sorted(spouses[0], key=lambda i: i != about) if i in by_id)
@@ -911,10 +1100,11 @@ def _told_relationships(people: list, relatives: list, text: str, about: str | N
 
 
 def _list_word(text: str, at: int) -> str:
-    """The family word nearest before a place in the text: which list a name there is in ('friend' for friends)."""
+    """The family word nearest before a place in the text: which list a name there is in ('friend' for friends, and
+    for pallbearers, bridesmaids and others who are not family)."""
     found = list(_LIST_WORD.finditer(text, max(0, at - 160), at))
     word = found[-1][0].lower() if found else ""
-    return "friend" if word.startswith("friend") else word
+    return "friend" if word.startswith(_NOT_FAMILY) else word
 
 
 _THE_DECEASEDS = {"grandson", "great-grandson", "great-great-grandchild", "son-in-law"}  # groups, in an obituary
@@ -1013,11 +1203,14 @@ def _in_its_place(text: str, kind: str, what: str, where: str) -> bool:
     return last(_PLEASURE) <= last(_WORK)
 
 
-def _one_each(answer: dict) -> dict:
+def _one_each(answer: dict, text: str = "") -> dict:
     """The answer with anyone listed twice (in two halves of a long text, or twice in one) listed once: the same
-    first name and surname (or none), related to the same person in the same way, or not related at all."""
+    first name and surname (or none), related to the same person in the same way, or not related at all. Or the same
+    first name and surname however related, when the text writes that first name only once: qwen3.5:4b listed
+    "Mark (Lisa) Miller" as Mark's wife and again as a granddaughter. The first listing's relationship stands."""
     people = [p for p in answer.get("people") or [] if isinstance(p, dict)]
     norm = gedcom_import.norm
+    once = lambda name: len(name) > 1 and len(re.findall(rf"\b{re.escape(name)}\b", text, re.I)) == 1
     kept, same = [], {}
     for p in people:
         pid = _s(p.get("id"))
@@ -1028,9 +1221,10 @@ def _one_each(answer: dict) -> dict:
                 q_surname, p_surname = norm(_s(q.get("surname"))), norm(_s(p.get("surname")))
                 rel_p = (KIN.get(_s(p.get("is")).lower(), ("",))[0], same.get(_s(p.get("of")), _s(p.get("of"))))
                 rel_q = (KIN.get(_s(q.get("is")).lower(), ("",))[0], _s(q.get("of")))
+                written_once = q_surname and q_surname == p_surname and once(_s(p.get("given")).split()[0])
                 if (_s(q.get("id")) != "p1" and norm(_s(q.get("given"))).split()[:1] == first
                         and (not q_surname or not p_surname or q_surname == p_surname)
-                        and (rel_p == rel_q or not rel_p[0] or not rel_q[0])):
+                        and (rel_p == rel_q or not rel_p[0] or not rel_q[0] or written_once)):
                     twin = q
                     break
         if twin is None:

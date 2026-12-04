@@ -72,8 +72,9 @@ class Config:
     places_lookup: bool = False                       # find place names on the map with OpenStreetMap (sends them)
     sidecars_enabled: bool = False                    # XMP sidecars of names and captions beside the photos (sidecars.py)
     import_enabled: bool = True                       # names, tags and dates from other apps' metadata (imports.py)
+    photo_backs: bool = False                         # read the backs of prints scanned front and back (photo_backs.py)
     ollama_url: str = "http://localhost:11434"
-    ollama_model: str = "ministral-3"
+    ollama_model: str = "qwen3.5:4b"
     llm_workers: int = 3
     llm_image_size: int = 1024
     ollama_keep_alive: str = "30m"
@@ -220,7 +221,7 @@ KEYS = {
     ("scan", "folders"): "folders", ("scan", "image_extensions"): "image_extensions",
     ("scan", "video_extensions"): "video_extensions", ("scan", "audio_extensions"): "audio_extensions",
     ("scan", "document_extensions"): "document_extensions",
-    ("scan", "ignore_dirs"): "ignore_dirs",
+    ("scan", "ignore_dirs"): "ignore_dirs", ("scan", "photo_backs"): "photo_backs",
     ("ingest", "threads"): "ingest_threads", ("ingest", "video_threads"): "video_threads",
     ("ingest", "thumb_size"): "thumb_size", ("ingest", "preview_size"): "preview_size",
     ("ollama", "enabled"): "describe_enabled", ("whisper", "enabled"): "transcribe_enabled",

@@ -56,6 +56,12 @@ ORDER += ["story", "transcript"]
 # Photos and folders put on the map by hand (places.py)
 KEYS.update(image_place=("image_id",), folder_place=("folder_id",))
 ORDER += ["image_place", "folder_place"]
+# The backs of prints (photo_backs.py): the date someone put right on a back, and the date that gave its fronts (what
+# the AI read there is the worker's)
+KEYS.update(photo_back=("front_id",), back_reading=("image_id",))
+COLUMNS.update(photo_back="front_id, dated, to_write", back_reading="image_id, date_text, checked, checked_at")
+UPDATE_ONLY |= {"photo_back", "back_reading"}
+ORDER += ["photo_back", "back_reading"]
 # Historical papers (historical.py): their pages, as people group them and correct their words, and whether a photo is
 # one. What the worker reads of a page (the AI's copy, which model, when) is its own, as a face's group is: see
 # _unchanged.

@@ -49,6 +49,7 @@ it differs.
 | `[scan] video_extensions` | `.mts .m2ts .mp4 .m4v .mov .3gp .3g2 .avi .wmv .mpg .mpeg .mkv .webm` | | Video file types. A video file with sound and no picture (a phone's voice note) is cataloged as a sound recording. Whatever a file is named, it is read only as one of the usual kinds of video or sound file (MP4 and QuickTime, MPEG-TS and AVCHD, MPEG, AVI, Windows Media, Matroska and WebM, FLV, DV, MP3, AAC, WAV, Ogg, FLAC, AMR, AIFF); another kind is listed as a file that can't be read. |
 | `[scan] audio_extensions` | `.mp3 .m4a .aac .wav .wma .ogg .oga .opus .flac .amr .aif .aiff` | | Sound recordings to catalog: digitized cassettes, voice memos. A file tagged as a song from an album (artist, album and track number) is left out as music. Set it to an empty list (`[]`) to catalog no sound files. |
 | `[scan] document_extensions` | `.pdf .docx .odt .rtf .txt .eml .htm .html .doc .wpd .wps .msg .pages` | | Historical papers that are files of their own ([the user guide](user-guide.md#historical-papers)): read for their words, but the last five (old Word, WordPerfect, Works, Outlook and Pages files), which are kept to download. A text file or web page with fewer than 30 words is left out. Members can upload all of these but web pages. |
+| `[scan] photo_backs` | `false` | Page | Read the backs of prints scanned front and back (`Name_b.jpg` beside `Name_a.jpg` and `Name.jpg`, as an Epson FastFoto saves them, JPEG or TIFF) and give the dates written on them to their photos, in the catalog and in their files ([the user guide](user-guide.md#dates)). |
 | `[scan] ignore_dirs` | `Thumbs Previews .thumbnails` (Docker adds NAS recycle bins and thumbnail folders) | Page | Folder names (case-insensitive patterns) whose files are listed but never read. |
 
 ### Reading photos
@@ -68,7 +69,7 @@ it differs.
 |---|---|---|---|
 | `[ollama] enabled` | true | Page | Descriptions and reading folder names. |
 | `[ollama] url` | `http://localhost:11434` (Docker: `http://host.docker.internal:11434`) | Page | Ollama's address. |
-| `[ollama] model` | `ministral-3` | Page | A vision model. Changing it describes every photo again (results are kept per model). |
+| `[ollama] model` | `qwen3.5:4b` | Page | A vision model. Changing it describes every photo again (results are kept per model). [Choosing an AI model](models.md) compares them. |
 | `[ollama] workers` | 3 (Docker: 2) | Page | Photos sent at a time. One more than Ollama's `OLLAMA_NUM_PARALLEL` keeps it busy. |
 | `[ollama] image_size` | 1024 | | Longest side sent to the model (about 1,500 prompt tokens). |
 | `[ollama] keep_alive` | `30m` | | How long Ollama keeps the model loaded between photos. |
@@ -151,7 +152,7 @@ you has no settings: it is shown inside the site only, and nothing is ever sent.
 | Setting | Default | Page | What it is |
 |---|---|---|---|
 | `[xmp] sidecars` | false | Page | Write an XMP sidecar beside each photo the family gave names, a caption, tags given by hand, a date set by hand or a place put on the map by hand (`IMG_1234.JPG.xmp` beside `IMG_1234.JPG`), for digiKam, darktable, Lightroom and ExifTool. The worker writes them (in Docker, the copies service, as the worker only reads the photos), a few minutes at a time, and keeps them up to date; one another program made is left alone. Downloads and the export carry them either way. |
-| `[xmp] import` | true | Page | Bring in what other apps left with the photos: faces named in XMP (digiKam, Lightroom, Picasa, Windows Photo Gallery) and in Picasa's `.picasa.ini`, keywords, captions, dates and places, and Google Takeout's JSON beside the photos. Below anything set here, each photo read once. A catalog that had photos before this setting existed starts with it off. |
+| `[xmp] import` | true | Page | Bring in what other apps left with the photos: faces named in XMP (digiKam, Lightroom, Picasa, Windows Photo Gallery) and in Picasa's `.picasa.ini`, keywords, captions, dates and places, and Google Takeout's JSON beside the photos. Below anything set here, each photo read once. |
 
 Environment variables: `LINEAGEBOX_XMP_SIDECARS`, `LINEAGEBOX_XMP_IMPORT`. Naming photos with GPS after the nearest
 town has no setting: it uses the list of towns that comes with LineageBox, and asks nothing online.

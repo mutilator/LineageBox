@@ -32,6 +32,7 @@ from lineagebox import scan_dates  # the dates written on scanned documents, rea
 from lineagebox import headcount  # the AI's careful count of the people in a photo, for the lists of faces missed
 from lineagebox import paper_reading  # the words of historical papers, copied out by the AI
 from lineagebox import paper_cards  # what each historical paper is and whom it names, read from its words
+from lineagebox import photo_backs  # the backs of prints scanned front and back: their dates, read by the AI
 from lineagebox import progress  # what is left of each kind of work, noted for the Status page's time left
 from lineagebox.activity import log, note_problem
 from lineagebox.config import Config
@@ -319,6 +320,20 @@ def run_once(con: sqlite3.Connection, cfg: Config, stop: Stopper | None = None) 
         if n := stage("document dates", lambda: scan_dates.read_waiting(
                 con, cfg, ollama, stop=_for_minutes(ASKED_MINUTES, stop, describing=True))):
             log(con, f"document dates: the AI read the dates on {n} scanned document{'' if n == 1 else 's'}")
+    # the backs of prints scanned front and back (photo_backs.py): paired with their fronts and looked at without the
+    # AI, then read by it (with the model that reads papers), ASKED_MINUTES a pass at most; the dates they gave their
+    # fronts then go into the fronts' files (in Docker the copies service writes them: the worker only reads photos)
+    if cfg.photo_backs:
+        if n := stage("backs of prints", lambda: photo_backs.look_waiting(con, cfg, stop=_for_minutes(ASKED_MINUTES,
+                                                                                                         stop))):
+            log(con, f"backs of prints: looked at {n} back{'' if n == 1 else 's'} for writing")
+        if ai_now and cfg.describe_enabled:
+            if n := stage("read backs", lambda: photo_backs.read_waiting(
+                    con, cfg, paper_reading.client_for(cfg), stop=_for_minutes(ASKED_MINUTES, stop, describing=True))):
+                log(con, f"backs of prints: the AI read {n} back{'' if n == 1 else 's'}")
+        if not IN_DOCKER and (n := stage("back dates", lambda: photo_backs.write_waiting(
+                con, cfg, stop=_for_minutes(ASKED_MINUTES, stop)))):
+            log(con, f"backs of prints: wrote the date into {n} photo{'' if n == 1 else 's'}")
     # a careful count of the people in photos whose faces don't add up to their description's, with how sure the AI
     # is of it, for Cleanup's lists of faces missed (headcount.py): each asked once, ASKED_MINUTES a pass at most
     if ai_now and problem is None and cfg.describe_enabled and cfg.faces_enabled:

@@ -11,7 +11,7 @@ import httpx
 
 from lineagebox.config import Config
 
-VISION_MODELS = "ministral-3 or gemma3"  # suggested when the chosen model has no vision
+VISION_MODELS = "qwen3.5:4b or gemma3"  # suggested when the chosen model has no vision
 
 
 class OllamaError(Exception):

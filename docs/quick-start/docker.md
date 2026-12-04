@@ -101,10 +101,11 @@ On the **Settings** page:
 
    ![Settings, Watch another folder: 1 the photo folders LineageBox sees, 2 the folder with your photos, 3 Watch](../screenshots/settings-folders.png)
 
-2. **AI (Ollama):** press **Download ministral-3 to Ollama**. That model is about 6 GB and wants a graphics card with
-   8 GB of memory. On a processor alone, set **Model** to `gemma3:4b` first, then download that. It is smaller and
-   much faster, and wrong a little more often. It needs about 5 GB of the machine's memory free: with less, Ollama's
-   model is stopped as it loads. [Which model](../ollama.md#which-model) compares them.
+2. **AI (Ollama):** press **Download qwen3.5:4b to Ollama**. That model is a 3.3 GB download and works in about 4 GB
+   of memory, on a graphics card or, more slowly, on the processor alone (about 40 seconds a photo on a desktop
+   processor). Without a graphics card it needs about 5 GB of the machine's memory free: with less, Ollama's model is
+   stopped as it loads. With a graphics card of 8 GB or more, set **Model** to `qwen3.5:9b` first, then download that:
+   it reads family notices into the tree better. [Choosing an AI model](../models.md) compares them.
 
    ![Settings, AI (Ollama): where Ollama is, the model, Check the connection and Download](../screenshots/settings-ai.png)
 

@@ -117,14 +117,11 @@ def write_family(con: sqlite3.Connection, cfg: Config, image_id: int) -> str:
     keywords and names are added to those already in the file, never duplicated; the caption and the face regions
     replace the file's, as people here have the last word; a date set by hand and a place put on the map by hand also
     go into the EXIF, which the camera wrote (the catalog keeps the camera's date). Returns the new SHA-256."""
-    from lineagebox import sidecars, xmp  # sidecars reads the map's places, which need the settings
+    from lineagebox import sidecars  # sidecars reads the map's places, which need the settings
 
     meta = sidecars.metadata(con, image_id)
     if meta is None:
         raise Problem("There is nothing to write: no names given by hand, caption, tags, date or place by hand.")
-    work = cfg.data_dir / "tmp"
-    work.mkdir(parents=True, exist_ok=True)
-    side, args = work / f"write-{image_id}-{os.getpid()}.xmp", work / f"write-{image_id}-{os.getpid()}.args"
     lines = []
     for k in dict.fromkeys([*meta.tags, *meta.people]):  # -= then += : added once, whatever the file had
         lines += [f"-XMP-dc:Subject-={k}", f"-XMP-dc:Subject+={k}"]
@@ -136,16 +133,46 @@ def write_family(con: sqlite3.Connection, cfg: Config, image_id: int) -> str:
     if meta.faces:
         copied.append("-XMP-mwg-rs:RegionInfo<XMP-mwg-rs:RegionInfo")
     if meta.taken_at:
-        copied += ["-XMP-exif:DateTimeOriginal<XMP-exif:DateTimeOriginal",
-                   "-XMP-photoshop:DateCreated<XMP-photoshop:DateCreated"]
-        lines.append(f"-EXIF:DateTimeOriginal={meta.taken_at[:19].replace('-', ':').replace('T', ' ')}")
+        _date(meta, lines, copied)
     if meta.gps:
         lat, lon = meta.gps
         copied += ["-XMP-exif:GPSLatitude<XMP-exif:GPSLatitude", "-XMP-exif:GPSLongitude<XMP-exif:GPSLongitude"]
         lines += [f"-EXIF:GPSLatitude={abs(lat):.7f}", f"-EXIF:GPSLatitudeRef={'N' if lat >= 0 else 'S'}",
                   f"-EXIF:GPSLongitude={abs(lon):.7f}", f"-EXIF:GPSLongitudeRef={'E' if lon >= 0 else 'W'}"]
+    return _with_sidecar(con, cfg, image_id, meta, lines, copied)
+
+
+def write_date(con: sqlite3.Connection, cfg: Config, image_id: int) -> str:
+    """Write only a photo's date set by hand into its file (every copy), as write_family() writes it: the date its
+    print's back gave it (photo_backs.py). Returns the new SHA-256."""
+    from lineagebox import xmp
+
+    image = con.execute("SELECT taken_at, taken_at_source, date_text, date_from, date_to FROM image WHERE id = ?",
+                        (image_id,)).fetchone()
+    if image is None or image["taken_at_source"] != "user" or not image["taken_at"]:
+        raise Problem("It has no date set by hand to write.")
+    meta = xmp.Metadata(taken_at=image["taken_at"], date_text=image["date_text"],
+                        date_created=xmp.date_created(image["date_from"], image["date_to"], image["taken_at"]))
+    lines, copied = [], []
+    _date(meta, lines, copied)
+    return _with_sidecar(con, cfg, image_id, meta, lines, copied)
+
+
+def _date(meta, lines: list, copied: list) -> None:
+    copied += ["-XMP-exif:DateTimeOriginal<XMP-exif:DateTimeOriginal",
+               "-XMP-photoshop:DateCreated<XMP-photoshop:DateCreated"]
+    lines.append(f"-EXIF:DateTimeOriginal={meta.taken_at[:19].replace('-', ':').replace('T', ' ')}")
+
+
+def _with_sidecar(con: sqlite3.Connection, cfg: Config, image_id: int, meta, lines: list, copied: list) -> str:
+    """write() these lines of ExifTool arguments, and the tags copied from a sidecar holding meta."""
+    from lineagebox import xmp
+
+    work = cfg.data_dir / "tmp"
+    work.mkdir(parents=True, exist_ok=True)
+    side, args = work / f"write-{image_id}-{os.getpid()}.xmp", work / f"write-{image_id}-{os.getpid()}.args"
     if copied:  # never -tagsfromfile alone: with no tags named after it, ExifTool copies every tag of the sidecar,
-        lines += ["-tagsfromfile", str(side), *copied]  # and its lists replace the file's keywords and people
+        lines = [*lines, "-tagsfromfile", str(side), *copied]  # and its lists replace the file's keywords and people
     try:
         side.write_bytes(xmp.packet(meta))
         # through a file of arguments, in UTF-8: names with accents reach ExifTool as they are on every system

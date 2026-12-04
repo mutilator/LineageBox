@@ -781,7 +781,7 @@ DRAW.ai = () => {
   if (A.ollama.where === "docker") {
     html += `<div class="inset"><fieldset data-field="ollama.gpu"><legend class="subtle-legend">Graphics card</legend>`
       + `<div class="option-grid option-grid-3">`
-      + radio("gpu", "ollama.gpu", "cpu", "Processor alone", "Pick a small model on Settings (gemma3:4b).")
+      + radio("gpu", "ollama.gpu", "cpu", "Processor alone", "Slow, but the default model, qwen3.5:4b, is small enough.")
       + radio("gpu", "ollama.gpu", "nvidia", "NVIDIA", "Needs its driver and NVIDIA Container Toolkit.")
       + radio("gpu", "ollama.gpu", "amd", "AMD (ROCm)", "x86-64 only.")
       + `</div></fieldset></div>`;

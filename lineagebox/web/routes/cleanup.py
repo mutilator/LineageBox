@@ -10,6 +10,7 @@ from lineagebox import (accounts, catalog, changes, check, cleanup, family, fami
                         settings, writeback)
 from lineagebox import face_ages, faces  # Cleanup → Camera clocks' count; Confirm faces' ages and faces missed
 from lineagebox import scan_dates  # Cleanup → Suggested dates' count
+from lineagebox import photo_backs  # Cleanup → Backs of prints' count
 from lineagebox import private  # Cleanup → Private papers' count
 from lineagebox.web.common import ADMIN, MEMBER, ImageIds, SameBody, UndoSinceBody, from_app, merge_spec, moved_answer
 from lineagebox.web.deps import con, page, paging, site, viewer, writer
@@ -65,6 +66,7 @@ COUNTS = {
     "same": lambda c, now: {"same": len(people.maybe_same(c, set(settings.get(c, people.SAME_OK_KEY, []))))},
     "clocks": lambda c, now: {"cameras": len(face_ages.before_birth_by_camera(c))},  # routes/camera_clock.py
     "dates": lambda c, now: scan_dates.counts(c),  # routes/suggested_dates.py
+    "backs": lambda c, now: photo_backs.counts(c),  # routes/photo_backs.py; only when they are switched on
     "kept": lambda c, now: _kept_counts(c, now),
     "removed": lambda c, now: cleanup.summary(c, now.blurry_below, {"removed"}),
     "described": lambda c, now: catalog.stats(c),
@@ -114,7 +116,7 @@ def _parts(v, now) -> tuple[str, ...]:
     """The parts of the Cleanup page this viewer gets, in order."""
     if v.limited:
         return MEMBER_PARTS
-    return tuple(p for p in COUNTS if p != "turned" or now.turn_suggest != "off")
+    return tuple(p for p in COUNTS if (p != "turned" or now.turn_suggest != "off") and (p != "backs" or now.photo_backs))
 
 
 @router.get("/cleanup", response_class=HTMLResponse)

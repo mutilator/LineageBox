@@ -141,6 +141,92 @@ def test_the_answer_is_checked_against_the_text():
     assert p["p7"]["birth_surname"] == ""  # Ann may have married into Baker: her sister's birth name isn't known
 
 
+def test_a_notice_that_never_names_whom_it_is_about_keeps_them():
+    """A funeral card's notice that starts "Beloved wife of Albert Baker": the AI gives the one it is about no name at
+    all. They are still the one it is about, not a husband or wife made of an empty surname, and their family stays
+    theirs (before 1.15.0 they were left out, and the reading pointed at no one)."""
+    text = "Beloved wife of Albert Baker, predeceased 1979. Loving mother of Gerry Baker and Cheryl Miller."
+    answer = {"kind": "obituary", "people": [
+        {"id": "p1", "given": "", "surname": "", "sex": "female", "living": "deceased", "is": "wife", "of": "p2",
+         "also": [{"is": "mother", "of": "p3"}, {"is": "mother", "of": "p4"}]},
+        {"id": "p2", "given": "Albert", "surname": "Baker", "sex": "male", "living": "deceased", "is": "husband",
+         "of": "p1"},
+        {"id": "p3", "given": "Gerry", "surname": "Baker", "sex": "male", "living": "living", "is": "son", "of": "p1"},
+        {"id": "p4", "given": "Cheryl", "surname": "Miller", "sex": "female", "living": "living", "is": "daughter",
+         "of": "p1"}]}
+    found = fr.tidy(answer, text=text)
+    assert found["about"] == "p1" and [p["id"] for p in found["people"]] == ["p1", "p2", "p3", "p4"]
+    assert ["p3", "son", "p1"] in found["relatives"] and ["p4", "daughter", "p1"] in found["relatives"]
+
+
+def test_someone_named_once_but_listed_twice_is_one_person():
+    """"Mark (Lisa) Miller" names Lisa once, so a second Lisa Miller listed as a granddaughter is the same Lisa, and
+    the first listing's relationship stands. Two Johns written twice stay two people."""
+    text = ("George and Helen Miller are the parents of Mark (Lisa) Miller and of John Miller. John Miller Jr. is "
+            "their grandson.")
+    answer = {"kind": "anniversary", "people": [
+        {"id": "p1", "given": "George", "surname": "Miller", "sex": "male", "is": "husband", "of": "p2"},
+        {"id": "p2", "given": "Helen", "surname": "Miller", "sex": "female", "is": "wife", "of": "p1"},
+        {"id": "p3", "given": "Mark", "surname": "Miller", "sex": "male", "is": "son", "of": "p1"},
+        {"id": "p4", "given": "Lisa", "surname": "Miller", "sex": "female", "is": "wife", "of": "p3"},
+        {"id": "p5", "given": "John", "surname": "Miller", "sex": "male", "is": "son", "of": "p1"},
+        {"id": "p6", "given": "Lisa", "surname": "Miller", "sex": "female", "is": "granddaughter", "of": "p1"},
+        {"id": "p7", "given": "John", "surname": "Miller", "sex": "male", "is": "grandson", "of": "p1"}]}
+    found = fr.tidy(answer, text=text)
+    assert [p["id"] for p in found["people"]] == ["p1", "p2", "p3", "p4", "p5", "p7"]
+    assert not [r for r in found["relatives"] if r[0] == "p4" and r[2] == "p1"]
+
+
+def test_each_model_reads_by_the_instructions_it_was_tuned_with():
+    """ministral-3, the default before 1.15.0, keeps the instructions and the answer's form it was tuned with; qwen3.5
+    and any other model read by the newer ones, which make them say how everyone is related."""
+    for name in ("ministral-3", "ministral-3:latest", "Ministral-3:3b", "library/ministral-3"):
+        assert fr.instructions(name) == (fr.EXTRACT_SYSTEM_MINISTRAL, fr.SCHEMA_MINISTRAL)
+    for name in ("qwen3.5:4b", "qwen3.5:9b", "gemma3:12b"):
+        assert fr.instructions(name) == (fr.EXTRACT_SYSTEM, fr.SCHEMA)
+    assert "is" in fr.SCHEMA["properties"]["people"]["items"]["required"]
+    assert "is" not in fr.SCHEMA_MINISTRAL["properties"]["people"]["items"]["required"]
+    for system in (fr.EXTRACT_SYSTEM, fr.EXTRACT_SYSTEM_MINISTRAL):  # each example is an answer of its own form
+        assert json.loads(system.split("Answer:\n", 1)[1])["people"][0]["id"] == "p1"
+
+
+def test_pallbearers_and_bridesmaids_are_not_family_unless_the_text_says_so():
+    """Someone named only as a pallbearer or a bridesmaid is left out, however the AI related them (a model told to
+    say how everyone is related makes pallbearers sons); a grandson who is a pallbearer is the grandson the text says."""
+    text = ("Rose Baker died. Her son Tom Baker survives her. Pallbearers: Mike Baker, Steve Lenhart and her grandson "
+            "Jim Baker. Bridesmaids at her wedding were Amy Jensen and Ruth Ortiz.")
+    answer = {"kind": "obituary", "people": [
+        {"id": "p1", "given": "Rose", "surname": "Baker", "sex": "female", "living": "deceased"},
+        {"id": "p2", "given": "Tom", "surname": "Baker", "sex": "male", "living": "living", "is": "son", "of": "p1"},
+        {"id": "p3", "given": "Mike", "surname": "Baker", "sex": "male", "living": "living", "is": "son", "of": "p1"},
+        {"id": "p4", "given": "Steve", "surname": "Lenhart", "sex": "male", "living": "living", "is": "son-in-law",
+         "of": "p1"},
+        {"id": "p5", "given": "Jim", "surname": "Baker", "sex": "male", "living": "living", "is": "grandson",
+         "of": "p1"},
+        {"id": "p6", "given": "Amy", "surname": "Jensen", "sex": "female", "living": "living", "is": "sister",
+         "of": "p1"},
+        {"id": "p7", "given": "Ruth", "surname": "Ortiz", "sex": "female", "living": "living", "is": "sister",
+         "of": "p1"}]}
+    found = fr.tidy(answer, text=text)
+    assert [p["id"] for p in found["people"]] == ["p1", "p2", "p5"]
+
+
+def test_grandchildren_called_his_children_are_his_grandchildren():
+    """A French-Canadian notice's "cherished pepere of" (grandfather, here misprinted as it was in one) lists his
+    grandchildren, which models read as his children; his children, listed after "father of", stay his children."""
+    for word in ("pepere", "pepeer", "pépère", "grandfather"):
+        text = f"Bill Baker died. Dear father of Tom and Ann. Cherished {word} of Emma, Jake and Lily."
+        answer = {"kind": "obituary", "people": [
+            {"id": "p1", "given": "Bill", "surname": "Baker", "sex": "male", "living": "deceased"},
+            *({"id": f"p{n}", "given": given, "surname": "", "sex": sex, "living": "living", "is": "child",
+               "of": "p1"} for n, (given, sex) in enumerate([("Tom", "male"), ("Ann", "female"), ("Emma", "female"),
+                                                             ("Jake", "male"), ("Lily", "female")], start=2))]}
+        found = fr.tidy(answer, text=text)
+        assert sorted(found["relatives"]) == [["p2", "child", "p1"], ["p3", "child", "p1"],
+                                              ["p4", "granddaughter", "p1"], ["p5", "grandson", "p1"],
+                                              ["p6", "granddaughter", "p1"]], word
+
+
 def test_a_long_text_is_read_in_halves(cfg, monkeypatch):
     """An answer cut off for length: the text is read in two halves, each beginning with whom it is about, and the
     two answers made one, with someone named in both halves once."""

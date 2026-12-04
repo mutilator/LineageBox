@@ -50,7 +50,7 @@ def test_what_the_model_can_do(cfg):
 
     text = dataclasses.replace(cfg, ollama_model="llama3")
     problem = mock_ollama(text, show(["completion", "tools"])).model_problem()
-    assert problem.text_ok and "can't look at pictures" in problem.message and "ministral-3" in problem.message
+    assert problem.text_ok and "can't look at pictures" in problem.message and "qwen3.5:4b" in problem.message
     assert "can't look at pictures" in mock_ollama(text, show(["completion"])).check()
 
     missing = dataclasses.replace(cfg, ollama_model="qwen2.5vl")
@@ -226,7 +226,7 @@ def test_ollama_pulls_a_model_for_the_status_page(cfg, con, monkeypatch):
     monkeypatch.setattr(llm.httpx, "stream", lambda method, url, **kw: client.stream(method, url, json=kw["json"]))
     llm.pull(cfg, db.connect(cfg, migrate_schema=False))
     [d] = downloads.current(con)
-    assert (d["state"], d["done"], d["total"], d["label"]) == ("done", 5_000_000, 5_000_000, "ministral-3, for Ollama")
+    assert (d["state"], d["done"], d["total"], d["label"]) == ("done", 5_000_000, 5_000_000, "qwen3.5:4b, for Ollama")
     assert settings.get(con, "run_requested")  # the worker starts a pass to use it
 
     body = json.dumps({"error": "pull model manifest: file does not exist"}).encode()
@@ -240,12 +240,12 @@ def test_downloads_on_the_status_page(cfg, con, monkeypatch):
     monkeypatch.setattr(llm, "pull", lambda cfg, c: (started.append(cfg.ollama_model), c.close()))
     c = TestClient(webapp.create_app(cfg), client=LAN)
     assert 'id="downloads"' not in c.get("/status").text  # nothing downloading: no panel for it
-    assert "is downloading ministral-3" in c.post("/api/ollama/pull", headers=APP).json()["message"]
+    assert "is downloading qwen3.5:4b" in c.post("/api/ollama/pull", headers=APP).json()["message"]
     for _ in range(200):  # it runs in a thread of its own
         if started:
             break
         time.sleep(0.01)
-    assert started == ["ministral-3"]
+    assert started == ["qwen3.5:4b"]
     downloads.Progress(con, "faces", "Face recognition models").update(1, 2)
     monkeypatch.setattr(speech.Whisper, "health", lambda self, timeout=2: {
         "ok": False, "downloading": {"file": "ggml-base.bin", "done": 70_000_000, "total": 140_000_000}})

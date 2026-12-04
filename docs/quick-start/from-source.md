@@ -12,7 +12,7 @@ PC, and the setup for working on the code. For a long-running install, Docker is
 - **ExifTool** on the `PATH` (optional). LineageBox uses it to write confirmed rotations, and on an admin's word the
   family's names, captions and places, into photo files. XMP sidecars beside the photos don't need it.
 - **Ollama** (optional), for AI descriptions: [ollama.com/download](https://ollama.com/download), then
-  `ollama pull ministral-3`. See [docs/ollama.md](../ollama.md).
+  `ollama pull qwen3.5:4b`. See [docs/ollama.md](../ollama.md).
 
 ## 1. Install
 

@@ -78,6 +78,13 @@ the day they were scanned, or with no date of their own, and photos where someon
 what can tell their real date: a date written on them, the family tree, who is in them.{% endtrans %}{% if n %} {% trans count=n.documents, num=n.documents|number %}{{ num }} document{% pluralize %}{{ num }} documents{% endtrans %},
 {% trans count=n.photos, num=n.photos|number %}{{ num }} photo{% pluralize %}{{ num }} photos{% endtrans %},
 {% trans count=n.young, num=n.young|number %}{{ num }} photo where someone looks too young for its date.{% pluralize %}{{ num }} photos where someone looks too young for their date.{% endtrans %}{% endif %}{% endcall %}
+{%- elif part == "backs" %}
+{#- the backs to check (only a date, nothing written); those with more written on them are counted in the words #}
+{% call card("/cleanup/backs", _("Backs of prints"), n and n.dated + n.blank) %}{% trans %}the backs of prints scanned front and
+back, with the date the AI read on each, given to its photo. Check the dates, then remove the backs that hold nothing
+more.{% endtrans %}{% if n %} {% trans count=n.dated, num=n.dated|number %}{{ num }} with only a date{% pluralize %}{{ num }} with only a date{% endtrans %},
+{% trans count=n.blank, num=n.blank|number %}{{ num }} with nothing written{% pluralize %}{{ num }} with nothing written{% endtrans %},
+{% trans count=n.more, num=n.more|number %}{{ num }} with more written on it, kept.{% pluralize %}{{ num }} with more written on them, kept.{% endtrans %}{% endif %}{% endcall %}
 {%- elif part == "kept" %}
 {% call card("/cleanup/kept", _("Kept"), n and n.kept + n.pairs) %}{% trans %}photos and folder pairs you marked to keep, so cleanup
 stops suggesting them. Undo any of them here.{% endtrans %}{% if n %} {% trans count=n.kept, num=n.kept|number %}{{ num }} photo{% pluralize %}{{ num }} photos{% endtrans %},

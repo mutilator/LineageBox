@@ -102,7 +102,7 @@ body:
         the browser and the device.
       placeholder: |
         A NAS, Docker; photos on the NAS
-        Ollama on a Windows PC with a graphics card, model ministral-3
+        Ollama on a Windows PC with a graphics card, model qwen3.5:9b
         Firefox on a phone
   - type: textarea
     id: logs

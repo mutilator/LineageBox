@@ -141,3 +141,32 @@ def test_the_only_admins_albums_and_tours_become_theirs(cfg, tmp_path):
         assert c.execute("SELECT account_id FROM tour").fetchone()[0] is None
     finally:
         c.close()
+
+
+def test_a_library_described_before_keeps_its_model_when_the_default_changes(cfg, tmp_path):
+    """047: a library whose photos ministral-3 described keeps it, as if chosen on the Settings page, rather than
+    describing every photo again with the new default; a model someone chose, or a library not described yet, is left
+    to its choice or to the new default."""
+    assert cfg.ollama_model == "qwen3.5:4b"
+
+    def described(where, models, model_cfg=cfg, chosen=None):
+        old, c = older(model_cfg, where, 46)
+        for n, model in enumerate(models):
+            image = _photo(c, f"{n:064d}")
+            c.execute("INSERT INTO analysis(image_id, model, prompt_version, created_at, raw_json) "
+                      "VALUES (?, ?, 1, 'x', '{}')", (image, model))
+        if chosen:
+            settings.put(c, "ollama_model", chosen, commit=False)
+        c.commit()
+        db.migrate(c, old, upto=47)
+        try:
+            return settings.get(c, "ollama_model"), settings.current(c, old).ollama_model
+        finally:
+            c.close()
+
+    assert described(tmp_path / "a", ["ministral-3", "ministral-3", "gemma3:12b"]) == ("ministral-3", "ministral-3")
+    assert described(tmp_path / "b", []) == (None, "qwen3.5:4b")
+    assert described(tmp_path / "c", ["qwen3.5:4b", "qwen3.5:4b", "ministral-3"]) == (None, "qwen3.5:4b")
+    assert described(tmp_path / "d", ["ministral-3"], chosen="gemma3:12b") == ("gemma3:12b", "gemma3:12b")
+    in_toml = dataclasses.replace(cfg, ollama_model="llava:13b")
+    assert described(tmp_path / "e", ["ministral-3"], model_cfg=in_toml) == (None, "llava:13b")

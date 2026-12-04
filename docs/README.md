@@ -16,6 +16,8 @@ photos and home videos they appear in, and shared with relatives who sign in wit
 - [Installation guide](install.md): photo sources, network shares, permissions, host networking, updates and backups.
 - [AI descriptions with Ollama](ollama.md): models, describing again, search by meaning, another machine or Docker,
   graphics cards.
+- [Choosing an AI model](models.md): the models tried on real photos, backs of prints and family notices, side by
+  side: memory, download, how often right and how fast.
 - [Transcripts with Whisper](whisper.md): what is said in videos, sound recordings and recorded stories; on a PC
   with a graphics card or in Docker.
 - [Reaching it by name, HTTPS and from outside](remote-access.md), and putting it on phones' home screens.

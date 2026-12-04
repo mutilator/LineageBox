@@ -708,9 +708,8 @@ and what is found comes in below anything set in LineageBox, which it never chan
 - **Google Takeout's** files beside the photos (IMG_1234.JPG.json or IMG_1234.JPG.supplemental-metadata.json): when a
   photo was taken, where, its description and the people Google Photos named in it.
 
-It is on for a new catalog. A catalog that already had photos when LineageBox was updated keeps it off until an admin
-turns it on, so a library named here doesn't suddenly gain every name an old program left behind. **Settings → Other
-photo programs** counts what came in.
+**Settings → Other photo programs** turns it on or off (**Bring in the names, tags, captions, dates and places other
+apps left with the photos**) and counts what came in.
 
 **Giving it to other programs.** With **Write what the family gives each photo into a small file beside it** on, each
 photo the family has given something gets an XMP sidecar beside it, named after the photo (IMG_1234.JPG.xmp beside
@@ -799,6 +798,27 @@ of its folder or file (ScannedPhotos, CamScanner, Scan_0001). Under each, what c
 undone on Recent changes, and the scan leaves the list. **Its date is right** leaves it as it is and takes it off.
 
 ![A scan on Suggested dates: 1 the likeliest date, from the scans beside it, 2 what who is in it allows, 3 a box for the date as you know it, 4 Its date is right](screenshots/suggested-dates.webp)
+
+**Backs of prints:** a scanner that scans both sides of each print, like an Epson FastFoto, saves the back beside its
+front, as JPEG or TIFF: `Photo_0001_b.jpg` beside `Photo_0001_a.jpg` (touched up) and `Photo_0001.jpg` (as scanned,
+when the originals are kept). With **Settings → Folders → Backs of prints** on, the AI reads what is written on each
+back, in the hours it describes photos, with the model for reading documents. A date written there is given to its
+photo, as if you had typed it on the photo's page, and written into its file (EXIF and XMP). A date someone set by hand
+stays. It reads dates as people write them on prints: `2-19-77`, `11-89`, `1987`, `1989-90`, `summer 87`,
+`4th of July wk 1989`, and the date a photo lab printed on an APS print (`01/APR/1 03:21`). The writing is often
+upside down or sideways, so the AI looks at it each way up. **Cleanup → Backs of prints** lists what it read, in three
+tabs:
+
+- **Only a date:** tick the backs whose date is right and press **Dates right: remove**: they go to the Removed folder,
+  and their photos keep the date. For a wrong one, type the right date and press **Put it right and remove the back**:
+  the photo gets it, in its file too, and Recent changes can undo it.
+- **More written:** backs with a name, a place or other words besides the date. They are kept: put the date right if it
+  needs it, then press **Its date is right**.
+- **Nothing written:** backs with nothing written by hand, or only a photo lab's numbers, to remove.
+
+What a back says shows under **On its back** on its photo's page, also after the back is removed. Leave the setting off
+when photos named `_a` and `_b` in your folders aren't fronts and backs. Of the models tried on real backs,
+`qwen3.5` read the most dates right: 69 of 71, where `ministral-3` read 58 ([Choosing an AI model](models.md)).
 
 ## Working on many photos at once
 
@@ -1013,6 +1033,8 @@ choose.
   [Dates](#dates)).
 - **Suggested dates:** scanned documents and photos dated by the day they were scanned, and photos where someone looks
   too young for the date, each with what can tell its real date (see [Dates](#dates)).
+- **Backs of prints:** the backs of prints scanned front and back, with the date the AI read on each, to check and
+  remove (see [Dates](#dates)). Only when Settings → Folders → Backs of prints is on.
 - **No faces found:** photos where the AI sees people and no face was found, to look at again or set aside.
 - **Keep** takes photos off the lists for good. Tick them and press **Keep**, press **Keep all** on a group of similar
   shots, or **Keep both** on a pair of folders. **Kept** lists them all and can put any back.

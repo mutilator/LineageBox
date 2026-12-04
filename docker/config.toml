@@ -23,7 +23,7 @@ preview_size = 2048
 
 [ollama]
 url = "http://host.docker.internal:11434"   # Ollama on this machine; OLLAMA_URL in .env for another one
-model = "ministral-3"
+model = "qwen3.5:4b"
 workers = 2
 image_size = 1024
 keep_alive = "30m"

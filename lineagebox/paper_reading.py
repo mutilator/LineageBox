@@ -34,7 +34,7 @@ import unicodedata
 
 from PIL import Image
 
-from lineagebox import clock, documents, historical, papers, retry
+from lineagebox import clock, documents, historical, papers, photo_backs, retry
 from lineagebox.catalog import VISIBLE
 
 VERSION = 1          # of the questions: a new one asks the photos that weren't papers again (papers keep their words)
@@ -107,9 +107,9 @@ def _screenshot_names() -> str:
 
 def candidates(con: sqlite3.Connection) -> list[int]:
     """Photos the describing AI called a document (it, or the near-duplicate whose description it shares), not asked
-    about yet with this VERSION, nor said by a person to be or not be a paper, that aren't screenshots by their file's
-    name, nor by their shape (a picture with no camera that is longer than paper is: a phone's or computer's screen).
-    The newest first."""
+    about yet with this VERSION, nor said by a person to be or not be a paper, that aren't the backs of prints
+    (photo_backs.py), nor screenshots by their file's name, nor by their shape (a picture with no camera that is longer
+    than paper is: a phone's or computer's screen). The newest first."""
     low, high = PAPER_SHAPE
     described = [r[0] for r in con.execute("SELECT DISTINCT image_id FROM analysis WHERE photo_type = ?", (DOCUMENT,))]
     if not described:
@@ -119,7 +119,7 @@ def candidates(con: sqlite3.Connection) -> list[int]:
              groups(g) AS (SELECT DISTINCT dup_group_id FROM image WHERE id IN said AND dup_group_id IS NOT NULL)
         SELECT i.id, i.width, i.height, i.camera, i.format FROM image i
         WHERE (i.id IN said OR i.dup_group_id IN groups) AND {VISIBLE} AND i.media = 'photo'
-          AND NOT EXISTS (SELECT 1 FROM document d WHERE d.image_id = i.id)
+          AND NOT EXISTS (SELECT 1 FROM document d WHERE d.image_id = i.id) AND NOT {photo_backs.IS_BACK}
           AND NOT EXISTS (SELECT 1 FROM paper_check c WHERE c.image_id = i.id AND (c.by = 'user' OR c.version >= ?))
           AND NOT EXISTS (SELECT 1 FROM file f WHERE f.image_id = i.id AND ({_screenshot_names()}))
           AND {retry.waiting(STAGE, "i.id")}

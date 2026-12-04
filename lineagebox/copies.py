@@ -115,7 +115,7 @@ def _follow(con: sqlite3.Connection, cfg: Config, image_id: int, made_for: str, 
 
 
 def run_forever(con: sqlite3.Connection, base: Config) -> None:
-    from lineagebox import reorganize, settings, sidecars
+    from lineagebox import photo_backs, reorganize, settings, sidecars
     from lineagebox.activity import log, note_problem
 
     def write_sidecars(cfg: Config) -> None:
@@ -127,6 +127,10 @@ def run_forever(con: sqlite3.Connection, base: Config) -> None:
                 + (f"; {side.left} photos left" if side.left else ""))
         if side.read_only or side.written:
             note_problem(con, "sidecars", sidecars.READ_ONLY if side.read_only else None)
+        # and the dates the backs of prints gave their fronts, into the fronts' files (photo_backs.py)
+        until = time.monotonic() + SIDECAR_MINUTES * 60
+        if cfg.photo_backs and (n := photo_backs.write_waiting(con, cfg, stop=lambda: time.monotonic() > until)):
+            log(con, f"backs of prints: wrote the date into {n} photo{'' if n == 1 else 's'}")
 
     log(con, "720p copies: started")
     while True:

@@ -25,7 +25,9 @@ A graphics card with 8 GB or more describes a photo in a few seconds, against a 
    ```powershell
    New-NetFirewallRule -DisplayName 'Ollama (TCP 11434)' -Direction Inbound -Protocol TCP -LocalPort 11434 -Profile Private -RemoteAddress 192.168.1.0/24 -Action Allow
    ```
-4. **Get the model:** `ollama pull ministral-3`. You can also press a button for it in LineageBox later.
+4. **Get the model:** `ollama pull qwen3.5:4b`. You can also press a button for it in LineageBox later. With 8 GB or
+   more of graphics memory, `qwen3.5:9b` reads family notices into the tree better: pull that instead, and set it as
+   **Model** on LineageBox's Settings page later ([Choosing an AI model](../models.md)).
 5. Note the PC's address on your network (e.g. `192.168.1.10`). A fixed address, set on your router, saves trouble
    later.
 
@@ -77,7 +79,7 @@ it is done), then on the **Settings** page:
 
 1. **Watched folders → Watch another folder:** open `local`, go to your photos and press **Watch**.
 2. **AI (Ollama):** press **Check the connection**. It should find the PC and say the model can look at pictures. If
-   the model is missing, press **Download ministral-3 to Ollama**.
+   the model is missing, press **Download qwen3.5:4b to Ollama**.
 
    ![Settings, AI (Ollama): where Ollama is, the model, Check the connection and Download](../screenshots/settings-ai.png)
 

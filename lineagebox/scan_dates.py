@@ -43,7 +43,7 @@ from datetime import date, datetime
 
 import numpy as np
 
-from lineagebox import date_hints, dates, events, face_ages, retry, settings
+from lineagebox import date_hints, dates, events, face_ages, photo_backs, retry, settings
 from lineagebox.catalog import ORIGIN, VISIBLE
 from lineagebox.faces import usable_faces_sql
 
@@ -112,7 +112,7 @@ def scans(con: sqlite3.Connection) -> dict[str, list[dict]]:
                (SELECT a.photo_type FROM analysis a WHERE a.image_id = i.id ORDER BY a.created_at DESC LIMIT 1) AS type
         FROM image i LEFT JOIN document d ON d.image_id = i.id
         WHERE {VISIBLE} AND i.media = 'photo' AND i.taken_at_source NOT IN ('user', 'copy')
-          AND (i.dup_group_id IS NULL OR i.dup_group_id = i.id)
+          AND (i.dup_group_id IS NULL OR i.dup_group_id = i.id) AND NOT {photo_backs.IS_BACK}
           AND (d.image_id IS NOT NULL OR i.taken_at_source IN (SELECT value FROM json_each(:no_date))
                OR i.camera IN (SELECT value FROM json_each(:cameras))
                OR EXISTS (SELECT 1 FROM file f WHERE f.image_id = i.id AND NOT f.missing AND {NAMED}))

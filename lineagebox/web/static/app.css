@@ -1500,9 +1500,18 @@ table.cameras th, table.cameras td { text-align: left; padding: 6px 8px; border-
 .scan-young li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .scan-young img { width: 48px; height: 48px; border-radius: 50%; object-fit: cover; background: var(--tile); }
 .scan-young span { flex: 1 1 14em; }
+/* Cleanup → Backs of prints (cleanup_backs.html): the writing on each back, cut out and turned upright, beside what was
+   read there and the photo it is the back of */
+.back-of-print { grid-template-columns: 220px minmax(0, 1fr); }
+.back-writing img { width: 220px; height: auto; max-height: 180px; }
+.back-tick { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 6px; font-weight: 600; }
+.back-fronts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.back-fronts img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; background: var(--tile); }
 @media (max-width: 560px) {
   .scan-date { grid-template-columns: 72px minmax(0, 1fr); gap: 10px; }
   .scan-thumb img { width: 72px; height: 72px; }
+  .back-of-print { grid-template-columns: minmax(0, 1fr); }
+  .back-writing img { width: 100%; }
 }
 @media (pointer: coarse) {
   .scan-suggest button, .scan-actions button, .scan-type button, .scan-type input, .scan-young button { min-height: 44px; }

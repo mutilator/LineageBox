@@ -217,6 +217,20 @@ PAGES = {
            "name off."),
         N_("A dated scan leaves the list, and Recent changes can undo the date. Its date is right leaves the date as "
            "it is and takes it off the list."))),
+    "cleanup_backs": Page(N_("Backs of prints"), (
+        N_("A scanner that scans both sides of a print, like an Epson FastFoto, saves its back beside it: "
+           "Photo_0001_b.jpg beside Photo_0001_a.jpg and Photo_0001.jpg. With Settings → Folders → Backs of prints "
+           "on, the AI reads what is written on each back, turned each way it may be up, and a date written there "
+           "(\"2-19-77\", \"11-89\", \"summer 87\", a photo lab's \"01/APR/1\") is given to the photo, in the "
+           "catalog and in its file. A photo someone dated by hand keeps its date."),
+        N_("Only a date: backs with nothing on them but the date. When the date read is right, tick them and press "
+           "Dates right: remove; the backs go to the Removed folder (Cleanup → Removed puts them back). When it is "
+           "wrong, type the right one and press Put it right and remove the back: the photo gets it, in its file too, "
+           "and Recent changes can undo it. Keep the back leaves it and takes it off the list."),
+        N_("More written: backs with a name, a place or other words besides the date. They are kept, and what they "
+           "say shows on the photo's page. Check the date, or put it right, then Its date is right takes one off the "
+           "list. Nothing written: backs with nothing written by hand, or only a photo lab's numbers, to remove."),
+        N_("A photo lab's printed codes don't count as writing. Read it again asks the AI about a back again, now."))),
     "accounts": Page(N_("Family accounts"), (
         N_("Each account is an email address tied to someone in the family tree. A member sees their own part of the "
            "family: their ancestors, every blood relative, the partners of those and their children, and their own "

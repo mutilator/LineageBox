@@ -275,6 +275,12 @@
           {%- endif %}
         </form>
       </dd>
+      {%- if print_back %}{# the back of the print, scanned with it (photo_backs.py) #}
+      <dt>{% trans %}On its back{% endtrans %}</dt>
+      <dd>{% if print_back.handwritten %}“{{ print_back.handwritten }}”{% endif %}
+        {%- if print_back.printed %}<span class="hint">{% trans printed=print_back.printed %}printed: {{ printed }}{% endtrans %}</span>{% endif %}
+        {%- if print_back.on_share %} <a href="/image/{{ print_back.back_id }}">{% trans %}see the back{% endtrans %}</a>{% endif %}</dd>
+      {%- endif %}
       {% if folder_ctx.places %}<dt>{% trans %}Place{% endtrans %}</dt><dd>{% trans places=folder_ctx.places|join("; ") %}{{ places }}<span class="hint">from folder names</span>{% endtrans %}</dd>{% endif %}
       {% if folder_ctx.events %}<dt>{% trans %}Occasion{% endtrans %}</dt><dd>{% trans events=folder_ctx.events|join("; ") %}{{ events }}<span class="hint">from folder names</span>{% endtrans %}</dd>{% endif %}
     </dl>

@@ -92,6 +92,22 @@ machines and networks are hidden.{% endtrans %}</p>
   </form>
 </section>
 
+<section class="panel" id="backs">
+  <h2>{% trans %}Backs of prints{% endtrans %}</h2>
+  <form data-api="/api/settings" data-settings data-show="#backs-saved">
+    <p><label class="choice"><input type="checkbox" name="photo_backs"{% if cfg.photo_backs %} checked{% endif %}>
+      {% trans %}Read the backs of prints scanned front and back{% endtrans %}</label>
+      <span class="hint">{% trans %}A scanner like the Epson FastFoto saves the back of each print beside its front, as JPEG or
+      TIFF: Photo_0001_b.jpg beside Photo_0001_a.jpg and Photo_0001.jpg. The AI reads what is written on each back, with
+      the model for reading documents (<a href="/settings#ollama">AI</a>), and a date written there is given to the photo, in the
+      catalog and in its file. A date someone set by hand stays as it is. Cleanup → Backs of prints shows what was read,
+      to check, and removes the backs that hold nothing but a date. Leave it off when photos here named _a and _b aren't
+      the fronts and backs of prints.{% endtrans %}</span></p>
+    <p><button type="submit" class="primary">{% trans %}Save{% endtrans %}</button> <span class="hint inline" id="backs-saved"></span>
+      {%- if cfg.photo_backs %} <a href="/cleanup/backs">{% trans %}Cleanup → Backs of prints{% endtrans %}</a>{% endif %}</p>
+  </form>
+</section>
+
 <section class="panel" id="network">
   <h2>{% trans %}On the network{% endtrans %}</h2>
   <p class="hint">{% trans %}Where people's PCs find these folders, for "Copy network path" on a photo's page, and for pasting a
@@ -171,8 +187,9 @@ machines and networks are hidden.{% endtrans %}</p>
       Ollama is away, search finds words only too.{% endtrans %}</span></p>
     <p><label>{% trans %}Model for reading documents{% endtrans %} <input name="ollama_read_model" value="{{ cfg.ollama_read_model }}" placeholder="{{ cfg.ollama_model }}"></label>
       <span class="hint">{% trans %}The model that copies out the words of letters, certificates and other papers on the
-      Historical page. It needs to look at pictures; a larger one reads handwriting and small print better. Empty: the
-      model above. Changing it doesn't read again what is read already.{% endtrans %}</span></p>
+      Historical page, and what is written on the backs of prints. It needs to look at pictures; a larger one reads
+      handwriting and small print better. Empty: the model above. Changing it doesn't read again what is read
+      already.{% endtrans %}</span></p>
     <p><label>{% trans %}Photos at a time{% endtrans %} <input type="number" name="llm_workers" min="1" max="8" value="{{ cfg.llm_workers }}" class="num"></label>
       <span class="hint">{% trans %}One more than Ollama's parallel slots (OLLAMA_NUM_PARALLEL) keeps it busy. If something
       else uses the same Ollama, this still leaves it a turn.{% endtrans %}</span></p>

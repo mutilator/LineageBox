@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% set nav = "cleanup" %}
+{% block title %}{% trans %}Backs of prints{% endtrans %}{% endblock %}
+{#- Cleanup → Backs of prints (routes/photo_backs.py, photo_backs.py): the backs of prints scanned front and back, each
+    with what the AI read on it and its fronts. Ticked backs whose date is right go to the Removed folder; a date put
+    right goes to the fronts, then the back to Removed (one with more written on it stays). Each back's date box is a
+    form of its own at the foot of the page (form="bd…"): forms can't be inside the form of ticks. -#}
+{% block main %}
+<nav class="crumbs"><a href="/cleanup">{% trans %}Cleanup{% endtrans %}</a><span class="sep">/</span><h1>{% trans %}Backs of prints{% endtrans %}</h1></nav>
+<p class="meta">{% trans %}A scanner that scans both sides of a print, like an Epson FastFoto, saves its back beside it
+(Photo_0001_b.jpg beside Photo_0001_a.jpg). The AI reads what is written on each back, and a date written there is
+given to the photo, in the catalog and in its file. Check the dates here: when the date on a back is right and nothing
+else is written on it, the back isn't needed any more, so tick it and press <b>Dates right: remove</b>. When the date is
+wrong, put it right: the photo gets the right one, and the back is removed. Backs with more written on them, like a name
+or a place, are kept. Removed backs wait in the Removed folder until it is emptied, and Cleanup → Removed puts them back.{% endtrans %}</p>
+{%- if not on %}
+<p class="note">{% trans %}Backs of prints are switched off, so no new ones are read. <a href="/settings#backs">Settings → Folders → Backs of prints</a> switches them on.{% endtrans %}</p>
+{%- elif counts.to_read %}
+<p class="hint">{% trans count=counts.to_read, n=counts.to_read|number %}{{ n }} back is still to be read by the AI.{% pluralize %}{{ n }} backs are still to be read by the AI.{% endtrans %}</p>
+{%- endif %}
+<nav class="tabs" aria-label="{{ _('Backs') }}">
+  {%- for key, label in tabs.items() %}
+  <a href="/cleanup/backs?show={{ key }}"{% if show == key %} aria-current="page"{% endif %}>{{ _(label) }} <small>{{ counts[key]|number }}</small></a>
+  {%- endfor %}
+</nav>
+<p class="hint">{% if show == "dated" %}{% trans %}Backs with only a date on them (a photo lab's numbers don't count).{% endtrans %}
+{%- elif show == "more" %}{% trans %}Backs with more written on them than a date: they are kept. Check their date, then press <b>Its date is right</b> to take one off this list.{% endtrans %}
+{%- else %}{% trans %}Backs with nothing written on them by hand, or only a photo lab's numbers: nothing is lost when they go.{% endtrans %}{% endif %}</p>
+
+{% include "_pager.html" %}
+{%- if backs %}
+<form class="select-form" data-reason="backs of prints">
+<ul class="scan-dates">
+  {%- for b in backs %}
+  <li class="scan-date back-of-print" id="bk{{ b.image_id }}">
+    {%- if b.box %}
+    <a class="scan-thumb back-writing" href="/image/{{ b.image_id }}" target="_blank" title="{{ _('Open the back in a new tab') }}"><img src="/back/{{ b.image_id }}/writing" alt="{{ _('What is written on the back') }}" loading="lazy"></a>
+    {%- else %}
+    <a class="scan-thumb" href="/image/{{ b.image_id }}" target="_blank" title="{{ _('Open the back in a new tab') }}"><img src="/t/{{ b.sha256 }}" alt="{{ _('The back') }}" loading="lazy" width="120" height="120"></a>
+    {%- endif %}
+    <div class="scan-about">
+      {%- if show != "more" %}
+      <label class="back-tick"><input type="checkbox" name="image" value="{{ b.image_id }}"> {% if show == "dated" %}{% trans %}Its date is right{% endtrans %}{% else %}{% trans %}Remove it{% endtrans %}{% endif %}</label>
+      {%- endif %}
+      {%- if b.handwritten %}<p>{% trans %}Written by hand:{% endtrans %} <b>{{ b.handwritten }}</b></p>{% endif %}
+      {%- if b.printed %}<p class="hint">{% trans %}Printed:{% endtrans %} {{ b.printed }}</p>{% endif %}
+      {%- if b.date_text %}
+      <p>{% trans written=b.written, when=b.date_text %}The date “{{ written }}”: dated <b>{{ when }}</b>.{% endtrans %}
+        {%- if b.sure is not none and b.sure < 0.5 %} <span class="source-mark">{% trans %}the AI wasn't sure of it{% endtrans %}</span>{% endif %}</p>
+      {%- elif b.box %}
+      <p class="hint">{% trans %}No date is written on it.{% endtrans %}</p>
+      {%- else %}
+      <p class="hint">{% trans %}Nothing is written on it.{% endtrans %}</p>
+      {%- endif %}
+      {%- if b.fronts %}
+      <p class="back-fronts">
+        {%- for f in b.fronts %}
+        <a href="/image/{{ f.id }}" target="_blank" title="{{ _('Open the photo in a new tab') }}"><img src="/t/{{ f.sha256 }}" alt="{{ _('The photo it is the back of') }}" loading="lazy" width="72" height="72"></a>
+        {%- endfor %}
+        <span class="hint">{% if b.fronts[0].taken_at_source == "user" and b.fronts[0].date_text != b.fronts[0].dated %}{% trans when=b.fronts[0].date_text %}The photo was dated {{ when }} by hand, which stays.{% endtrans %}{% elif b.fronts[0].date_text %}{% trans when=b.fronts[0].date_text %}The photo is dated {{ when }}.{% endtrans %}{% endif %}</span>
+      </p>
+      {%- endif %}
+      <div class="name-form compact scan-type">
+        <input name="date" form="bd{{ b.image_id }}" maxlength="80" value="{{ b.date_text or '' }}" placeholder="{{ _('When? June 1952, about 1950') }}" aria-label="{{ _('The date on the back') }}">
+        <button type="submit" form="bd{{ b.image_id }}">{% if show == "more" %}{% trans %}Put it right{% endtrans %}{% else %}{% trans %}Put it right and remove the back{% endtrans %}{% endif %}</button>
+      </div>
+      <p class="scan-actions">
+        <button type="button" class="quiet" data-api="/api/backs/{{ b.image_id }}/keep" data-remove="#bk{{ b.image_id }}"
+          title="{{ _('Leave the date as it is, keep the back, and take it off this list') }}">{% if show == "more" %}{% trans %}Its date is right{% endtrans %}{% else %}{% trans %}Keep the back{% endtrans %}{% endif %}</button>
+        {%- if ai_on and b.box %}
+        <button type="button" class="quiet" data-api="/api/backs/{{ b.image_id }}/read" data-busy="{{ _('Reading it… (about 20 seconds)') }}">{% trans %}Read it again{% endtrans %}</button>
+        {%- endif %}
+      </p>
+    </div>
+  </li>
+  {%- endfor %}
+</ul>
+  {%- if show != "more" %}
+  <div class="select-bar">
+    <button type="button" data-select="all" data-key="a">{% trans %}Select all{% endtrans %}</button>
+    <button type="button" data-select="none" data-key="n">{% trans %}Select none{% endtrans %}</button>
+    {%- if show == "dated" %}
+    <button type="submit" class="primary" data-api="/api/backs/remove" data-label="{{ _('Dates right: remove {n}') }}" disabled
+            title="{{ _('The ticked backs go to the Removed folder: their photos keep the date') }}">{% trans %}Dates right: remove 0{% endtrans %}</button>
+    {%- else %}
+    <button type="submit" class="primary" data-api="/api/backs/remove" data-label="{{ _('Remove {n}') }}" disabled
+            title="{{ _('The ticked backs go to the Removed folder') }}">{% trans %}Remove 0{% endtrans %}</button>
+    {%- endif %}
+  </div>
+  {%- endif %}
+</form>
+{%- for b in backs %}
+<form id="bd{{ b.image_id }}" data-api="/api/backs/{{ b.image_id }}/date" hidden></form>
+{%- endfor %}
+{% include "_pager.html" %}
+{%- else %}
+<p class="note">{% if show == "dated" %}{% trans %}No back with only a date on it is waiting to be checked.{% endtrans %}{% elif show == "more" %}{% trans %}No back with more written on it is waiting to be checked.{% endtrans %}{% else %}{% trans %}No back without writing is waiting.{% endtrans %}{% endif %}</p>
+{%- endif %}
+{% endblock %}

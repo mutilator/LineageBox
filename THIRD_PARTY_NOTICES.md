@@ -153,8 +153,9 @@ when its SHA-256 is the one in the code (`lineagebox/faces.py`, `whisper_service
   OpenAI's Whisper, converted for whisper.cpp. MIT, © 2022 OpenAI.
 - **Silero VAD**, the model that finds the speech, by the whisper service from
   [Hugging Face](https://huggingface.co/ggml-org/whisper-vad). MIT, © Silero Team.
-- **The Ollama model you choose**, by Ollama (a separate program, MIT). The default `ministral-3` is under the
-  Apache-2.0 license. `gemma3` is under the [Gemma Terms of Use](https://ai.google.dev/gemma/terms) and its
+- **The Ollama model you choose**, by Ollama (a separate program, MIT). The default `qwen3.5:4b` and `qwen3.5:9b`
+  (Alibaba's Qwen team) and `ministral-3` (Mistral AI) are under the Apache-2.0 license. `gemma3` is under the
+  [Gemma Terms of Use](https://ai.google.dev/gemma/terms) and its
   [Prohibited Use Policy](https://ai.google.dev/gemma/prohibited_use_policy). Each model's page on
   [ollama.com](https://ollama.com/library) names its license. The default model for search by meaning,
   `nomic-embed-text` (Nomic AI), is under the Apache-2.0 license; like the others, Ollama downloads it when asked,

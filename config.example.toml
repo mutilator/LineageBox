@@ -23,7 +23,7 @@ threads = 8                      # photos read at a time; fewer for a slow disk 
 
 [ollama]
 url = "http://localhost:11434"   # Ollama, for descriptions and folder names (docs/ollama.md)
-model = "ministral-3"
+model = "qwen3.5:4b"
 workers = 2                      # photos sent at a time
 embed_model = "nomic-embed-text" # search by meaning (docs/ollama.md); "" finds words only
 

@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 from fastapi.testclient import TestClient
 
-from lineagebox import cleanup, quality, search
+from lineagebox import cleanup, quality, search, settings
 from lineagebox.describe import _record
 from lineagebox.folders import FolderIndex
 from lineagebox.ingest import ingest
@@ -197,6 +197,7 @@ def test_cleanup_pages(lib, cfg):
 
 
 def test_the_cleanup_page_opens_before_its_numbers_are_worked_out(lib, cfg):
+    settings.put(lib, "photo_backs", True)  # Backs of prints' card shows only when they are read
     client = TestClient(webapp.create_app(cfg), client=LAN)
     page = client.get("/cleanup").text
     cards = len(re.findall(r'class="card[ "]', page))  # Private papers' card has a class of its own too

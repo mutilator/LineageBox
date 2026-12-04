@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from lineagebox import (access, catalog, comments, copies, documents, events, family, family_reader, life, memories,
                         people, search, sharing, tagging, tours, writeback)
+from lineagebox import photo_backs  # what the back of a print scanned front and back says, on its page
 from lineagebox import places as map_places, sidecars  # places: a list's name in search_page
 from lineagebox import chapters, speech, stories  # long videos' chapters, transcripts, recorded stories
 from lineagebox import embeddings  # search by meaning
@@ -343,6 +344,7 @@ def image_page(request: Request, image_id: int, ctx: str = "", v=Depends(viewer)
                 ages=events.ages(c, img, [f["person_id"] for f in faces] + [p["id"] for p in linked]),
                 doc=doc, doc_kinds=documents.KINDS, citations=documents.citations(c, image_id) if doc else [],
                 cite_targets=documents.targets(c) if doc else [], suggested=suggested,
+                print_back=photo_backs.back_of(c, image_id),  # what is written on the back of the print
                 turn_problem=writeback.why_not(img), mine=v.admin or any(not f["missing"] for f in files),
                 download=download, words=_words(w, v, image_id),
                 # the face each person in it is shown by (People, Family, the tree), so this one can be made it
