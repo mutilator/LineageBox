@@ -18,9 +18,12 @@ STATIC = Path(webapp.__file__).parent / "static"
 
 
 def read_library(con, cfg):
+    """The library's image ids, those that could be read first. Ingest reads two files at a time and an id goes to
+    whichever finishes first, so the broken file (it fails at once) is sometimes id 1: a test showing ids[0]'s page
+    would see only "could not be decoded"."""
     scan(con, cfg)
     ingest(con, cfg)
-    return [r[0] for r in con.execute("SELECT id FROM image ORDER BY id")]
+    return [r[0] for r in con.execute("SELECT id FROM image ORDER BY error IS NOT NULL, id")]
 
 
 def add_face(con, image_id, person_id=None, by=None, cluster=None):
