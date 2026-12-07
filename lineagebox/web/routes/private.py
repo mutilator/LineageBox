@@ -1,7 +1,8 @@
 """Cleanup → Private papers: photos that look like identity cards, money and tax papers, health records and
 certificates of living people (private.py), to hide from family members or say are fine to show, a page at a time.
 An admin's are the whole library's; a family member's, the photos they uploaded and nobody else has (as their Blank and
-blurry: cleanup._own_uploads), which they manage themselves. Either is one change, to undo."""
+blurry: cleanup._own_uploads), which they manage themselves. Either is one change, to undo. The page's Move to Removed
+is the tick-photos bar's (routes/photos.py), which keeps a member to their own uploads too."""
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request

@@ -367,13 +367,15 @@ PAGES = {
            "kind only."),
         N_("Hide from family members: no family member sees the ticked photos again, whoever is in them, on any page, "
            "share or photo frame; whoever uploaded one still does, and admins do. Fine to show: not listed again. Undo, "
-           "or Recent changes, puts either back, and a hidden photo's page has Show to family members again."),
+           "or Recent changes, puts either back, and a hidden photo's page has Show to family members again. Move to "
+           "Removed takes the ticked photos out of the library, to the Removed folder, from which an admin can put "
+           "them back."),
         N_("Only what the AI described is found, and some photos here are something else. What the AI read off a photo "
            "isn't shown here, only what kind of thing it looked like (a number set out like a Social Security "
            "number). Certificates of people who have all died aren't listed: they are family history. Admins are told "
            "on New for you when new ones are found."),
-        N_("A family member sees here the photos they uploaded themselves, to hide them from the rest of the family or "
-           "say they are fine; an admin sees the whole library's."))),
+        N_("A family member sees here the photos they uploaded themselves, to hide them from the rest of the family, "
+           "say they are fine or remove them; an admin sees the whole library's."))),
     "cleanup_no_faces": Page(N_("No faces found"), (
         N_("Photos where the AI's description sees people but no face was found in them, the newest first. Hover over "
            "a photo for what the description says."),
@@ -704,8 +706,8 @@ PAGES = {
     "cleanup_turned": Page(N_("Turned photos"), (
         N_("Photos on their side or upside down, found by the faces in them: all lying the same way, none upright. "
            "Each is shown turned the way the faces say. Tick the ones that look right and turn them; their files "
-           "change too (the orientation tag only), so every program shows them upright. “fine as they are” stops "
-           "listing the rest."),
+           "change too (the orientation tag only, or a PNG's picture itself, which loses nothing), so every program "
+           "shows them upright. “fine as they are” stops listing the rest."),
         N_("Sure means two or more faces agree, or one face does and the AI, shown the photo both ways, agrees too. "
            "Settings → Cleanup can also list those worth a look: one face the AI hasn't agreed on yet, or faces the AI "
            "disagrees with. A photo with no clear face can't be found this way."),

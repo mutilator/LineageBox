@@ -14,6 +14,7 @@ from lineagebox.ingest import ingest
 from lineagebox.scan import scan
 from lineagebox.web import app as webapp
 from tests.conftest import LAN, rel, write_jpeg
+from tests.test_png_turn import png_by_hand
 
 APP = {"X-Requested-With": "lineagebox"}
 # a face's landmarks (eyes, nose, mouth corners) as fractions of the picture, head up, around (0.5, 0.5)
@@ -234,6 +235,13 @@ def test_turned_photos_pages(con, cfg, turned, monkeypatch):
     assert client.post("/api/images/turn-ok", json={"image_ids": [turned["alone"]]}, headers=APP).status_code == 200
     assert f'value="{turned["alone"]}"' not in client.get("/cleanup/turned").text
 
+    # a photo whose file can't be turned here (a HEIC) can still be ticked, to say it is fine as it is; a PNG is turned
+    for kind, refused in (("heic", True), ("png", False), ("jpeg", False)):
+        con.execute("UPDATE image SET format = ? WHERE id = ?", (kind, turned["sideways"]))
+        con.commit()
+        page = client.get("/cleanup/turned").text
+        assert ("HEIC files can&#39;t be turned here" in page) == refused and f'value="{turned["sideways"]}"' in page
+
     done = []
     monkeypatch.setattr(orientation, "turn", lambda c, cfg, image_id, degrees: done.append((image_id, degrees)))
     r = client.post("/api/images/turn", json={"image_ids": [turned["sideways"], turned["monkey_bars"]]}, headers=APP)
@@ -270,3 +278,46 @@ def test_a_turned_tiff_agrees_with_how_pillow_turns_it(con, cfg, library, compre
     else:  # it was shown a quarter turned already: now upside down, the dark half on the right
         assert (row["width"], row["height"]) == (300, 200) and shown.width > shown.height
         assert shown.getpixel((shown.width - 10, shown.height // 2)) < 60 and shown.getpixel((10, shown.height // 2)) > 160
+
+
+def test_a_png_is_turned_by_its_picture(con, cfg, library, monkeypatch):
+    """A PNG's picture itself is turned (png_turn.py), without ExifTool, and the catalog follows it as for a JPEG."""
+    monkeypatch.setattr(writeback, "exiftool", lambda: None)
+    picture = Image.new("RGB", (300, 200), (220, 220, 220))
+    picture.paste((0, 0, 0), (0, 0, 150, 200))  # its left half dark, to see where it goes
+    (library / "Screens").mkdir()
+    path, deep = library / "Screens" / "sideways.png", library / "Screens" / "deep.png"
+    picture.save(path, "PNG")
+    deep.write_bytes(png_by_hand(16, 2, 3))  # 16 bits a color
+    scan(con, cfg)
+    ingest(con, cfg)
+    image_id, deep_id = (con.execute("SELECT image_id FROM file WHERE path = ?", (rel("Screens", name),)).fetchone()[0]
+                         for name in ("sideways.png", "deep.png"))
+    add_face(con, image_id, 270, (0.3, 0.5))
+    add_face(con, image_id, 270, (0.7, 0.5))
+    con.commit()
+    row = con.execute("SELECT * FROM image WHERE id = ?", (image_id,)).fetchone()
+    assert writeback.why_not(row, turn=True) is None
+    assert writeback.why_not(row).startswith("PNG files can't be changed here")  # names and places: not in a PNG
+    page = TestClient(webapp.create_app(cfg), client=LAN).get(f"/image/{image_id}").text
+    assert 'data-body=\'{"degrees": 90}\'' in page and "can&#39;t be turned here" not in page  # its page turns it
+
+    orientation.turn(con, cfg, image_id, 90)
+    with Image.open(path) as im:
+        shown = im.convert("L")
+        assert im.size == (200, 300) and im.getexif().get(0x0112, 1) == 1  # its pixels turned, nothing turns it again
+        assert shown.getpixel((100, 10)) < 60 and shown.getpixel((100, 290)) > 160  # the dark half on top
+    turned = con.execute("SELECT * FROM image WHERE id = ?", (image_id,)).fetchone()
+    assert turned["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest() != row["sha256"]
+    assert (turned["width"], turned["height"]) == (200, 300) and not cfg.preview_path(row["sha256"]).exists()
+    preview = Image.open(cfg.preview_path(turned["sha256"])).convert("L")
+    assert preview.height > preview.width and preview.getpixel((preview.width // 2, 10)) < 60
+    boxes = con.execute("SELECT x1, y1 FROM face WHERE image_id = ? ORDER BY x1, y1", (image_id,)).fetchall()
+    assert [tuple(round(v, 2) for v in b) for b in boxes] == [(0.35, 0.15), (0.35, 0.55)]  # turned with the photo
+    assert image_id not in {s["id"] for s in orientation.suggestions(con, "more")}
+    assert scan(con, cfg).changed == 0 and not list(path.parent.glob(".lineagebox-*"))
+
+    before = deep.read_bytes()
+    with pytest.raises(writeback.Problem, match="16 bits"):  # Pillow would read 8 of them: left as it is
+        orientation.turn(con, cfg, deep_id, 90)
+    assert deep.read_bytes() == before

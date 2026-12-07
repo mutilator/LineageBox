@@ -48,6 +48,9 @@ PHRASES = {
 _BUT_NOT = {"prescription": r"(?! (?:sun)?glasses| eyeglasses| lenses)"}
 _PHRASE = [(kind, p, re.compile(r"\b" + re.escape(p) + r"\b" + _BUT_NOT.get(p, ""))) for kind, ps in PHRASES.items()
            for p in ps]
+# all of them as one pattern: one search tells the descriptions with none of them (nearly all) from the rest, whose
+# phrase is then the first of PHRASES found, as before (one search per phrase took 2 of the 3.5 s Cleanup's count took)
+_ANY_PHRASE = re.compile("|".join(rx.pattern for _, _, rx in _PHRASE))
 # in the text the AI read off the photo: (kind, what it looked like, pattern, on any kind of photo)
 READ = [("id", "a number set out like a Social Security number", re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), True),
         ("money", "a number set out like a bank card's", re.compile(r"\b(?:\d{4}[ -]){3}\d{4}\b"), True),
@@ -66,16 +69,18 @@ def looks_private(caption: str | None, raw_json: str | None, text_read: str | No
                   photo_type: str | None) -> tuple[str, str] | None:
     """(kind, why) when a description says a photo shows private papers, else None. why: the phrase it used, or what
     the text read looked like (never the text)."""
-    raw = json.loads(raw_json or "{}")
     papers = photo_type not in PEOPLE_TYPES
     if papers:
+        raw = json.loads(raw_json or "{}")
         words = " ".join([caption or "", *raw.get("objects", []), *raw.get("tags", [])]).lower()
-        for kind, phrase, rx in _PHRASE:
-            if rx.search(words):
-                return kind, phrase
-    for kind, why, rx, anywhere in READ:
-        if text_read and (anywhere or papers) and rx.search(text_read):
-            return kind, why
+        if _ANY_PHRASE.search(words):
+            for kind, phrase, rx in _PHRASE:
+                if rx.search(words):
+                    return kind, phrase
+    if text_read:
+        for kind, why, rx, anywhere in READ:
+            if (anywhere or papers) and rx.search(text_read):
+                return kind, why
     return None
 
 
@@ -106,14 +111,15 @@ def suggestions(con: sqlite3.Connection) -> list[dict]:
     ok = set(settings.get(con, OK_KEY, []))
     not_shown, args = access.hidden(con)
     hidden = {r[0] for r in con.execute(not_shown, args)}
-    found, seen = [], set()
+    found = []
+    # each photo's newest description (SQLite takes the other columns from the row with the max): a library keeps
+    # the older ones too, as many again
     for r in con.execute(f"""SELECT i.id, i.sha256, i.taken_at, i.taken_at_source, a.caption, a.raw_json,
-                                    a.text_visible, a.photo_type FROM analysis a JOIN image i ON i.id = a.image_id
-                             WHERE i.media = 'photo' AND {VISIBLE}
-                             ORDER BY i.id, a.created_at DESC"""):
-        if r["id"] in seen:  # an older description of the same photo
-            continue
-        seen.add(r["id"])
+                                    a.text_visible, a.photo_type
+                             FROM (SELECT image_id, caption, raw_json, text_visible, photo_type, max(created_at)
+                                   FROM analysis GROUP BY image_id) a
+                             JOIN image i ON i.id = a.image_id
+                             WHERE i.media = 'photo' AND {VISIBLE}"""):
         if r["id"] in ok or r["id"] in hidden:
             continue
         if what := looks_private(r["caption"], r["raw_json"], r["text_visible"], r["photo_type"]):

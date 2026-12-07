@@ -5,7 +5,7 @@
 {#- Cleanup → Private papers (routes/private.py, private.py): photos that look like identity cards, money and tax papers,
     health records and certificates of living people, found in the AI's descriptions, those with someone named in them
     first. Ticked ones are hidden from family members, or said fine to show; either takes them off the list (Undo puts
-    them back). The text the AI read off a photo is never shown here, only what kind of thing it looked like. A family
+    them back). Or they are moved to Removed, as on the other Cleanup lists (/api/images/remove). The text the AI read off a photo is never shown here, only what kind of thing it looked like. A family
     member's are the photos they uploaded (routes/private.py _theirs). -#}
 {% block main %}
 <nav class="crumbs"><a href="/cleanup">{% trans %}Cleanup{% endtrans %}</a><span class="sep">/</span><h1>{% trans %}Private papers{% endtrans %}</h1></nav>
@@ -15,8 +15,9 @@ cards, bank and credit cards, checks, tax forms, insurance cards, health records
 certificates of people still living: things the rest of the family shouldn't see. A family member sees a photo when
 someone they see is named in it, so those come first. Tick them and press <b>Hide from family members</b>: no other
 family member sees them again, whoever is in them; you still do, and so do the admins. Press <b>Fine to show</b> for
-any that aren't private, and they aren't listed again. Undo, in the message after, puts either back. Photos someone
-else uploaded are for an admin to look after.{% endtrans %}</p>
+any that aren't private, and they aren't listed again. Undo, in the message after, puts either back. <b>Move to
+Removed</b> takes those you don't want at all out of the library, to the Removed folder, from which an admin can put
+them back. Photos someone else uploaded are for an admin to look after.{% endtrans %}</p>
 {%- else %}
 <p class="meta">{% trans %}Photos that look like driver's licenses and other identity cards, Social Security cards, bank and
 credit cards, checks, tax forms, insurance cards, health records, or the birth and marriage certificates of people
@@ -24,8 +25,9 @@ still living: things family members shouldn't see. A family member sees a photo 
 so those come first. Tick them and press <b>Hide from family members</b>: no family member sees them again, whoever is
 in them, though whoever uploaded one still does, and admins do. Press <b>Fine to show</b> for any that aren't private,
 and they aren't listed again. Undo, or <a href="/cleanup/changes">Recent changes</a>, puts either back; a hidden photo's
-own page can show it again. Family members see the photos they uploaded here too, to hide them
-themselves.{% endtrans %}</p>
+own page can show it again. <b>Move to Removed</b> takes those you don't want at all out of the library, to the
+<a href="/cleanup/removed">Removed</a> folder, from which they can be put back until it is emptied. Family members see
+the photos they uploaded here too, to hide or remove them themselves.{% endtrans %}</p>
 {%- endif %}
 <p class="hint">{% trans %}They are found in the AI's descriptions of the photos, so a photo not described yet isn't here, and
 some here are something else. Certificates of people who have all died are family history and aren't listed.{% endtrans %}
@@ -65,6 +67,9 @@ some here are something else. Certificates of people who have all died are famil
             title="{{ _('No family member sees the ticked photos again, whoever is in them (whoever uploaded one still does)') }}">{% trans %}Hide 0 from family members{% endtrans %}</button>
     <button type="submit" data-api="/api/images/private-ok" data-label="{{ _('Fine to show: {n}') }}" disabled
             title="{{ _("They aren't private: don't list them again") }}">{% trans %}Fine to show: 0{% endtrans %}</button>
+    {#- routes/photos.py: an admin's take every copy; a member's, the copies they uploaded (all there are, here) #}
+    <button type="submit" data-api="/api/images/remove" data-label="{{ _('Move {n} to Removed') }}" disabled
+            title="{{ _("Move the ticked photos' files to the Removed folder; an admin can put them back from there") }}">{% trans %}Move 0 to Removed{% endtrans %}</button>
   </div>
 </form>
 {% include "_pager.html" %}

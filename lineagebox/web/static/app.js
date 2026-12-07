@@ -532,9 +532,26 @@ document.addEventListener("click", async (e) => {
 });
 
 // Parts that take a while to work out (the Tours page's suggestions, the Cleanup page's numbers) load once the rest of
-// the page is shown, each on its own. While the catalog is busy (503) one is asked for again a few times; one that
-// can't be had says so in place of its Loading… (class "loading").
-document.querySelectorAll("[data-later]").forEach(async (el) => {
+// the page is shown, one after another in the page's order. Asked for all at once they only held each other up: the
+// server works out one thing at a time in Python, so the Cleanup page's 18 numbers took twice as long together as one
+// by one, and a click into one of its cards waited behind all of them (10 s instead of under 1 on a big library).
+// Leaving the page asks for no more of them, so the next page waits for one at most. While the catalog is busy (503)
+// one is asked for again a few times; one that can't be had says so in place of its Loading… (class "loading").
+let leaving = null;  // while the browser is leaving the page: a promise kept if it stays after all
+function leave() {  // a download, or leaving called off (Stay on a page that is uploading): after 10 s, go on
+  leaving ??= new Promise((stay) => setTimeout(() => { leaving = null; stay(); }, 10000));
+}
+addEventListener("beforeunload", leave);
+window.navigation?.addEventListener("navigate", (e) => {  // where there is one: Safari on iPhones has no beforeunload
+  if (!e.destination.sameDocument && e.downloadRequest == null) leave();  // a download's is its name, maybe ""
+});
+(async () => {
+  for (const el of document.querySelectorAll("[data-later]")) {
+    while (leaving) await leaving;
+    await loadLater(el);
+  }
+})();
+async function loadLater(el) {
   for (let tries = 1; ; tries++) {
     try {
       const r = await fetch(el.dataset.later);
@@ -552,7 +569,7 @@ document.querySelectorAll("[data-later]").forEach(async (el) => {
     x.textContent = t("Couldn't load");
     x.title = t("Reload the page to try again");
   });
-});
+}
 
 // Live filters: typing in an input with data-filter="selector" hides the elements it selects whose data-text (or
 // text) lacks any of the typed words. A button with data-fill="#input" data-value="..." types that into it.

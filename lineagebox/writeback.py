@@ -5,7 +5,8 @@ sidecar holds them (sidecars.py), plus the date and place in its EXIF, where mos
 
 ExifTool does the writing: it changes only the tags asked for and keeps everything else in the file, the camera's own
 notes included, without compressing the picture again. Only JPEG, TIFF and NEF files are written; other programs read
-these tags from them.
+these tags from them. A PNG is turned by its picture instead (turn_picture, png_turn.py): many programs ignore an
+orientation tag in one, and its pixels are kept exactly when saved again.
 
 The catalog knows a photo by the SHA-256 of its bytes, so a written file has a new one. The photo's row takes it, keeping
 its faces, names, tags and description, and its preview and thumbnail are made again under the new name. Every copy of
@@ -24,10 +25,11 @@ from pathlib import Path
 
 import numpy as np
 
-from lineagebox import errors, media, tools
+from lineagebox import errors, media, png_turn, tools
 from lineagebox.config import Config
 
 WRITABLE = {"jpeg", "tiff", "nef"}
+PICTURE_TURNED = {"png"}  # turned by their picture (turn_picture), not by a tag
 
 
 class Problem(errors.Problem):
@@ -39,10 +41,15 @@ def exiftool() -> str | None:
     return shutil.which("exiftool")
 
 
-def why_not(image: sqlite3.Row) -> str | None:
-    """Why this photo's file can't be written, in words for the page; None when it can."""
+def why_not(image: sqlite3.Row, turn: bool = False) -> str | None:
+    """Why this photo's file can't be written (with turn: turned), in words for the page; None when it can."""
+    if turn and image["media"] == "photo" and image["format"] in PICTURE_TURNED:
+        return None  # its picture is turned here, without ExifTool
     if image["media"] != "photo" or image["format"] not in WRITABLE:
-        return f"{(image['format'] or 'this kind of').upper()} files can't be changed here, only JPEG, TIFF and NEF"
+        kind = (image["format"] or "this kind of").upper()
+        if turn:
+            return f"{kind} files can't be turned here, only JPEG, TIFF, NEF and PNG"
+        return f"{kind} files can't be changed here, only JPEG, TIFF and NEF"
     if not exiftool():
         return "LineageBox needs ExifTool to change photo files, and it isn't installed here"
     return None
@@ -53,16 +60,27 @@ def write(con: sqlite3.Connection, cfg: Config, image_id: int, tags: list[str], 
     to the changed file. turn: the quarter turns clockwise (in degrees) this makes to the picture as shown, which its
     faces and preview are turned by. Returns the photo's new SHA-256. Raises Problem, with the files and the catalog
     unchanged."""
+    return _write(con, cfg, image_id, lambda path: _changed(path, tags), turn)
+
+
+def turn_picture(con: sqlite3.Connection, cfg: Config, image_id: int, degrees: int) -> str:
+    """Turn a PNG's picture itself clockwise by 90, 180 or 270 degrees (png_turn.py) in every copy, and move the catalog
+    over to the changed file, as write() does. Returns the photo's new SHA-256. Raises Problem."""
+    return _write(con, cfg, image_id, lambda path: _turned(path, degrees), degrees, picture=True)
+
+
+def _write(con: sqlite3.Connection, cfg: Config, image_id: int, change, turn: int, picture: bool = False) -> str:
+    """Put change(path), the changed bytes of each copy, in place of every copy, and the catalog with it."""
     image = con.execute("SELECT * FROM image WHERE id = ?", (image_id,)).fetchone()
     if image is None:
         raise Problem("No such photo.")
-    if reason := why_not(image):
+    if reason := why_not(image, turn=picture):
         raise Problem(reason)
     files = con.execute("SELECT id, path FROM file WHERE image_id = ? AND NOT missing ORDER BY id", (image_id,)).fetchall()
     if not files:
         raise Problem("Its file is no longer in the photo folders.")
     paths = {f["id"]: cfg.source_path(f["path"]) for f in files}
-    changed = {fid: _changed(path, tags) for fid, path in paths.items()}  # nothing on the share is touched yet
+    changed = {fid: change(path) for fid, path in paths.items()}  # nothing on the share is touched yet
 
     first = paths[files[0]["id"]]
     data = changed[files[0]["id"]]
@@ -196,6 +214,16 @@ def _changed(path: Path, tags: list[str]) -> bytes:
     if not out:
         raise Problem("The file could not be changed: ExifTool wrote nothing.")
     return out
+
+
+def _turned(path: Path, degrees: int) -> bytes:
+    """The PNG's bytes with its picture turned: the file itself is not touched."""
+    try:
+        return png_turn.turned(path.read_bytes(), degrees)
+    except OSError as e:
+        raise Problem(f"The file could not be read: {e.strerror or e}. Nothing was changed.") from None
+    except png_turn.CantTurn as e:
+        raise Problem(str(e)) from None
 
 
 def _swap(path: Path, data: bytes, st: os.stat_result) -> Path:

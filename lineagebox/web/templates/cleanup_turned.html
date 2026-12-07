@@ -5,7 +5,8 @@
 <div class="grid selectable">
 {%- for s in found %}
   <label class="tile pick" title="{{ s.doubt or ('%d faces say it is turned'|format(s.faces)) }}">
-    {%- if not s.problem %}<input type="checkbox" name="image" value="{{ s.id }}">{% endif %}
+    {#- ticked even when it can't be turned here (a PNG), to say it is fine as it is #}
+    <input type="checkbox" name="image" value="{{ s.id }}">
     <img src="/t/{{ s.image.sha256 }}" class="turn-{{ s.turn }}" loading="lazy" alt="{{ _('Photo from %(taken_at)s, shown turned', taken_at=s.image.taken_at|date(false)) }}">
     <a class="open" href="/image/{{ s.id }}" target="_blank" title="{{ _('Open it as it is now, in a new tab') }}">↗</a>
     {%- if s.problem %}<span class="badge wide">{{ s.problem }}</span>{% elif s.doubt %}<span class="badge wide">{{ s.doubt }}</span>{% endif %}
@@ -16,8 +17,9 @@
 {% block main %}
 <nav class="crumbs"><a href="/cleanup">{% trans %}Cleanup{% endtrans %}</a><span class="sep">/</span><h1>{% trans %}Turned photos{% endtrans %}</h1></nav>
 <p class="meta">{% trans %}Photos whose faces all lie the same way, none of them upright, shown here turned the way the faces say.
-Tick the ones that now look right and turn them: their files are changed too (only the orientation tag, not the
-picture), so every program shows them the right way up. Mark the rest fine, and they are not listed again.{% endtrans %}
+Tick the ones that now look right and turn them: their files are changed too, so every program shows them the right
+way up. Only the orientation tag is changed, not the picture, except in a PNG: many programs ignore that tag in one, so
+its picture itself is turned, which loses nothing. Mark the rest fine, and they are not listed again.{% endtrans %}
 {%- if ok_count %} {% trans ok_count=ok_count|number %}{{ ok_count }} marked fine so far.{% endtrans %}{% endif %} {% trans %}What is listed is set under
 <a href="/settings#cleanup">Settings → Cleanup</a>.{% endtrans %}</p>
 

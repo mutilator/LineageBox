@@ -80,6 +80,8 @@ def test_found_hidden_and_fine_to_show(con, cfg):
 
     page = client.get("/cleanup/private").text
     assert "Hide 0 from family members" in page and "Fine to show: 0" in page
+    assert 'data-api="/api/images/remove"' in page and "Move 0 to Removed" in page
+    assert 'data-reason="private papers"' in page
     assert re.search(r">Identity cards <span>2</span>", page) and re.search(r">Money and taxes <span>1</span>", page)
     assert 'title="Identity cards">driver&#39;s license<br><b>someone named in it</b>' in page
     assert SSN not in page and "Number" not in page  # what the AI read is never shown
@@ -182,3 +184,14 @@ def test_members_hide_their_own_uploads(con, cfg, library):
 
     everyone = client(cfg, con, sam).get("/cleanup/private").text  # an admin's: the whole library's
     assert f'value="{up["license.jpg"]}"' in everyone and f'value="{seen}"' in everyone
+
+    # Move to Removed: her own upload goes, off her list and the admins'; one she only sees isn't hers to remove
+    remove = {"reason": "private papers"}
+    assert as_cora.post("/api/images/remove", json={**remove, "image_ids": [seen]}, headers=APP).status_code == 404
+    gone = as_cora.post("/api/images/remove", json={**remove, "image_ids": [up["license.jpg"]]}, headers=APP).json()
+    assert gone["moved"] == 1 and not gone["errors"]
+    assert con.execute("SELECT count(*) FROM file WHERE image_id = ? AND NOT missing AND removed_at IS NULL",
+                       (up["license.jpg"],)).fetchone()[0] == 0
+    assert f'value="{up["license.jpg"]}"' not in as_cora.get("/cleanup/private").text
+    everyone = client(cfg, con, sam).get("/cleanup/private").text
+    assert f'value="{up["license.jpg"]}"' not in everyone and f'value="{seen}"' in everyone

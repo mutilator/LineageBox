@@ -716,15 +716,21 @@ def to_finish(con: sqlite3.Connection, offset: int = 0, limit: int = 25) -> tupl
     the likeliest person not named in it yet; in a video, the likeliest named on its other frames). Returns (the page,
     how many there are). On a member's connection, only people they see are suggested, and those named in a photo
     whom they don't see come with the name None."""
+    # from the photos with a face to name (a few thousand), then who is named in them: half the time of counting who
+    # is named in every photo first
     rows = con.execute(f"""
-        WITH named AS (SELECT image_id, person_id FROM face WHERE person_id IS NOT NULL AND assigned_by IN ('user', 'auto')
-                       UNION SELECT image_id, person_id FROM image_person)
+        WITH unfinished AS (SELECT DISTINCT f.image_id FROM face f JOIN image i ON i.id = f.image_id
+                            WHERE f.person_id IS NULL AND f.assigned_by IS NULL AND {usable_faces_sql()}),
+             named AS (SELECT image_id, person_id FROM face
+                       WHERE person_id IS NOT NULL AND assigned_by IN ('user', 'auto') AND image_id IN unfinished
+                       UNION SELECT image_id, person_id FROM image_person WHERE image_id IN unfinished)
         SELECT i.id, i.sha256, i.media, i.taken_at, count(DISTINCT n.person_id) AS named
-        FROM image i JOIN named n ON n.image_id = i.id
-        WHERE {VISIBLE} AND EXISTS (SELECT 1 FROM face f WHERE f.image_id = i.id AND f.person_id IS NULL
-                                    AND f.assigned_by IS NULL AND {usable_faces_sql()})
+        FROM named n JOIN image i ON i.id = n.image_id
+        WHERE {VISIBLE}
         GROUP BY i.id HAVING named >= 2 ORDER BY named DESC, i.taken_at DESC, i.id""").fetchall()
     shown = rows[offset:offset + limit]
+    if not shown:  # only how many (Cleanup's count), or past the last page: nobody's faces to guess at
+        return [], len(rows)
     ids = json.dumps([r["id"] for r in shown])
     names = dict(con.execute("SELECT id, name FROM person"))
     named = defaultdict(set)
@@ -1134,14 +1140,6 @@ def same_by_face(con: sqlite3.Connection, faces: dict[int, np.ndarray] | None = 
     faces = {p: f for p, f in (faces if faces is not None else _hand_named(con)).items() if len(f) >= 2}
     if len(faces) < 2:
         return []
-    together = set()
-    for (image_id,), people_there in _groupby(con.execute(
-            """SELECT image_id, person_id FROM face WHERE person_id IS NOT NULL
-               UNION SELECT image_id, person_id FROM image_person ORDER BY 1""")):
-        for a in people_there:
-            for b in people_there:
-                if a < b:
-                    together.add((a, b))
     g = family.load(con)
     pids = sorted(faces)
     # the first look: DUPLICATE_SAMPLE faces of each, spread over their photos, all at once
@@ -1152,7 +1150,7 @@ def same_by_face(con: sqlite3.Connection, faces: dict[int, np.ndarray] | None = 
     for n, p in enumerate(pids):
         sample[n, :have[n]] = spread[p]
     k, flat = np.minimum(TOP_K, have), sample.reshape(-1, sample.shape[2])
-    found = []
+    looked = []  # (the one with fewer faces, the other) of the pairs worth comparing face by face
     for n, a in enumerate(pids):
         sims = (spread[a] @ flat.T).reshape(len(spread[a]), len(pids), DUPLICATE_SAMPLE)  # a's x everyone's
         sims[:, np.arange(DUPLICATE_SAMPLE)[None, :] >= have[:, None]] = -2.0  # rows past their faces
@@ -1161,17 +1159,24 @@ def same_by_face(con: sqlite3.Connection, faces: dict[int, np.ndarray] | None = 
         for m in np.nonzero(first_look >= DUPLICATE_FIRST_LOOK)[0]:
             b = pids[m]
             small, big = (a, b) if (len(faces[a]), a) < (len(faces[b]), b) else (b, a)
-            if b == a or small != a or (min(a, b), max(a, b)) in together:
+            if b == a or small != a:
                 continue
             if g.blood(a, b) is not None or b in g.partners.get(a, {}):
                 continue
-            if (alike := _alike(faces, a, b)) >= DUPLICATE_SIMILARITY:
-                found.append((a, b, alike))
+            looked.append((a, b))
+    together = _seen_together(con, {p for pair in looked for p in pair})
+    found = [(a, b, alike) for a, b in looked if (min(a, b), max(a, b)) not in together
+             and (alike := _alike(faces, a, b)) >= DUPLICATE_SIMILARITY]
     return sorted(found, key=lambda x: -x[2])
 
 
-def _groupby(rows):
-    """(key,), [values] for rows of (key, value) ordered by key."""
-    from itertools import groupby
-    for key, items in groupby(rows, key=lambda r: r[0]):
-        yield (key,), {r[1] for r in items}
+def _seen_together(con: sqlite3.Connection, people: set[int]) -> set[tuple[int, int]]:
+    """The pairs of these people (lower id first) named in one photo, by face or by hand. Asked of these alone: every
+    photo's pairs took a third of a second of Cleanup's count."""
+    ids = json.dumps(sorted(people))
+    return {(a, b) for a, b in con.execute("""
+        WITH shown AS (SELECT image_id, person_id FROM face WHERE person_id IN (SELECT value FROM json_each(:ids))
+                       UNION SELECT image_id, person_id FROM image_person
+                       WHERE person_id IN (SELECT value FROM json_each(:ids)))
+        SELECT DISTINCT a.person_id, b.person_id FROM shown a
+        JOIN shown b ON b.image_id = a.image_id AND b.person_id > a.person_id""", {"ids": ids})}

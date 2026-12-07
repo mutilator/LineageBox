@@ -417,8 +417,11 @@ in 36–350 ms on the ARM board.
 ## Rotation, names and places written into files
 
 When someone confirms a photo's rotation, LineageBox also writes it into the file where the format allows: its
-orientation tag, without re-compressing, with ExifTool, for JPEG, TIFF and NEF. The photo's faces, names and tags carry
-over to the changed file. A rotation is suggested only when the faces in a photo agree on it, never when some faces are
+orientation tag, without re-compressing, with ExifTool, for JPEG, TIFF and NEF. A PNG's picture itself is turned
+instead (`png_turn.py`), since many programs ignore an orientation tag in one: Pillow turns and writes the pixels, which
+PNG keeps exactly, and every other chunk (color profile, text, XMP, EXIF) is copied over as it was, its orientation set
+to upright. The new file is read back and must hold the same pixels, or nothing is written; a PNG of 16 bits a color
+(which Pillow reads as 8) or a moving one is refused. The photo's faces, names and tags carry over to the changed file. A rotation is suggested only when the faces in a photo agree on it, never when some faces are
 upright (a child hanging upside down among people standing).
 
 What the family gives a photo goes to other programs as XMP, in a **sidecar** beside it, off until an admin turns it

@@ -988,6 +988,9 @@ choose.
   share or photo frame. Whoever uploaded one still sees it, and admins do. **Fine to show** stops listing those that
   aren't private. **Undo**, or Recent changes, puts either back; a hidden photo's page has **Show to family members
   again**.
+- **Move to Removed** takes the ticked photos out of the library, to the Removed folder, as on the other Cleanup
+  lists: those you don't want to keep at all. An admin can put them back from **Removed** until it is emptied. A
+  family member's are the photos they uploaded, so they remove those too.
 - They are found in the AI's descriptions: a phrase such as "driver's license" or "tax form" in a description of a
   document or an object (not one of people, where "identification" is a badge at the zoo), or something in the text
   it read off the photo that looks like a Social Security number or a card number. That text is never shown on the
@@ -1016,8 +1019,10 @@ choose.
   "computer screen" or "wiring", to remove if they were only taken to remember something. These lists grow as
   descriptions finish. Papers that are private are under **Private papers**, to hide, whether or not they go.
 - **Turned photos:** photos that are probably on their side, judged from the faces in them, with the AI as a second
-  opinion when it is on. Confirming writes the rotation into the file too, where the format allows (JPEG, TIFF and NEF,
-  with ExifTool), without re-compressing it.
+  opinion when it is on. Confirming writes the rotation into the file too: into the orientation tag of a JPEG, TIFF
+  or NEF (with ExifTool), without re-compressing it. Many programs ignore that tag in a PNG, so a PNG's picture itself
+  is turned and saved again, which loses nothing, as PNG keeps every pixel. A PNG with 16 bits a color, or a moving
+  one, can't be turned here; mark it fine if it is right as it is.
 - **Family tree:** checks, with nothing to remove:
   - someone with only one parent entered;
   - siblings with no parents;

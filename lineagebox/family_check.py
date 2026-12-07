@@ -15,6 +15,7 @@ import re
 import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass, field
+from itertools import combinations
 from urllib.parse import urlencode
 
 from lineagebox import family, settings
@@ -303,19 +304,26 @@ def _twice(con: sqlite3.Connection, g: family.Graph) -> list[Issue]:
         and "Tom James Miller"), but not "Anna Mary" and "Anna Sofia"."""
         return all(m[0] == n[0] for m, n in zip(x[1:-1], y[1:-1]))
 
+    # Only pairs that could be alike are looked at: the same first name, or one's name another's other name. Every
+    # pair of a family history's 2,500 people took 2.4 s, Cleanup's slowest count.
+    by_first, by_name = defaultdict(list), defaultdict(list)
+    for p in sorted(names):
+        if names[p]:
+            by_first[names[p][0]].append(p)
+            by_name[tuple(names[p])].append(p)
+    pairs = {pair for same in by_first.values() for pair in combinations(same, 2)}
+    for b, theirs in others.items():
+        if names.get(b):
+            pairs |= {(min(a, b), max(a, b)) for other in theirs for a in by_name.get(other, ()) if a != b}
     out = []
-    ids = sorted(names)
-    for i, a in enumerate(ids):
-        for b in ids[i + 1:]:
-            x, y = names[a], names[b]
-            if not x or not y or x[0] != y[0] and tuple(x) not in others[b] and tuple(y) not in others[a]:
-                continue
-            alike = ((len(x) == 1 and len(y) > 1 and first_name_alone(a, x, b))
-                     or (len(y) == 1 and len(x) > 1 and first_name_alone(b, y, a))
-                     or (len(x) > 1 and len(y) > 1 and x[-1] == y[-1] and x != y and middles_fit(x, y))
-                     or tuple(x) in others[b] or tuple(y) in others[a] or x == y)
-            if alike and not close(a, b):
-                out.append(Issue("twice", f"twice:{a}:{b}", [a, b], f"{g.name(a)} and {g.name(b)}"))
+    for a, b in sorted(pairs):
+        x, y = names[a], names[b]
+        alike = ((len(x) == 1 and len(y) > 1 and first_name_alone(a, x, b))
+                 or (len(y) == 1 and len(x) > 1 and first_name_alone(b, y, a))
+                 or (len(x) > 1 and len(y) > 1 and x[-1] == y[-1] and x != y and middles_fit(x, y))
+                 or tuple(x) in others[b] or tuple(y) in others[a] or x == y)
+        if alike and not close(a, b):
+            out.append(Issue("twice", f"twice:{a}:{b}", [a, b], f"{g.name(a)} and {g.name(b)}"))
     return out
 
 

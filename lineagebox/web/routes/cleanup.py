@@ -45,7 +45,8 @@ ACCESS = {
 
 # The parts of the Cleanup page and how each counts what it shows, on the viewer's connection. The page opens with
 # Loading… in every card and app.js fetches each part from /cleanup/counts/{part} (data-later): on a big library some
-# take seconds, so each number shows as soon as it is ready instead of the whole page waiting for the slowest. Each
+# take seconds, so each number shows as soon as it is ready instead of the whole page waiting for the slowest. It asks
+# for them one at a time: together they slowed each other down, and a card clicked meanwhile waited for them all. Each
 # part is one or more cards (reference: one per kind), but "described" is the note under them. A card whose page has
 # tabs or lists of more than one thing shows them all added up, and says how many of each (_cleanup_counts.html).
 COUNTS = {
@@ -153,7 +154,7 @@ def cleanup_turned_page(request: Request, c=Depends(con), s: Site = Depends(site
                                               WHERE id IN ({','.join('?' * len(found))})""", [s["id"] for s in found])}
     for s in found:
         s["image"] = rows[s["id"]]
-        s["problem"] = writeback.why_not(rows[s["id"]])
+        s["problem"] = writeback.why_not(rows[s["id"]], turn=True)
     return page(request, "cleanup_turned.html", nav="cleanup", sure=[s for s in found if not s["doubt"]],
                 unsure=[s for s in found if s["doubt"]], level=now.turn_suggest,
                 ok_count=len(settings.get(c, orientation.OK_KEY, [])))

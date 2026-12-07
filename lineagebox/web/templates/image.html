@@ -436,7 +436,7 @@
       {% endif %}
       {% if viewer.admin and xmp and present and not is_video %}
       <p class="write-file">
-        {%- if turn_problem %}<span class="hint">{% trans %}The names and caption can't be written into its file here: {{ turn_problem }}.{% endtrans %}</span>
+        {%- if write_problem %}<span class="hint">{% trans %}The names and caption can't be written into its file here: {{ write_problem }}.{% endtrans %}</span>
         {%- else %}<button type="button" class="quiet" data-api="/api/images/{{ img.id }}/write-file" data-busy="{{ _('Writing…') }}" data-reload
                 title="{{ _('Programs that read only the photo itself, like phone galleries, then show them too') }}">{% trans count=present|length %}Write the names, caption and place into the file{% pluralize %}Write the names, caption and place into the files{% endtrans %}</button>
         <span class="hint inline">{% trans count=present|length %}changes the photo file: the names on faces, the caption, tags, a date set by hand and a place put on the map, as XMP{% pluralize %}changes the photo files: the names on faces, the caption, tags, a date set by hand and a place put on the map, as XMP{% endtrans %}</span>

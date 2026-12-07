@@ -19,10 +19,10 @@ about those too, and a photo with one clear face is "sure" when the AI agrees it
 picks what is listed: "sure" (the default), "more" (also those worth a look, and photos with one clear face the AI
 hasn't agreed on), or "off". Photos with no clear face can't be told by their faces at all.
 
-Turning a photo writes its orientation tag (writeback.py), so other programs show it the same way.
+Turning a photo writes its orientation tag (writeback.py), so other programs show it the same way; a PNG's picture
+itself is turned (png_turn.py), as many programs ignore that tag in one.
 """
 import io
-import math
 import random
 import sqlite3
 from collections import Counter, defaultdict
@@ -51,25 +51,36 @@ ANSWER = {"type": "object", "properties": {"upright": {"type": "string", "enum":
 
 def face_turn(landmarks: bytes, width: int, height: int) -> int | None:
     """The turn clockwise (0, 90, 180 or 270) that puts this face's head up, or None for a head tilted between."""
-    k = np.frombuffer(landmarks, np.float32).reshape(5, 2) * (width, height)
-    up_x, up_y = (k[0] + k[1]) / 2 - (k[3] + k[4]) / 2  # from the middle of the mouth to between the eyes
-    head = math.degrees(math.atan2(up_x, -up_y)) % 360  # 0: up, 90: to the right, 180: down, 270: to the left
-    quarter = round(head / 90) % 4 * 90
-    if min(abs(head - quarter), 360 - abs(head - quarter)) > TILT:
-        return None
-    return (360 - quarter) % 360
+    return face_turns([(landmarks, width, height)])[0]
+
+
+def face_turns(faces: list[tuple[bytes, int, int]]) -> list[int | None]:
+    """face_turn for many faces at once, each (landmarks, width, height): one face at a time, the whole library's took
+    a second and a half of Cleanup's count."""
+    if not faces:
+        return []
+    k = (np.frombuffer(b"".join(f[0] for f in faces), np.float32).reshape(-1, 5, 2)
+         * np.array([f[1:] for f in faces], np.int64)[:, None, :])
+    up = (k[:, 0] + k[:, 1]) / 2 - (k[:, 3] + k[:, 4]) / 2  # from the middle of the mouth to between the eyes
+    head = np.degrees(np.arctan2(up[:, 0], -up[:, 1])) % 360  # 0: up, 90: to the right, 180: down, 270: to the left
+    quarter = np.round(head / 90) % 4 * 90
+    off = np.abs(head - quarter)
+    return [None if tilted else int(turn)
+            for tilted, turn in zip(np.minimum(off, 360 - off) > TILT, (360 - quarter) % 360)]
 
 
 def candidates(con: sqlite3.Connection, faces: int) -> dict[int, tuple[int, int]]:
     """image id -> (the turn clockwise that puts it upright, how many faces say so), for photos whose clear faces (at
     least `faces` of them) all agree on one turn, none of them upright; those marked fine left out."""
+    rows = con.execute(f"""
+        SELECT f.image_id, f.landmarks, i.width, i.height FROM face f JOIN image i ON i.id = f.image_id
+        WHERE f.frame IS NULL AND f.landmarks IS NOT NULL AND i.media = 'photo'
+          AND (f.assigned_by IS NULL OR f.assigned_by != 'not_a_face') AND {usable_faces_sql()} AND {VISIBLE}
+        """).fetchall()
     turns = defaultdict(Counter)
-    for image_id, landmarks, width, height in con.execute(f"""
-            SELECT f.image_id, f.landmarks, i.width, i.height FROM face f JOIN image i ON i.id = f.image_id
-            WHERE f.frame IS NULL AND f.landmarks IS NOT NULL AND i.media = 'photo'
-              AND (f.assigned_by IS NULL OR f.assigned_by != 'not_a_face') AND {usable_faces_sql()} AND {VISIBLE}"""):
-        if (turn := face_turn(landmarks, width, height)) is not None:
-            turns[image_id][turn] += 1
+    for r, turn in zip(rows, face_turns([(r[1], r[2], r[3]) for r in rows])):
+        if turn is not None:
+            turns[r[0]][turn] += 1
     fine = set(settings.get(con, OK_KEY, []))
     return {image_id: (turn, n) for image_id, found in turns.items() if image_id not in fine and len(found) == 1
             for turn, n in found.items() if turn and n >= faces}
@@ -131,9 +142,14 @@ def _jpeg(im: Image.Image) -> bytes:
 
 
 def turn(con: sqlite3.Connection, cfg: Config, image_id: int, degrees: int) -> None:
-    """Turn a photo clockwise by 90, 180 or 270 degrees, in its file and in the catalog. Raises writeback.Problem."""
+    """Turn a photo clockwise by 90, 180 or 270 degrees, in its file and in the catalog: by its orientation tag, or a
+    PNG by its picture. Raises writeback.Problem."""
     if degrees % 360 not in (90, 180, 270):
         raise writeback.Problem("A photo is turned by a quarter, a half or three quarters.")
+    kind = con.execute("SELECT format FROM image WHERE id = ?", (image_id,)).fetchone()
+    if kind is not None and kind[0] in writeback.PICTURE_TURNED:
+        writeback.turn_picture(con, cfg, image_id, degrees % 360)
+        return
     row = con.execute("SELECT path FROM file WHERE image_id = ? AND NOT missing ORDER BY id LIMIT 1",
                       (image_id,)).fetchone()
     if row is None:

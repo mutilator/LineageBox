@@ -6,6 +6,27 @@ copies it there when the version is tagged ([releases](docs/development.md#relea
 A **catalog update** adds to the catalog's tables. LineageBox copies the catalog before it updates it, and earlier
 versions can't open the updated one.
 
+## Unreleased
+
+### Updated
+
+- **Cleanup → Private papers** has **Move to Removed**, to send the ticked photos to the Removed folder all at once,
+  as on the other Cleanup lists. A family member removes the photos they uploaded, as they hide them.
+- **PNG photos can be turned**, on **Cleanup → Turned photos** and on a photo's page. Many programs ignore the
+  orientation tag that turns a JPEG, TIFF or NEF, so a PNG's picture itself is turned and saved again, which loses
+  nothing; its color profile, text and EXIF stay as they were. A PNG with 16 bits a color, or a moving one, still
+  can't be turned here.
+
+### Fixed
+
+- **Cleanup → Turned photos:** a photo that can't be turned here, such as a HEIC, can be ticked and marked fine as it
+  is. It had no tick box, so it stayed on the list.
+- **Cleanup:** a card clicked while the page was still counting opened only once every count was done, which took
+  up to half a minute on a big library. The counts now load one at a time and stop when you leave the page, and the
+  slowest (Private papers, Family tree, Turned photos, Confirm faces) take half the time or less, so the page fills
+  in about a quarter of the time it took. The other parts that load after a page, such as a person's stories and
+  papers, load one at a time too.
+
 ## 1.15.1 (2026-12-06)
 
 ### Updated

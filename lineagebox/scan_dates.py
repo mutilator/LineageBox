@@ -211,15 +211,17 @@ def young(con: sqlite3.Connection, ok: set[int] = frozenset()) -> dict[int, list
             sims[np.array([faces[n]["grp"] for n in asked])[:, None] == groups[None, :]] = -np.inf  # not its photo
             child = np.array(kinds)
             top = min(YOUNG_DATES, len(refs))
-            for row, n in enumerate(asked):
-                order = np.argpartition(-sims[row], top - 1)[:top]
-                order = order[np.argsort(-sims[row, order])]
-                order = order[np.isfinite(sims[row, order])]
-                near = child[order[:YOUNG_NEAR]]
-                if len(near) < YOUNG_NEAR or not near[0] or near.sum() < YOUNG_OF:
-                    continue
-                dated = sorted(days[k] for k in order if child[k] and days[k] is not None)
-                found[n] = dated[len(dated) // 2] if dated else None
+            # each asked face's nearest `top`, the nearest first, all rows at once (row by row took a third of a
+            # second of Cleanup's count); its own photo's faces (-inf) come last
+            order = np.argpartition(-sims, top - 1, axis=1)[:, :top]
+            order = np.take_along_axis(order, np.argsort(-np.take_along_axis(sims, order, axis=1), axis=1), axis=1)
+            finite = np.isfinite(np.take_along_axis(sims, order, axis=1))
+            near = child[order[:, :YOUNG_NEAR]]
+            alike = (finite[:, :YOUNG_NEAR].all(axis=1) & near[:, 0] & (near.sum(axis=1) >= YOUNG_OF)
+                     if top >= YOUNG_NEAR else np.zeros(len(asked), bool))
+            for row in np.nonzero(alike)[0]:
+                dated = sorted(days[k] for k in order[row][finite[row]] if child[k] and days[k] is not None)
+                found[asked[row]] = dated[len(dated) // 2] if dated else None
         for n, day in found.items():
             r = faces[n]
             out[r["image_id"]].append({

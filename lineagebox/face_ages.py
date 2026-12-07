@@ -81,12 +81,18 @@ def age_checks(con: sqlite3.Connection, ok: set[int] = frozenset()) -> list[dict
     if not born:
         return []
     dated_right = set(settings.get(con, scan_dates.OK_KEY, []))
+    # Only the faces that may be listed are read, those that look like a young child's or are on a photo whose last
+    # day comes before a birth date of theirs (ISO dates, whole or cut short, compare as text), and checked below:
+    # reading all 30,000 named faces took half a second of Cleanup's counts.
     rows = con.execute(f"""
         SELECT f.id, f.image_id, f.person_id, f.assigned_by, f.est_age, ({usable_faces_sql()}) AS usable,
                i.taken_at, i.taken_at_source, i.date_from, i.date_to, i.camera, p.name
         FROM face f JOIN image i ON i.id = f.image_id JOIN person p ON p.id = f.person_id
         WHERE f.assigned_by IN ('user', 'auto') AND {VISIBLE}
-          AND f.person_id IN (SELECT value FROM json_each(?))""", (_ids(born),)).fetchall()
+          AND f.person_id IN (SELECT value FROM json_each(?))
+          AND (f.est_age < ? OR CASE WHEN i.taken_at_source = 'user' THEN i.date_to ELSE substr(i.taken_at, 1, 10) END
+               < (SELECT max(e.sort_date) FROM event e WHERE e.person_id = f.person_id AND e.tag = 'BIRT'))""",
+                       (_ids(born), CHILD_LOOKS)).fetchall()
     out = []
     for r in rows:
         if r["id"] in ok or (days := photo_days(r)) is None:
