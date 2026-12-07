@@ -56,7 +56,7 @@ _FIRST_FIELDS = """- is_document: true for a paper document or a page of one, he
   certificate, an award, a diploma, a form, a deed, a newspaper clipping, a page of a book, diary or family Bible, a
   program, a recipe. False for anything else: a screenshot of a phone or computer screen, a photo of people or a
   place, a sign, a label, a photo of a photo.
-- kind: what kind of document it is.
+- kind: what kind of document it is: """ + documents.kinds_asked() + """.
 - title: a short title a family would give it ("Letter to her sister", "High school diploma", "Deed to the farm"),
   with names only as they are written on it.
 - written: the date it was written, printed or issued, exactly as written on it; "" if it has none.
@@ -74,7 +74,9 @@ PAGE = ("You copy out a page of a family's historical paper: a letter, a certifi
 FIRST_SCHEMA = {"type": "object",
                 "required": ["is_document", "kind", "title", "written", "language", "handwritten", "text"],
                 "properties": {"is_document": {"type": "boolean"},
-                               "kind": {"type": "string", "enum": list(documents.KINDS)},
+                               # in its own words, mapped onto documents.KINDS (kind_from): held to the list, the
+                               # AI had to end the word it began as the list's ("Receipt" became "Recipe")
+                               "kind": {"type": "string"},
                                "title": {"type": "string"}, "written": {"type": "string"},
                                "language": {"type": "string"}, "handwritten": {"type": "boolean"},
                                "text": {"type": "string"}}}
@@ -355,7 +357,7 @@ def read_page(con: sqlite3.Connection, cfg, client, paper_id: int, n: int) -> No
 
 def _keep_card(con: sqlite3.Connection, paper_id: int, answer: dict) -> None:
     """What the first page says the paper is, unless a person said so meanwhile."""
-    kind = answer.get("kind") if answer.get("kind") in documents.KINDS else "Other"
+    kind = documents.kind_from(answer.get("kind"))
     title = " ".join(str(answer.get("title") or "").split())[:historical.TITLE_LIMIT] or kind
     written = " ".join(str(answer.get("written") or "").split())[:120] or None
     first, last = historical.written_span(con, written)
@@ -393,7 +395,7 @@ def check_photo(con: sqlite3.Connection, cfg, client, image_id: int) -> bool:
     if is_paper and not con.execute("SELECT 1 FROM image WHERE id = ? AND page_of IS NOT NULL", (image_id,)).fetchone():
         raw = str(answer.get("text") or "")
         text, unsure = tidy_reading(raw, line_sureness(tokens, raw))
-        kind = answer.get("kind") if answer.get("kind") in documents.KINDS else "Other"
+        kind = documents.kind_from(answer.get("kind"))
         historical.make(con, image_id, kind, " ".join(str(answer.get("title") or "").split()) or kind, "auto", text,
                         unsure=unsure, blank=not text.strip(), model=client.model, version=VERSION,
                         language=" ".join(str(answer.get("language") or "").split())[:40] or None)

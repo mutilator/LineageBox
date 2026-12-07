@@ -210,6 +210,11 @@ def test_the_suggested_dates_page(con, cfg, monkeypatch):
     assert 'id="sd4"' not in page and 'id="sd7"' not in page and 'id="sd2"' not in page
     assert "Date it Jun 3, 1952" in page and "a scanner (HP ScanJet 3500): the day it was scanned" in page
     assert page.index('id="sd1"') < page.index('id="sd3"')  # with a date to use first
+    # the box starts with the date it has now, to change or keep
+    assert 'value="Nov 7, 2026"' in page and 'value="Mar 1, 2009"' in page and 'autocomplete="off"' in page
+    # each can be removed, as from its own page
+    assert ('data-api="/api/images/remove" data-body=\'{"image_ids": [3], "reason": "removed on Suggested dates"}\' '
+            'data-remove="#sd3"') in page
     assert 'id="sd2"' in client.get("/cleanup/dates", params={"show": "photos"}).text
     card = client.get("/cleanup/counts/dates").text  # the number is both tabs together
     assert "Suggested dates" in card and '<span class="num">6</span>' in card and "5 documents,\n1 photo,\n0 photos" in card

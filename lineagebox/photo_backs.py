@@ -21,10 +21,10 @@ scanned. Off until an admin turns it on: elsewhere, two photos named _a and _b n
 4. apply(): the date is given to its fronts as a date set by hand would be (the family wrote it), unless someone
    dated a front by hand already: a person's word wins. It goes into the fronts' files too (write_waiting): the
    worker only reads the photo folders in Docker, so there the copies service writes them, as it writes sidecars.
-5. Cleanup → Backs of prints (routes/photo_backs.py): a back with nothing but a date on it goes to the Removed folder
-   once someone says the date is right or puts it right, and so does a back with nothing written by hand. A back
-   with more on it (a name, a place, "1st grade") is kept. What a back says stays with its fronts either way, for
-   their pages.
+5. Cleanup → Backs of prints (routes/photo_backs.py): each back's date box starts with the date read on it, or else its
+   photo's own, for someone to keep or change; Apply date gives it to the fronts (fix()), and the back goes to the
+   Removed folder unless they untick it. A back with more on it (a name, a place, "1st grade") is always kept. What
+   a back says stays with its fronts either way, for their pages.
 
 Measured 2026-12-04 on 71 real FastFoto backs read by eye (handwritten month-day-year dates the right way up, upside
 down and sideways, a month and year, a year, a school year beside "1st", "4th of July wk 1989"; eight APS prints with
@@ -130,9 +130,11 @@ def find(con: sqlite3.Connection) -> int:
 
 
 def fronts(con: sqlite3.Connection, back_id: int) -> list[sqlite3.Row]:
-    """A back's fronts that are still in the photo folders, with their dates."""
+    """A back's fronts that are still in the photo folders, with their dates (and the automatic one kept beside a
+    date set by hand or by the back)."""
     return con.execute(f"""
-        SELECT i.id, i.sha256, i.taken_at, i.taken_at_source, i.date_text, i.date_from, i.date_to, p.dated, p.to_write,
+        SELECT i.id, i.sha256, i.taken_at, i.taken_at_source, i.date_text, i.date_from, i.date_to, i.auto_taken_at,
+               i.auto_taken_at_source, p.dated, p.to_write,
                (SELECT f.path FROM file f WHERE f.image_id = i.id AND NOT f.missing ORDER BY f.id LIMIT 1) AS path
         FROM photo_back p JOIN image i ON i.id = p.front_id
         WHERE p.back_id = ? AND {VISIBLE} ORDER BY path""", (back_id,)).fetchall()
@@ -543,21 +545,34 @@ def apply(con: sqlite3.Connection, back_id: int) -> int:
     return changed
 
 
-def fix(con: sqlite3.Connection, back_id: int, text: str) -> dates.Span | None:
-    """Someone put the date a back says right (or took it away, with no text): its fronts get it, unless dated by
-    hand otherwise since, and it goes into their files. Part of the caller's write (changes.tracking)."""
+def fix(con: sqlite3.Connection, back_id: int, text: str) -> tuple[dates.Span | None, int]:
+    """Someone checked a back and gave its photo's date (Cleanup → Backs of prints, its box starting with the date
+    read on the back, or else the photo's own): its fronts get it, in the catalog and in their files, even over a date
+    set by hand before (the person giving it has the photo in front of them), but not again when they have it already:
+    a date kept as it was changes nothing. With no text the back says no date, and the fronts it dated get their own
+    back. Part of the caller's write (changes.tracking). Returns (the date, how many fronts changed)."""
     from lineagebox import tagging
 
     span = dates.photo_date(text, dates.south(con), events.day_first(con))
-    con.execute("UPDATE back_reading SET date_text = ?, checked = 'fixed', checked_at = ? WHERE image_id = ?",
-                (span.text if span else None, clock.now(), back_id))
+    was = reading(con, back_id)
+    changed = 0
     for f in fronts(con, back_id):
-        if f["taken_at_source"] == "user" and f["date_text"] != f["dated"]:
-            continue  # someone dated it by hand otherwise
-        tagging.set_date(con, [f["id"]], span.text if span else "")
+        if span is None:
+            if f["dated"] is None or f["taken_at_source"] != "user" or f["date_text"] != f["dated"]:
+                continue  # not dated by its back
+            tagging.set_date(con, [f["id"]], "")
+        elif dates.box_text(f["taken_at"], f["taken_at_source"], f["date_text"]) == span.text:
+            continue  # dated so already
+        else:
+            tagging.set_date(con, [f["id"]], span.text)
         con.execute("UPDATE photo_back SET dated = ?, to_write = ? WHERE front_id = ?",
                     (span.text if span else None, span.text if span else None, f["id"]))
-    return span
+        changed += 1
+    # what the back says: the date given, unless the photo's own was only kept, on a back with no date read
+    said = span.text if span and (was["date_text"] or changed) else None if span is None else was["date_text"]
+    con.execute("UPDATE back_reading SET date_text = ?, checked = ?, checked_at = ? WHERE image_id = ?",
+                (said, "right" if said == was["date_text"] else "fixed", clock.now(), back_id))
+    return span, changed
 
 
 def look_waiting(con: sqlite3.Connection, cfg, stop=None) -> int:

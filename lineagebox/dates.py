@@ -168,6 +168,18 @@ def photo_date(text: str, south: bool = False, day_first: bool = False) -> Span 
     return span
 
 
+def box_text(taken_at: str | None, source: str | None = None, date_text: str | None = None) -> str:
+    """A photo's date as a date box starts with it, to be kept as it is or changed (Cleanup's lists of dates): a date
+    set by hand as it was set, else its day ("Aug 14, 1987"); "" when it has none."""
+    if source == "user" and date_text:
+        return date_text
+    try:
+        span = photo_date(str(taken_at or "")[:10])
+    except Problem:  # before 1800, or to come: nothing a person would keep
+        return ""
+    return span.text if span else ""
+
+
 def _range(body: str, south: bool = False, day_first: bool = False) -> Span:
     """Two dates as a range, split wherever both halves can be read: "summer 1987 and summer 1988", "1986-1988"."""
     for sep in re.finditer(r"\s+(?:and|to|or|through|until)\s+|\s*[-–/]\s*", body):

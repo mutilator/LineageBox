@@ -9,7 +9,13 @@ in that person's part of the family, for who sees it); a likely one is suggested
 ('suggested'). A person's word wins: one confirmed ('user') or said not to be them ('not') stays as it is.
 
 A card is made once a paper's pages all have words, again when someone corrects them (the trigger in migration 042
-clears card_at), and with a new VERSION. Details someone saved (document.source 'user') are never written over.
+clears card_at), and with a new VERSION (but not one the family wrote, card_model 'family'). Details someone saved
+(document.source 'user') are never written over.
+
+The kind is asked for from documents.KINDS, but in the AI's own words, mapped onto them (documents.kind_from): held
+to the list (VERSION 1), the AI began the word it meant and had to end it as the list's, so receipts were "Recipe", an
+employment letter "Email", a dental release form "Diploma" (on a real library, 2026-12, with ministral-3; qwen3.5:9b
+called a receipt "Card or note" and a report card "Award or certificate").
 """
 import json
 import re
@@ -20,7 +26,7 @@ from datetime import date
 from lineagebox import clock, documents, historical, retry
 from lineagebox.catalog import VISIBLE
 
-VERSION = 1
+VERSION = 2  # 2: the kind in the AI's own words (see above), so every card held to the list is made again
 STAGE = "cards"  # retry.py
 retry.STAGES[STAGE] = "documents to sum up"
 MOST_TEXT = 12_000   # characters of a paper read at once: its first pages, which say what it is
@@ -38,7 +44,7 @@ LIFE = """coalesce(p.birth_date, (SELECT min(e.sort_date) FROM event e WHERE e.p
 
 SYSTEM = """You catalog a family's historical papers. You are given the words of one paper (a letter, a card, a
 certificate, an award, a deed, a will, a clipping, notes), as copied out page by page. Fill in the JSON fields.
-- kind: what kind of paper it is.
+- kind: what kind of paper it is: """ + documents.kinds_asked() + """.
 - title: a short title a family would give it ("Letter to her sister Ruth", "Deed to the Mill Road farm"), with
   names as they are written in it.
 - written: the date it was written, sent or issued, exactly as written in it; "" if it has none.
@@ -55,7 +61,7 @@ _PERSON = {"type": "object", "required": ["name", "role"],
            "properties": {"name": {"type": "string"}, "role": {"type": "string", "enum": list(ROLES)}}}
 SCHEMA = {"type": "object",
           "required": ["kind", "title", "written", "sender", "recipient", "summary", "people", "places", "language"],
-          "properties": {"kind": {"type": "string", "enum": list(documents.KINDS)}, "title": {"type": "string"},
+          "properties": {"kind": {"type": "string"}, "title": {"type": "string"},
                          "written": {"type": "string"}, "sender": {"type": "string"},
                          "recipient": {"type": "string"}, "summary": {"type": "string"},
                          "people": {"type": "array", "maxItems": MOST_PEOPLE, "items": _PERSON},
@@ -72,7 +78,8 @@ def waiting(con: sqlite3.Connection) -> list[int]:
     VERSION, or words corrected since), newest first."""
     return [r[0] for r in con.execute(f"""
         SELECT d.image_id FROM document d JOIN image i ON i.id = d.image_id
-        WHERE {VISIBLE} AND d.unreadable IS NULL AND (d.card_at IS NULL OR coalesce(d.card_version, 0) < ?)
+        WHERE {VISIBLE} AND d.unreadable IS NULL
+          AND (d.card_at IS NULL OR coalesce(d.card_version, 0) < ? AND coalesce(d.card_model, '') != 'family')
           AND NOT EXISTS (SELECT 1 FROM paper_page p WHERE p.paper_id = d.image_id AND p.text IS NULL AND NOT p.blank)
           AND EXISTS (SELECT 1 FROM paper_page p WHERE p.paper_id = d.image_id AND trim(coalesce(p.text, '')) != '')
           AND {retry.waiting(STAGE, "d.image_id")}
@@ -122,7 +129,7 @@ def keep(con: sqlite3.Connection, paper_id: int, answer: dict, model: str) -> No
     if paper is None:
         return
     if paper["source"] == "auto":
-        kind = answer.get("kind") if answer.get("kind") in documents.KINDS else paper["kind"]
+        kind = documents.kind_from(answer["kind"]) if _s(answer.get("kind")) else paper["kind"]
         written = _s(answer.get("written"), 120)
         first, last = historical.written_span(con, written)
         con.execute("""UPDATE document SET kind = ?, title = coalesce(?, title), written = coalesce(?, written),

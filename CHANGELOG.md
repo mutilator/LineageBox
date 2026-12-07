@@ -6,6 +6,28 @@ copies it there when the version is tagged ([releases](docs/development.md#relea
 A **catalog update** adds to the catalog's tables. LineageBox copies the catalog before it updates it, and earlier
 versions can't open the updated one.
 
+## 1.15.1 (2026-12-06)
+
+### Updated
+
+- **Cleanup → Backs of prints** is checked one back at a time. Each back's box holds the date read on it, or the
+  photo's own date when none was read, to keep or put right; **Apply date and remove back** gives the photo that date
+  and sends the back to the Removed folder. Untick **Remove the back** to keep it, and the button says **Apply date**.
+  A date left as it was changes nothing on the photo. When the date read on a back is wrong and the photo's own date
+  is right, **Ignore date read** leaves the photo its own date. The ticks, **Dates right: remove**, **Keep the back**
+  and **Read it again** are gone.
+- **Cleanup → Suggested dates:** the date box starts with the date the photo has now, to change or keep and press
+  **Date it**. The suggested dates' buttons are still there, and **Remove it** moves a scan to the Removed folder.
+
+### Fixed
+
+- **Backs of prints:** after a back was dated and removed, the page could come back with the next back's tick and date
+  box filled in with what was typed for the last one.
+- **The kinds of documents the AI gives** were often wrong: a receipt as a recipe, an employment letter as an email,
+  a bowling scorecard as a book. The AI was held to the list of kinds, so it had to finish the word it began as one of
+  them. It now answers in its own words, which are matched to a kind, and it sums up again every document it summed up
+  before (not those whose details you set, nor those summed up through the API).
+
 ## 1.15.0 (2026-12-04)
 
 **Catalog update** (migrations 046 and 047).

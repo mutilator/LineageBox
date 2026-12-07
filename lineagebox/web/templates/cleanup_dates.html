@@ -3,13 +3,16 @@
 {% block title %}{% trans %}Suggested dates{% endtrans %}{% endblock %}
 {#- Cleanup → Suggested dates (routes/suggested_dates.py, scan_dates.py): scans dated by the day they were scanned, each
     with what can tell its real date. Dating one (a suggestion's button, or typed) posts to the photo's own date API
-    and takes it off the list; so does saying its date is right. -#}
+    and takes it off the list; so does saying its date is right, or removing it (the photo page's remove, to the
+    Removed folder). The date box starts with the date it has, to change
+    or keep as a date set by hand (autocomplete="off": a browser putting back what was typed would put it in another's
+    box once the list has changed). -#}
 {% block main %}
 <nav class="crumbs"><a href="/cleanup">{% trans %}Cleanup{% endtrans %}</a><span class="sep">/</span><h1>{% trans %}Suggested dates{% endtrans %}</h1></nav>
 <p class="meta">{% trans %}A scanner dates what it scans by the day it was scanned, so an old letter or photo scanned this year is dated
 this year. Here are the scanned documents and photos, documents with no date of their own, and photos where someone
 looks as they did as a child while the date makes them grown up, with what can tell their real date: a date written on
-them (the AI reads it), the family tree (the event a certificate is for), and who is in them. Use a suggestion, or type the date as you know it; either can be undone from
+them (the AI reads it), the family tree (the event a certificate is for), and who is in them. Use a suggestion, or put the date as you know it in the box, which starts with the date it has now, and press <b>Date it</b>; either can be undone from
 <a href="/cleanup/changes">Recent changes</a>.{% endtrans %}</p>
 <nav class="tabs" aria-label="{{ _('Scans') }}">
   {%- for key, label in tabs.items() %}
@@ -58,8 +61,8 @@ them (the AI reads it), the family tree (the event a certificate is for), and wh
       {%- endif %}
       {%- endfor %}
       {%- if it.read_dates is not none and not it.read_dates %}<p class="hint">{% trans %}The AI found no date written on it.{% endtrans %}</p>{% endif %}
-      <form class="name-form compact scan-type" data-api="/api/images/{{ it.id }}/date" data-remove="#sd{{ it.id }}">
-        <input name="date" required maxlength="80" placeholder="{{ _('When? June 1952, about 1950, the 1940s') }}" aria-label="{{ _('When %(name)s is from', name=name) }}">
+      <form class="name-form compact scan-type" data-api="/api/images/{{ it.id }}/date" data-remove="#sd{{ it.id }}" autocomplete="off">
+        <input name="date" required maxlength="80" value="{{ it|date_box }}" placeholder="{{ _('When? June 1952, about 1950, the 1940s') }}" aria-label="{{ _('When %(name)s is from', name=name) }}">
         <button type="submit">{% trans %}Date it{% endtrans %}</button>
       </form>
       <p class="scan-actions">
@@ -69,6 +72,8 @@ them (the AI reads it), the family tree (the event a certificate is for), and wh
         {%- endif %}
         <button type="button" class="quiet" data-api="/api/images/{{ it.id }}/date-ok" data-remove="#sd{{ it.id }}"
           title="{{ _('Leave its date as it is, and take it off this list') }}">{% trans %}Its date is right{% endtrans %}</button>
+        <button type="button" class="quiet" data-api="/api/images/remove" data-body='{{ {"image_ids": [it.id], "reason": "removed on Suggested dates"}|tojson }}' data-remove="#sd{{ it.id }}"
+          title="{{ _('Move it to the Removed folder: Cleanup → Removed puts it back') }}">{% trans %}Remove it{% endtrans %}</button>
       </p>
     </div>
   </li>

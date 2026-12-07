@@ -21,8 +21,8 @@ import httpx
 from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
-from lineagebox import (__version__, access, accounts, activity, apps, cleanup, db, events, i18n, settings, speech,
-                        tours, updates)
+from lineagebox import (__version__, access, accounts, activity, apps, cleanup, dates, db, events, i18n, settings,
+                        speech, tours, updates)
 from lineagebox.config import Config
 from lineagebox.web import help as page_help
 from lineagebox.web import tiles
@@ -283,6 +283,9 @@ class Site:
         templates.env.filters["duration"] = fmt_duration
         templates.env.filters["gdate"] = events.show_date
         templates.env.filters["fill_ins"] = tours.fill_ins
+        # a photo's date as a date box starts with it (Cleanup → Suggested dates, Backs of prints)
+        templates.env.filters["date_box"] = lambda p: dates.box_text(p.get("taken_at"), p.get("taken_at_source"),
+                                                                     p.get("date_text"))
         g = templates.env.globals
         g["date_source_label"] = DATE_SOURCE_LABEL
         g["tile_alts"] = tiles.tile_alts  # the grids' alt text: who is in each photo (tiles.py)

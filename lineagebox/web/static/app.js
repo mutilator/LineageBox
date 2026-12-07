@@ -330,6 +330,16 @@ function followNeeds(form) {
   }
 }
 document.querySelectorAll("form").forEach((form) => form.querySelector("[data-needs]") && followNeeds(form));
+// A button with data-when="name" reads data-when-on while its form's checkbox of that name is ticked, and
+// data-when-off while it isn't (Backs of prints: "Apply date and remove back", or only "Apply date"; the same for
+// "Ignore date read").
+function followWhen(form) {
+  form.querySelectorAll("button[data-when]").forEach((button) => {
+    const box = form.elements[button.dataset.when];
+    if (box) button.textContent = box.checked ? button.dataset.whenOn : button.dataset.whenOff;
+  });
+}
+document.querySelectorAll("form").forEach((form) => form.querySelector("[data-when]") && followWhen(form));
 // A form with data-ticks="url" sends every box's tick to it as they change, so a page loaded again (a reading's, when
 // who someone is is picked) shows them as they were left. One at a time, in order; run() waits for them.
 let ticksSaved = Promise.resolve();
@@ -351,6 +361,7 @@ document.addEventListener("click", (e) => {
 document.addEventListener("change", (e) => {
   const form = e.target.closest("form");
   if (form?.querySelector("[data-needs]")) followNeeds(form);
+  if (form?.querySelector("[data-when]")) followWhen(form);
   if (e.target.matches('input[type="checkbox"]')) saveTicks(form);
   // a field with data-submit sends its form as soon as it is changed (who someone is, on a reading's page)
   if (e.target.matches("[data-submit]")) e.target.form?.requestSubmit();
@@ -400,7 +411,11 @@ document.addEventListener("submit", (e) => {
     const ids = (ticked) => boxes.filter((b) => !none && b.checked === ticked).map((b) => Number(b.value));
     run(form, form.dataset.api, { yes: ids(true), no: none ? boxes.map((b) => Number(b.value)) : ids(false) });
   } else {
-    run(form, form.dataset.api, addPicked(form, Object.fromEntries(new FormData(form))));
+    const body = Object.fromEntries(new FormData(form));
+    // a submit button with a name says which it was (Backs of prints: Ignore date read beside Apply date); done by
+    // hand, as FormData(form, submitter) isn't in every browser the family uses
+    if (e.submitter?.name) body[e.submitter.name] = e.submitter.value;
+    run(form, form.dataset.api, addPicked(form, body));
   }
 });
 

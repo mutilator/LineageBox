@@ -208,7 +208,8 @@ PAGES = {
         N_("Under each, what can tell its real date, best first: a date written on it (the AI reads each document "
            "once, in the hours it describes photos, and Read the date on it asks now), a date the AI's description "
            "saw on it, the family tree (a marriage certificate takes the marriage's date), and who is in it (not "
-           "before anyone in it was born). Date it uses one; or type the date as you know it, as on a photo's page."),
+           "before anyone in it was born). Date it uses one; or put the date as you know it in the box, which starts "
+           "with the date it has now, and press Date it, as on a photo's page."),
         N_("Looks too young: photos, scanned or not, where someone named looks as they did as a child while the "
            "photo's date makes them grown up: an old print photographed with a phone, a copy dated when it was made. "
            "A face looks like their childhood when it looks like a young child's, or most like their own photos as a "
@@ -216,21 +217,25 @@ PAGES = {
            "taken. It finds more as you name and date their childhood photos. If it isn't them, Not them takes the "
            "name off."),
         N_("A dated scan leaves the list, and Recent changes can undo the date. Its date is right leaves the date as "
-           "it is and takes it off the list."))),
+           "it is and takes it off the list. Remove it moves it to the Removed folder, as on its own page (Cleanup → "
+           "Removed puts it back)."))),
     "cleanup_backs": Page(N_("Backs of prints"), (
         N_("A scanner that scans both sides of a print, like an Epson FastFoto, saves its back beside it: "
            "Photo_0001_b.jpg beside Photo_0001_a.jpg and Photo_0001.jpg. With Settings → Folders → Backs of prints "
            "on, the AI reads what is written on each back, turned each way it may be up, and a date written there "
            "(\"2-19-77\", \"11-89\", \"summer 87\", a photo lab's \"01/APR/1\") is given to the photo, in the "
-           "catalog and in its file. A photo someone dated by hand keeps its date."),
-        N_("Only a date: backs with nothing on them but the date. When the date read is right, tick them and press "
-           "Dates right: remove; the backs go to the Removed folder (Cleanup → Removed puts them back). When it is "
-           "wrong, type the right one and press Put it right and remove the back: the photo gets it, in its file too, "
-           "and Recent changes can undo it. Keep the back leaves it and takes it off the list."),
-        N_("More written: backs with a name, a place or other words besides the date. They are kept, and what they "
-           "say shows on the photo's page. Check the date, or put it right, then Its date is right takes one off the "
-           "list. Nothing written: backs with nothing written by hand, or only a photo lab's numbers, to remove."),
-        N_("A photo lab's printed codes don't count as writing. Read it again asks the AI about a back again, now."))),
+           "catalog and in its file. A photo someone dated by hand keeps its date, unless another is applied here."),
+        N_("Check each back: its box holds the date read on it, or the photo's own date when none was read. Put the "
+           "date right if it is wrong and press Apply date: the photo gets it, in its file too, and Recent changes "
+           "can undo it. A date left as it is changes nothing on the photo. When the date read on the back is wrong "
+           "and the photo's own date is right, Ignore date read leaves the photo its own. With Remove the back "
+           "ticked (it is, to "
+           "begin with), the back then goes to the Removed folder (Cleanup → Removed puts it back); untick it to keep "
+           "the back. Either way it leaves the list."),
+        N_("Only a date: backs with nothing on them but the date. More written: backs with a name, a place or other "
+           "words besides the date. They are always kept, and what they say shows on the photo's page. Nothing "
+           "written: backs with nothing written by hand, or only a photo lab's numbers, which don't count as "
+           "writing."))),
     "accounts": Page(N_("Family accounts"), (
         N_("Each account is an email address tied to someone in the family tree. A member sees their own part of the "
            "family: their ancestors, every blood relative, the partners of those and their children, and their own "

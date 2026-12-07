@@ -3,6 +3,7 @@
 papers by person, each person's hung as a museum would (historical.by_person, galleries, timeline)."""
 from datetime import date, datetime
 
+import pytest
 from fastapi.testclient import TestClient
 
 from lineagebox import (access, accounts, documents, family, historical, introductions, llm, outbox, paper_cards,
@@ -118,6 +119,36 @@ def test_the_card_and_the_people_it_names(con):
     paper_cards.make_waiting(con, ai)
     p = historical.get(con, letter)
     assert (p["kind"], p["title"], p["summary"]) == ("Card or note", "From Ada", "A note")
+
+
+@pytest.mark.parametrize("said, kind", [
+    ("Letter", "Letter"), ("money or tax paper", "Money or tax paper"),  # one of the list, in any case
+    ("Receipt", "Money or tax paper"), ("Sams Club Receipt", "Money or tax paper"),  # once forced to "Recipe"
+    ("Employment verification letter", "Work record"),  # once "Email"
+    ("Dental records release form", "Medical record"),  # once "Diploma"
+    ("Report card", "School record"), ("Health insurance card", "Medical record"), ("Invitation", "Card or note"),
+    ("Driver license", "Passport or ID"), ("Last will", "Will or legal paper"),
+    ("Bowling scorecard", "Other"), ("Homework", "Other"), ("Billboard", "Other"), ("", "Other"),
+])
+def test_the_kind_in_the_ais_own_words(said, kind):
+    assert documents.kind_from(said) == kind
+
+
+def test_cards_held_to_the_list_of_kinds_are_made_again(con):
+    """The kind was once forced into the list's words (a receipt became "Recipe"): those cards are made again, with
+    the kind in the AI's words, but never a card the family wrote."""
+    receipt = paper(con, 1, "scan001", "SAMS CLUB 09/24/17 MILK 2.99 TOTAL 2.99", kind="Recipe")
+    theirs = paper(con, 2, "scan002", "Dear Ben, I am well.")
+    con.execute("UPDATE document SET card_at = '2026-11-26T20:13:00', card_version = 1, card_model = 'ministral-3' "
+                "WHERE image_id = ?", (receipt,))
+    con.execute("UPDATE document SET card_at = '2026-11-26T20:13:00', card_version = 1, card_model = 'family' "
+                "WHERE image_id = ?", (theirs,))
+    con.commit()
+    assert paper_cards.waiting(con) == [receipt]
+    assert paper_cards.SCHEMA["properties"]["kind"] == {"type": "string"} and "Money or tax paper" in paper_cards.SYSTEM
+    paper_cards.make_waiting(con, Summer({"kind": "Receipt", "title": "Sams Club receipt", "summary": "Milk.",
+                                          "people": [], "places": []}))
+    assert historical.get(con, receipt)["kind"] == "Money or tax paper" and paper_cards.waiting(con) == []
 
 
 def test_matching_names():

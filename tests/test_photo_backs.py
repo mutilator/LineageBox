@@ -1,7 +1,7 @@
 """The backs of prints scanned front and back (photo_backs.py, Cleanup → Backs of prints): pairing backs with their
 fronts by name, finding the writing on a back, reading its date as people write them, the AI's two ways up, giving the
-date to the fronts (never over a date set by hand) and into their files, and the Cleanup page that removes the backs
-whose date is checked."""
+date to the fronts (never over a date set by hand) and into their files, and the Cleanup page where each back's date
+is checked and applied, and the back removed."""
 import json
 import math
 from datetime import date
@@ -377,12 +377,19 @@ def test_the_backs_page(con, cfg, monkeypatch):
     page = client.get("/cleanup/backs").text
     assert f'id="bk{ids["back1"]}"' in page and f'id="bk{ids["back2"]}"' not in page
     assert "Only a date <small>1</small>" in page and "More written <small>1</small>" in page
-    assert "The date “2-19-77”: dated <b>Feb 19, 1977</b>." in page and f'src="/back/{ids["back1"]}/writing"' in page
-    assert f'src="/t/{1:064x}"' in page  # its front
+    assert "The date on the back, “2-19-77”, reads as <b>Feb 19, 1977</b>." in page
+    assert f'src="/back/{ids["back1"]}/writing"' in page
+    assert f'src="/t/{1:064x}"' in page and "The photo is dated Feb 19, 1977 from this back" in page  # its front
+    # one form a back: the date read in its box, Remove the back ticked to begin with
+    assert 'value="Feb 19, 1977"' in page and 'name="remove" checked' in page and 'autocomplete="off"' in page
+    assert 'data-when-off="Apply date">Apply date and remove back</button>' in page
+    assert 'name="image"' not in page and "Read it again" not in page
     more = client.get("/cleanup/backs", params={"show": "more"}).text
-    assert "Ruth at the lake 1987" in more and 'name="image"' not in more  # kept: nothing to tick
+    assert "Ruth at the lake 1987" in more and 'value="1987"' in more
+    assert 'name="remove"' not in more and ">Apply date</button>" in more  # kept: nothing to remove
     blank = client.get("/cleanup/backs", params={"show": "blank"}).text
     assert f'id="bk{ids["back3"]}"' in blank and "Nothing is written on it." in blank
+    assert 'value="Nov 20, 2026"' in blank  # no date read: the photo's own, to keep or put right
     r = client.get(f"/back/{ids['back1']}/writing")
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
     assert client.get(f"/back/{ids['back3']}/writing").status_code == 404
@@ -395,54 +402,111 @@ def test_the_backs_page(con, cfg, monkeypatch):
     assert client.get("/cleanup/counts/backs").status_code == 404  # no card when they are off
 
 
-def test_dates_right_remove_the_backs(con, cfg, monkeypatch):
-    ids = read_three(con, cfg)
-    removed = []
-    monkeypatch.setattr(cleanup, "remove_images", lambda con_, cfg_, image_ids, reason: removed.append(
-        sorted(image_ids)) or cleanup.Moved(len(image_ids), []))
-    client = TestClient(webapp.create_app(cfg), client=LAN)
-    r = client.post("/api/backs/remove", json={"image_ids": [ids["back1"], ids["back2"], ids["back3"]]}, headers=APP)
-    assert r.status_code == 200 and removed == [[ids["back1"], ids["back3"]]]  # never one with more written on it
-    assert {r[0]: r[1] for r in con.execute("SELECT image_id, checked FROM back_reading")} == {
-        ids["back1"]: "right", ids["back2"]: None, ids["back3"]: "right"}
-    assert client.post("/api/backs/remove", json={"image_ids": [ids["front1"]]}, headers=APP).status_code == 404
-
-
-def test_a_date_put_right(con, cfg, monkeypatch):
-    ids = read_three(con, cfg)
+def removals(monkeypatch) -> list:
     removed = []
     monkeypatch.setattr(cleanup, "remove_images", lambda con_, cfg_, image_ids, reason: removed.append(
         list(image_ids)) or cleanup.Moved(len(image_ids), []))
+    return removed
+
+
+def checked(con, back_id):
+    return tuple(con.execute("SELECT date_text, checked FROM back_reading WHERE image_id = ?", (back_id,)).fetchone())
+
+
+def test_a_date_applied_and_the_back_removed(con, cfg, monkeypatch):
+    ids = read_three(con, cfg)
+    removed = removals(monkeypatch)
     client = TestClient(webapp.create_app(cfg), client=LAN)
-    r = client.post(f"/api/backs/{ids['back1']}/date", json={"date": "Feb 18, 1977"}, headers=APP)
+    # put right, as the form sends it (the tick as "on")
+    r = client.post(f"/api/backs/{ids['back1']}/date", json={"date": "Feb 18, 1977", "remove": "on"}, headers=APP)
     assert r.status_code == 200 and r.json()["undo"] and removed == [[ids["back1"]]]
+    assert r.json()["message"] == "Dated its photo Feb 18, 1977. The back is in the Removed folder."
     for f in (ids["front1"], ids["plain1"]):
         assert front(con, f)["date_text"] == "Feb 18, 1977"
     assert con.execute("SELECT count(*) FROM photo_back WHERE to_write = 'Feb 18, 1977'").fetchone()[0] == 2
-    assert tuple(con.execute("SELECT date_text, checked FROM back_reading WHERE image_id = ?", (ids["back1"],)
-                             ).fetchone()) == ("Feb 18, 1977", "fixed")
+    assert checked(con, ids["back1"]) == ("Feb 18, 1977", "fixed")
     # undone: the date read, its fronts dated by it, still to be written
     changes.undo(con, r.json()["undo"])
     assert front(con, ids["front1"])["date_text"] == "Feb 19, 1977"
-    assert tuple(con.execute("SELECT date_text, checked FROM back_reading WHERE image_id = ?", (ids["back1"],)
-                             ).fetchone()) == ("Feb 19, 1977", None)
-    # one with more written on it is put right and kept
-    r = client.post(f"/api/backs/{ids['back2']}/date", json={"date": "summer 1987"}, headers=APP)
-    assert r.status_code == 200 and removed == [[ids["back1"]]]
+    assert checked(con, ids["back1"]) == ("Feb 19, 1977", None)
+    # the date read kept as it is: the photos have it already, so nothing changes on them
+    con.execute("UPDATE photo_back SET to_write = NULL")
+    con.commit()
+    r = client.post(f"/api/backs/{ids['back1']}/date", json={"date": "Feb 19, 1977", "remove": True}, headers=APP)
+    assert r.json()["message"] == "Its photo stays dated Feb 19, 1977. The back is in the Removed folder."
+    assert removed == [[ids["back1"]], [ids["back1"]]] and checked(con, ids["back1"]) == ("Feb 19, 1977", "right")
+    assert con.execute("SELECT count(*) FROM photo_back WHERE to_write IS NOT NULL").fetchone()[0] == 0
+    # one with more written on it gets its date and is kept, even asked to remove it
+    r = client.post(f"/api/backs/{ids['back2']}/date", json={"date": "summer 1987", "remove": True}, headers=APP)
+    assert r.status_code == 200 and len(removed) == 2
     assert front(con, ids["front2"])["date_text"] == "summer 1987"
     bad = client.post(f"/api/backs/{ids['back2']}/date", json={"date": "the year of the flood"}, headers=APP)
     assert bad.status_code == 400
-    # kept as it is: off the list
-    assert client.post(f"/api/backs/{ids['back3']}/keep", headers=APP).status_code == 200
-    assert photo_backs.counts(con)["blank"] == 0
+    # unticked: a blank back with its photo's own date kept stays, off the list, and its photo is as it was
+    r = client.post(f"/api/backs/{ids['back3']}/date", json={"date": "Nov 20, 2026"}, headers=APP)
+    assert r.json()["message"] == "Its photo stays dated Nov 20, 2026." and len(removed) == 2
+    assert tuple(front(con, ids["front3"]))[:3] == (SCANNED, "exif", None)
+    assert checked(con, ids["back3"]) == (None, "right") and photo_backs.counts(con)["blank"] == 0
+    assert client.post(f"/api/backs/{ids['front1']}/date", json={"date": "1977"}, headers=APP).status_code == 404
 
 
-def test_read_again(con, cfg, monkeypatch):
+def test_ignore_the_date_read(con, cfg, monkeypatch):
+    """The date read on the back is wrong and the photo's own date is right: the fronts the back dated get their own
+    date back, a front dated by hand keeps its date, and the back goes when Remove the back is ticked."""
     ids = read_three(con, cfg)
-    monkeypatch.setattr(paper_reading, "client_for", lambda cfg_: FakeAI((said(hand="2-20-77", when="2-20-77"), 0.99)))
+    removed = removals(monkeypatch)
+    con.execute("""UPDATE image SET taken_at = '1979-06-01T00:00:00', date_text = 'June 1979' WHERE id = ?""",
+                (ids["plain1"],))  # the first of its fronts, dated by hand
+    con.commit()
     client = TestClient(webapp.create_app(cfg), client=LAN)
-    r = client.post(f"/api/backs/{ids['back1']}/read", headers=APP)
-    assert r.json()["message"] == "It says 2-20-77." and front(con, ids["front1"])["date_text"] == "Feb 20, 1977"
+    page = client.get("/cleanup/backs").text
+    assert 'name="ignore" value="true" data-when="remove"' in page and ">Ignore date read and remove back</button>" in page
+    blank = client.get("/cleanup/backs", params={"show": "blank"}).text
+    assert 'name="ignore"' not in blank  # no date read: nothing to ignore
+    more = client.get("/cleanup/backs", params={"show": "more"}).text
+    assert ">Ignore date read</button>" in more
+    # as the form sends it: the box's date along, but the button pressed says to ignore it
+    r = client.post(f"/api/backs/{ids['back1']}/date", json={"date": "Feb 19, 1977", "ignore": "true", "remove": "on"},
+                    headers=APP)
+    assert r.json()["message"] == ("The date read on the back is ignored: its photo is dated June 1979. "
+                                   "The back is in the Removed folder.")
+    assert removed == [[ids["back1"]]] and checked(con, ids["back1"]) == (None, "fixed")
+    assert front(con, ids["plain1"])["date_text"] == "June 1979"
+    assert tuple(front(con, ids["front1"]))[:3] == (SCANNED, "exif", None)
+    # undone: the date read is back, on the front it dated
+    changes.undo(con, r.json()["undo"])
+    assert front(con, ids["front1"])["date_text"] == "Feb 19, 1977" and checked(con, ids["back1"]) == ("Feb 19, 1977", None)
+
+
+def test_the_photos_own_date_beside_the_backs(con, cfg):
+    ids = read_three(con, cfg)
+    page = TestClient(webapp.create_app(cfg), client=LAN).get("/cleanup/backs").text
+    assert "The photo is dated Feb 19, 1977 from this back; its own date is Nov 20, 2026." in page
+
+
+def test_a_date_applied_over_one_set_by_hand(con, cfg, monkeypatch):
+    """The AI's reading never dates over a person's date, but someone applying one on the page does: they have the
+    photo in front of them. An empty box says the back has no date: only the fronts it dated get their own back."""
+    ids = read_three(con, cfg)
+    removals(monkeypatch)
+    con.execute("""UPDATE image SET taken_at = '1979-06-01T00:00:00', date_text = 'June 1979' WHERE id = ?""",
+                (ids["plain1"],))  # the first of its fronts, whose date the page shows
+    con.commit()
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    page = client.get("/cleanup/backs").text
+    assert "The photo was dated June 1979 by hand." in page and 'value="Feb 19, 1977"' in page
+    r = client.post(f"/api/backs/{ids['back1']}/date", json={"date": ""}, headers=APP)
+    assert r.json()["message"] == "Its photo has its own date again."
+    assert front(con, ids["plain1"])["date_text"] == "June 1979"
+    assert tuple(front(con, ids["front1"]))[:3] == (SCANNED, "exif", None)
+    changes.undo(con, r.json()["undo"])
+    con.execute("UPDATE photo_back SET to_write = NULL")  # written into their files already
+    con.commit()
+    r = client.post(f"/api/backs/{ids['back1']}/date", json={"date": "Feb 19, 1977"}, headers=APP)
+    assert r.json()["message"] == "Dated its photo Feb 19, 1977."
+    assert front(con, ids["front1"])["date_text"] == front(con, ids["plain1"])["date_text"] == "Feb 19, 1977"
+    # only the one dated otherwise is written into again
+    assert [r[0] for r in con.execute("SELECT front_id FROM photo_back WHERE to_write IS NOT NULL")] == [ids["plain1"]]
 
 
 def test_settings_switch_them_on(con, cfg):

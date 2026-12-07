@@ -794,8 +794,10 @@ of its folder or file (ScannedPhotos, CamScanner, Scan_0001). Under each, what c
   as a child in it, about when their childhood photos it looks most like were taken, or else their childhood (birth
   to 12).
 
-**Date it** gives it that date, as if you had typed it on its page; or type the date as you know it. Either can be
-undone on Recent changes, and the scan leaves the list. **Its date is right** leaves it as it is and takes it off.
+**Date it** gives it that date, as if you had typed it on its page. The box below starts with the date it has now:
+change it to the date as you know it, or keep it, and press **Date it** there. Either can be undone on Recent changes,
+and the scan leaves the list. **Its date is right** leaves it as it is and takes it off. **Remove it** moves it to the
+Removed folder, as on its own page.
 
 ![A scan on Suggested dates: 1 the likeliest date, from the scans beside it, 2 what who is in it allows, 3 a box for the date as you know it, 4 Its date is right](screenshots/suggested-dates.webp)
 
@@ -804,17 +806,21 @@ front, as JPEG or TIFF: `Photo_0001_b.jpg` beside `Photo_0001_a.jpg` (touched up
 when the originals are kept). With **Settings → Folders → Backs of prints** on, the AI reads what is written on each
 back, in the hours it describes photos, with the model for reading documents. A date written there is given to its
 photo, as if you had typed it on the photo's page, and written into its file (EXIF and XMP). A date someone set by hand
-stays. It reads dates as people write them on prints: `2-19-77`, `11-89`, `1987`, `1989-90`, `summer 87`,
+stays, unless you give the photo another on Cleanup. It reads dates as people write them on prints: `2-19-77`, `11-89`, `1987`, `1989-90`, `summer 87`,
 `4th of July wk 1989`, and the date a photo lab printed on an APS print (`01/APR/1 03:21`). The writing is often
-upside down or sideways, so the AI looks at it each way up. **Cleanup → Backs of prints** lists what it read, in three
-tabs:
+upside down or sideways, so the AI looks at it each way up. **Cleanup → Backs of prints** lists what it read, one back
+at a time. Each has a box with the date read on the back, or the photo's own date when none was read. Put it right if
+it is wrong, and press **Apply date and remove back**: the photo gets the date, in its file too (a date left as it was
+changes nothing), and the back goes to the Removed folder. Untick **Remove the back** to keep it: the button then says
+**Apply date**. When the date read on the back is wrong and the photo's own date is right, press **Ignore date read**
+(**Ignore date read and remove back** while the tick is on): a date set by hand stays, and a date the back gave the
+photo goes back to its own. Either way the back leaves the list, and Recent changes can undo the date. The backs are in
+three tabs:
 
-- **Only a date:** tick the backs whose date is right and press **Dates right: remove**: they go to the Removed folder,
-  and their photos keep the date. For a wrong one, type the right date and press **Put it right and remove the back**:
-  the photo gets it, in its file too, and Recent changes can undo it.
-- **More written:** backs with a name, a place or other words besides the date. They are kept: put the date right if it
-  needs it, then press **Its date is right**.
-- **Nothing written:** backs with nothing written by hand, or only a photo lab's numbers, to remove.
+- **Only a date:** backs with nothing on them but the date.
+- **More written:** backs with a name, a place or other words besides the date. They are always kept, so these have
+  only **Apply date**.
+- **Nothing written:** backs with nothing written by hand, or only a photo lab's numbers.
 
 What a back says shows under **On its back** on its photo's page, also after the back is removed. Leave the setting off
 when photos named `_a` and `_b` in your folders aren't fronts and backs. Of the models tried on real backs,

@@ -9,6 +9,7 @@ Written sources are the other kind: a book, a website, a census page, a parish r
 (the source and source_citation tables). Each is cited by the people and life events it bears out, with where in it
 ("page 12", the record's web address). They are SOUR records in GEDCOM too.
 """
+import re
 import sqlite3
 import uuid
 from datetime import datetime
@@ -24,6 +25,58 @@ KINDS = ("Birth certificate", "Death certificate", "Marriage certificate", "Obit
          "Card or note", "Email", "Diary or journal", "Award or certificate", "School record", "Church record",
          "Property record", "Will or legal paper", "Money or tax paper", "Work record", "Medical record",
          "Family record", "Recipe", "Program or ticket", "Book or booklet", "Map or drawing", "Notes", "Other")
+# What the AI may call a paper when none of KINDS fits it, for the kind it belongs to (kind_from), looked for in this
+# order, the most particular first ("Employment letter" is a work record, "Health insurance card" a medical one). The
+# AI is asked for one of KINDS but not held to them: held to the list, it began the word it meant and had to end it as
+# one of the list's, so receipts became "Recipe" and an employment letter "Email" (found on a real library, 2026-12).
+_KIND_WORDS = tuple((kind, re.compile(rf"\b(?:{words})", re.I)) for kind, words in (
+    ("Birth certificate", r"birth certificate|birth record|certific\w* of birth"),
+    ("Death certificate", r"death certificate|death record|certific\w* of death"),
+    ("Marriage certificate", r"marriage (?:certificate|licen[cs]e|record)|certific\w* of marriage"),
+    ("Obituary", r"obituar|death notice|funeral (?:card|notice)|memorial card"),
+    ("Medical record", r"medical|immuni[sz]|vaccin|prescription|hospital|health|dental|doctor"),
+    ("Money or tax paper", r"receipt|invoice|bill\b|cheque|check\b|bank|tax|w-?2\b|1099|voucher|pay ?stub|insurance|"
+                           r"loan|statement"),
+    ("Work record", r"employ|work\b|job\b|resum|wage"),
+    ("School record", r"report card|transcript|school|syllabus|yearbook|attendance"),
+    ("Military record", r"military|draft card|discharge|enlist"),
+    ("Census record", r"census"),
+    ("Church record", r"baptis|christening|church"),
+    ("Passport or ID", r"passport|licen[cs]e|id card|identification|visa\b"),
+    ("Property record", r"deed|property|mortgage|land\b"),
+    ("Will or legal paper", r"will\b|legal|contract|agreement|court|lease|release|affidavit|attorney"),
+    ("Diploma", r"diploma"),
+    ("Award or certificate", r"award|certificat|hono(?:u)?r roll"),
+    ("Newspaper clipping", r"newspaper|clipping|article|classified"),
+    ("Recipe", r"recipe"),
+    ("Email", r"e-?mail"),
+    ("Letter", r"letter"),
+    ("Card or note", r"card|note\b|invitation"),
+    ("Program or ticket", r"program|ticket|schedule|menu|brochure|flyer"),
+    ("Book or booklet", r"book|pamphlet|manual"),
+    ("Diary or journal", r"diary|journal"),
+    ("Family record", r"family (?:record|tree|bible)|genealog"),
+    ("Map or drawing", r"map\b|drawing|sketch"),
+    ("Notes", r"notes|list\b"),
+))
+
+
+def kind_from(said) -> str:
+    """The kind of paper the AI's answer means: one of KINDS as it wrote it (in any case), else the kind its words
+    belong to ("Grocery receipt" is a money or tax paper), else Other."""
+    text = " ".join(str(said or "").split())
+    for kind in KINDS:
+        if text.lower() == kind.lower():
+            return kind
+    for kind, words in _KIND_WORDS:
+        if words.search(text):
+            return kind
+    return "Other"
+
+
+def kinds_asked() -> str:
+    """KINDS as the AI is asked to pick one, in the words of its question."""
+    return ", ".join(KINDS[:-1]) + '; if none of them fits, say what it is in a word or two ("Receipt", "Form")'
 
 
 class Problem(errors.Problem):

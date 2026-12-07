@@ -80,6 +80,14 @@ def test_seasons_south_of_the_equator(con, cfg):
     assert con.execute("SELECT count(*) FROM search_fts").fetchone()[0] == 0
 
 
+def test_a_photos_date_as_its_box_starts_with_it():
+    assert dates.box_text("1987-08-14T09:30:00", "exif") == "Aug 14, 1987"
+    assert dates.box_text("1987-07-02T00:00:00", "user", "summer 1987") == "summer 1987"  # as it was set by hand
+    assert dates.box_text(None) == "" and dates.box_text("1750-01-01T00:00:00", "exif") == ""
+    # kept as it is, it reads back as the same date
+    assert dates.photo_date(dates.box_text("1987-08-14T09:30:00", "exif")).text == "Aug 14, 1987"
+
+
 def test_photo_dates_that_cannot_be():
     assert dates.photo_date("  ") is None
     assert dates.photo_date("between summer 1987 and summer 1988").middle.isoformat() == "1988-01-15"
