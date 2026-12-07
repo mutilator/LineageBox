@@ -308,6 +308,54 @@ def test_similar_shots_by_kind(lib, cfg):
     assert client.post("/api/similar/remove-all?kind=burst", headers=APP).status_code == 400
 
 
+def test_similar_shots_say_what_only_one_holds(lib, cfg):
+    """A copy holding what the photos staying don't (a date set by hand, people, tags, an album...) is left unticked,
+    saying what, and out of "Move all"; its date can be given to the suggested keep, and then it is ticked."""
+    con = lib
+    _photo(con, 401, 401, 4000, 3000, taken="2026-01-05T08:00:00", source="mtime")  # the original, dated by file time
+    _photo(con, 402, 401, 1000, 750, taken="1987-07-16T00:00:00", source="user")    # a small copy, dated by hand
+    con.execute("UPDATE image SET date_text = 'summer 1987', date_from = '1987-06-01', date_to = '1987-08-31' "
+                "WHERE id = 402")
+    _photo(con, 501, 501, 2000, 1500)                                      # the same picture twice, both dated
+    _photo(con, 502, 501, 2000, 1500, sharp=90)                            # by the camera: the sharper is kept...
+    pid = con.execute("INSERT INTO person(name) VALUES ('Anna Miller')").lastrowid
+    con.execute("INSERT INTO image_person(image_id, person_id, added_at) VALUES (501, ?, '2026-12-07T10:00:00')",
+                (pid,))  # ...but people were added to the other by hand,
+    tag = con.execute("INSERT INTO tag(name) VALUES ('picnic')").lastrowid
+    con.execute("INSERT INTO image_tag(image_id, tag_id, source) VALUES (501, ?, 'user')", (tag,))  # a tag,
+    album = con.execute("INSERT INTO album(name, created_at, changed_at) VALUES ('Summer', '', '')").lastrowid
+    con.execute("INSERT INTO album_photo(album_id, image_id, position, added_at) VALUES (?, 501, 0, '')", (album,))
+    con.execute("INSERT INTO comment(image_id, kind, text, at) VALUES (501, 'caption', 'At the lake', '')")
+    con.execute("INSERT INTO favourite(image_id, at) VALUES (501, '')")  # an album, a caption and a heart
+    _photo(con, 601, 601, 2000, 1500)                                      # a camera's date...
+    _photo(con, 602, 601, 2000, 1500, source="user")                       # ...and one set by hand: a person's
+    con.execute("UPDATE image SET date_text = 'Jun 3, 2012' WHERE id = 602")  # word wins, and the camera's goes
+    con.commit()
+
+    assert cleanup.similar_ticked(con, "smaller") == [] and cleanup.similar_counts(con)["smaller"] == 1
+    assert sorted(cleanup.similar_ticked(con, "same")) == [601]
+    groups = {g["id"]: {m["id"]: m for m in g["members"]} for g in cleanup.similar_groups(con, "all")[0]}
+    assert groups[401][401]["keep"] and groups[401][402]["only"] == {"date": "user"}
+    assert groups[501][502]["keep"] and not groups[501][501]["tick"]
+    assert groups[501][501]["only"] == {"people": ["Anna Miller"], "tags": ["picnic"], "albums": ["Summer"],
+                                        "caption": True, "favorite": True}
+    assert groups[601][602]["keep"] and groups[601][601]["tick"] and not groups[601][601]["only"]
+
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    page = client.get("/cleanup/similar?kind=smaller").text
+    assert "<b>summer 1987</b> · set by hand" in page and "Jan 5, 2026 · file time" in page
+    assert "no camera date" not in page and 'value="402" checked' not in page
+    assert "only this one has: the date set by hand (summer 1987)." in page
+    assert """data-api="/api/images/401/date" data-body='{"date": "summer 1987"}'""" in page
+    page = client.get("/cleanup/similar").text
+    assert ("only this one has: Anna Miller named; the tag “picnic”; the album “Summer”; a caption; "
+            "a favorite ♡.") in page
+    assert 'data-api="/api/images/502/date"' not in page  # nothing to give: it has a camera date too
+
+    assert client.post("/api/images/401/date", json={"date": "summer 1987"}, headers=APP).status_code == 200
+    assert cleanup.similar_ticked(con, "smaller") == [402]  # the keep has its date: the small copy can go
+
+
 def test_page_sizes(lib, cfg):
     con = lib
     for n in range(60):

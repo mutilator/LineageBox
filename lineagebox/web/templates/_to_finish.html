@@ -28,6 +28,9 @@ clearly match. "don't know" stops asking about someone nobody in the family know
       <button type="button" class="quiet" data-api="/api/faces/{{ f.id }}/not-a-face" data-remove="#ff{{ f.id }}" title="{{ _('Not a face (a pattern, a statue, a poster)') }}">{% trans %}not a face{% endtrans %}</button>
     </div>
     {%- endfor %}
+    {%- if p.media == "video" and p.faces %}
+    <p><button type="button" class="quiet" data-api="/api/images/{{ p.id }}/ignore-unnamed" data-remove="#fin{{ p.id }}" title="{{ _('Nobody in the family knows them: set every face in this video that nobody has named aside, for everyone. Undo puts them back.') }}">{% trans %}Ignore every unnamed face in this video{% endtrans %}</button></p>
+    {%- endif %}
   </div>
 </section>
 {% else %}

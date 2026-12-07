@@ -8,9 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from lineagebox import access, catalog, changes, face_years, faces, media, people
-from lineagebox.web.common import (ADMIN, MEMBER, FacesBody, MergeBody, NameBody, RenameBody, added_by, face_to_change,
-                                   faces_spec, family_spec, from_app, merge_spec, people_or_404, same_group,
-                                   seen_people)
+from lineagebox.web.common import (ADMIN, MEMBER, CardNameBody, FacesBody, MergeBody, NameBody, RenameBody,
+                                   TogetherBody, added_by, face_to_change, faces_spec, family_spec, from_app,
+                                   merge_spec, people_or_404, same_group, seen_people, together_faces)
 from lineagebox.web.deps import con, site, viewer, writer
 from lineagebox.web.site import Site
 
@@ -31,6 +31,7 @@ ACCESS = {
     "/api/faces/{face_id}/not-a-face": MEMBER,
     "/api/images/{image_id}/faces": MEMBER,
     "/api/faces/{face_id}/reject": MEMBER,
+    "/api/images/{image_id}/ignore-unnamed": MEMBER,
     "/api/people/{person_id}/rename": MEMBER,
     "/api/people/{person_id}/merge": ADMIN,
     "/api/people/{person_id}/remove": ADMIN,
@@ -126,10 +127,13 @@ def ignore_cluster(cluster_id: int, face: list[int] = Query(), v=Depends(viewer)
 
 
 @router.post("/api/faces/{face_id}/name", dependencies=[Depends(from_app)])
-def name_face(face_id: int, body: NameBody, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
+def name_face(face_id: int, body: CardNameBody, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
+    """Who a face is, typed; body.together: the ticked faces of its video's card are them too (together_faces)."""
     face_to_change(c, v, face_id)
-    with changes.tracking(w, v, "faces", f"Named a face {body.name}", faces_spec(v, [face_id])) as kept:
-        pid = people.name_faces(w, [face_id], body.name, body.name_id, seen_people(v), added_by(v))
+    ids = [face_id, *together_faces(c, v, face_id, body.together)]
+    with changes.tracking(w, v, "faces", f"Named {'a face' if len(ids) == 1 else f'{len(ids)} faces'} {body.name}",
+                          faces_spec(v, ids)) as kept:
+        pid = people.name_faces(w, ids, body.name, body.name_id, seen_people(v), added_by(v))
     return {"person_id": pid, "message": f"Named {catalog.person(w, pid)['name']}.", "undo": kept.id}
 
 
@@ -144,12 +148,15 @@ def not_them(face_id: int, v=Depends(viewer), c=Depends(con), w=Depends(writer))
 
 
 @router.post("/api/faces/{face_id}/not-a-face", dependencies=[Depends(from_app)])
-def not_a_face(face_id: int, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
+def not_a_face(face_id: int, body: TogetherBody | None = None, v=Depends(viewer), c=Depends(con),
+               w=Depends(writer)):
+    """Not a face (a pattern, a poster); body.together: so are the ticked faces of its video's card."""
     if catalog.face(c, face_id) is None:
         raise HTTPException(404, "No such face")
     face_to_change(c, v, face_id)
-    with changes.tracking(w, v, "faces", "Marked something as not a face", faces_spec(v, [face_id])) as kept:
-        people.set_aside(w, [face_id], "not_a_face")
+    ids = [face_id, *together_faces(c, v, face_id, body.together if body else [])]
+    with changes.tracking(w, v, "faces", "Marked something as not a face", faces_spec(v, ids)) as kept:
+        people.set_aside(w, ids, "not_a_face")
     return {"undo": kept.id}
 
 
@@ -182,6 +189,20 @@ def reject_face(face_id: int, v=Depends(viewer), c=Depends(con), w=Depends(write
     with changes.tracking(w, v, "faces", "Set a face aside", faces_spec(v, [face_id])) as kept:
         people.set_aside(w, [face_id])
     return {"undo": kept.id}
+
+
+@router.post("/api/images/{image_id}/ignore-unnamed", dependencies=[Depends(from_app)])
+def ignore_unnamed(image_id: int, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
+    """Set aside every face of a photo or video that nobody has named or set aside, as "don't know" does for one."""
+    if (img := catalog.image(c, image_id)) is None:  # a member's connection holds only the photos they see
+        raise HTTPException(404, "No such photo")
+    ids = people.unnamed_faces(c, image_id)
+    if not ids:
+        return {"faces": 0, "undo": None}
+    word, kind = "face" if len(ids) == 1 else "faces", "video" if img["media"] == "video" else "photo"
+    with changes.tracking(w, v, "faces", f"Ignored {len(ids)} {word} in a {kind}", faces_spec(v, ids)) as kept:
+        people.set_aside(w, ids)
+    return {"faces": len(ids), "undo": kept.id}
 
 
 @router.post("/api/people/{person_id}/rename", dependencies=[Depends(from_app)])

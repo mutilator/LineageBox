@@ -81,7 +81,8 @@ The **People** page lists everyone named, most photos first. **No photos**, besi
 photo here shows: people in the family tree whose photos aren't in the library, people a reading or an import added,
 and names typed by mistake. They can be opened and edited like anyone else. **Name faces** at its top asks about the
 faces still to name, one at a time: the face large, with the whole photo beside it (above it on a phone) and the face outlined. Recognition learns
-from every face you name, so each answer helps it find the rest.
+from the faces you name, so each answer helps it find the rest. (Of a video's faces of one person, it learns only
+from the clearest, since a video leaves several looks at the same person, some of them blurry.)
 
 ![Name faces: a face recognized as someone, asking whether it is them, with Yes, Not them and Skip, and the face outlined on its photo](screenshots/name-faces.webp)
 
@@ -92,6 +93,13 @@ from every face you name, so each answer helps it find the rest.
   or grouped as; on a small face picture it is the **×**), **Don't know** (nobody you know: stop asking; for a group,
   **Don't know them** sets it aside for everyone), **Not a face**, and **Ask the family**. On a group, `d` is Don't
   know them, as it is Don't know on one face.
+- A face from a video often has more like it in the same video: the same person turned away, in other light or small.
+  They are shown under the face, **ticked**, and every answer you give (a name, **Yes**, **Not them**, **Don't know**,
+  **Not a face**) goes to the ticked ones too. Tap a small face to leave it out: it stays unnamed and comes up on its
+  own later. The clearest of them is the one asked about, unless someone in the family asked about another of them.
+  **Ignore every unnamed face in this video** sets aside all
+  those nobody has named yet, for everyone (**Undo** brings them back). Some of them are the same person at a
+  glance only, so look before you answer.
 - A face nobody looks enough like has a box to type who it is, with the names suggested as you type. **Don't know**
   stops asking you about it; **Ask the family** puts it on everyone's Home under **Who is this?**.
 - **Every box for a name works the same way.** As you type, the people whose names fit are listed under it (over it,
@@ -116,11 +124,15 @@ from every face you name, so each answer helps it find the rest.
   **Looks like someone** and **Recognized, to check** can say yes to every face at least 98%, 95% or 90% sure at once:
   each then counts as named by you, and recognition learns from it, so pick a bar you trust. **Undo**, in the message
   after, puts them all back.
+- A video keeps faces from a frame every 10 seconds, so strangers and crowds pile up. On its page, **Ignore the unnamed
+  faces** sets aside, for everyone, every face in it that nobody has named or set aside; named and recognized faces
+  stay as they are, and **Undo** puts them back.
 - **Cleanup → Confirm faces** has the same faces as lists, for going through many at once: **Seen together** (untick
   the faces that aren't them, then confirm; unticked faces are never suggested or recognized as that person again),
-  **Photos to finish** (**don't know** sets aside someone nobody knows) and **Unnamed groups** (the **×**, not them,
-  on a face takes out one that doesn't belong; **Don't know them** sets aside a group nobody knows; who a group looks
-  like is filled in). Two more lists check what was found:
+  **Photos to finish** (**don't know** sets aside someone nobody knows; on a video, **Ignore every unnamed face in
+  this video** sets them all aside at once) and **Unnamed groups** (the **×**, not them, on a face takes out one that
+  doesn't belong; **Don't know them** sets aside a group nobody knows; who a group looks like is filled in). Two more
+  lists check what was found:
   - **Ages to check:** faces named as someone who can't be them by their age: the photo is dated before they were
     born, or the face looks like a young child's while they were grown up then and the photo's date was set by hand
     or said to be right (otherwise it is under **Suggested dates → Looks too young**). Usually the name is right and
@@ -1008,8 +1020,15 @@ with them, to hide or keep as they choose.
   - **Burst shots**, and groups of **4 or more photos**.
 
   Copy kinds have a button to move the ticked photos from every group at once, as one step you can restore. The
-  suggested keeper is the largest, then the one with the camera date, then the sharpest. Each photo shows its folder,
-  because the small copy is often the one in a named album.
+  suggested keeper is the largest, then the one with the best date (one set by hand, then the camera's), then the
+  sharpest. Each photo shows its date and where it came from, and its folder, because the small copy is often the one
+  in a named album.
+
+  A photo that holds something none of the photos staying has is left unticked, and says what: a date set by hand,
+  the camera's date or another app's, GPS, people named, tags given by hand, an album, its place on the map, a
+  caption, comments, a favorite or the back of the print. Moving every group at once leaves it too. When it's the
+  date, **Give this date to the suggested keep** dates the photo to keep as that copy is, and the copy is ticked once
+  nothing else is only on it. Tick it yourself if it can go anyway.
 - **Damaged files:** files a disk spoilt: cut short, with a blank stretch where a block couldn't be read, or with
   different bytes than when they were cataloged. The worker reads every file whole once, a while each pass. Move them
   to Removed, or copy a good one from a backup over the damaged file.

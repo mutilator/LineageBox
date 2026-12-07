@@ -236,6 +236,10 @@
         {% endif %}
       </div>
       {%- endfor %}
+      {%- set unnamed = faces|rejectattr('name')|rejectattr('assigned_by')|list|length %}
+      {%- if img.media == "video" and unnamed %}
+      <p><button type="button" class="quiet" data-api="/api/images/{{ img.id }}/ignore-unnamed" data-reload title="{{ _('Nobody in the family knows them: set the faces nobody has named aside, for everyone. Faces already named stay as they are, and Undo puts these back.') }}">{% trans count=unnamed, num=unnamed|number %}Ignore the unnamed face{% pluralize %}Ignore the {{ num }} unnamed faces{% endtrans %}</button></p>
+      {%- endif %}
       {%- for p in linked %}
       <div class="face-row" id="in{{ p.id }}">
         <span class="ph" aria-hidden="true">{{ p.name[:1] }}</span>

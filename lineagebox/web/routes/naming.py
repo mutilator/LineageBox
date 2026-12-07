@@ -24,7 +24,8 @@ from pydantic import BaseModel, Field
 from lineagebox import access, catalog, changes, errors, people
 from lineagebox.catalog import VISIBLE
 from lineagebox.folders import FolderIndex
-from lineagebox.web.common import MEMBER, added_by, face_to_change, faces_spec, from_app, people_or_404
+from lineagebox.web.common import (MEMBER, TogetherBody, added_by, face_to_change, faces_spec, from_app, people_or_404,
+                                   together_faces)
 from lineagebox.web.deps import con, page, site, viewer, writer
 from lineagebox.web.routes import face_checks
 from lineagebox.web.routes.browse import COUNTS_FOR, faces_to_confirm
@@ -56,8 +57,8 @@ class Problem(errors.Problem):
     status = 409
 
 
-class PersonBody(BaseModel):
-    person_id: int
+class PersonBody(TogetherBody):
+    person_id: int  # together: the ticked faces of the card's video, answered along with the face
 
 
 class NoBody(PersonBody):
@@ -164,12 +165,12 @@ def _next(s: Site, v: access.Viewer, c, w, state: dict, every_count: bool = Fals
         step, first = found
         if step == "groups":
             card = _group_card(s, v, c, first, w)
-        elif step == "asked":
-            card = _face_card(v, c, w, first["face_id"])
+        elif step == "asked":  # someone asked about this face: it stays the card's, its look-alikes under it
+            card = _face_card(v, c, w, first["face_id"], group=1)
         elif step == "suggested":
-            card = _face_card(v, c, w, first[0], suggest=first[1:])
+            card = _face_card(v, c, w, first[0], suggest=first[1:], group=2)
         else:
-            card = _face_card(v, c, w, first[0])
+            card = _face_card(v, c, w, first[0], group=2)
         if card is not None:
             card["step"] = step
             return card, counts
@@ -205,19 +206,30 @@ def _who(c, pid: int, face_id: int) -> dict | None:
     return {"id": pid, "name": row["name"], "face": cover[0] if cover else None}
 
 
-def _face_card(v: access.Viewer, c, w, face_id: int, suggest: tuple | None = None) -> dict | None:
+def _face_card(v: access.Viewer, c, w, face_id: int, suggest: tuple | None = None, group: int = 0) -> dict | None:
     """What to ask about one face the viewer sees (None if they don't): how it is named now ("how": "recognized"
     automatically or "named" by hand, as "person"), or who it most likely is ("suggested", worked out against
     everyone, as on its photo's page, and shown only if the viewer sees them; suggest: (person, score, how sure)
     worked out already), else nobody ("open": who is it?). "outside": named as someone outside a member's part of the
     family, whom only an admin can change. "sure": how sure a recognized or suggested name is (people.how_sure).
     "more_like": someone a recognized face looks more like than its name (people.looks_more_like), with how sure, whom
-    the card asks about instead. Also whether someone asked who it is, and who else is named in the photo."""
+    the card asks about instead. Also whether someone asked who it is, and who else is named in the photo.
+    group: for an unnamed face on a video, 1 shows the faces grouped with it (people.video_group_of: "more", their ids,
+    ticked on the card, whose crops are small) under it, and 2 also makes the group's clearest face the card's own, so
+    the answer is asked about the best look at them (the face asked about, and any suggestion for it, are then left
+    for that face's own); 0 is the face alone, as a face tapped on its photo."""
     f = catalog.face(c, face_id)
     if f is None:
         return None
+    more = []
+    if group:
+        shown = people.video_group_of(c, face_id)
+        if group == 2 and shown[0] != face_id:
+            face_id, suggest = shown[0], None
+            f = catalog.face(c, face_id)
+        more = [m for m in shown if m != face_id]
     card = {"kind": "face", **_where(c, f), "person": None, "score": None, "sure": None, "more_like": None,
-            "asked": None, "with": []}
+            "asked": None, "with": [], "more": more}
     if f["person_id"] is not None:
         card["person"] = _who(c, f["person_id"], face_id)
         card["how"] = "outside" if card["person"] is None else "recognized" if f["assigned_by"] == "auto" else "named"
@@ -311,7 +323,7 @@ def face_card(request: Request, face_id: int, one: bool = False, only: str = "",
               skip_groups: str = "", v=Depends(viewer), c=Depends(con), w=Depends(writer)):
     """One face's card: after No, the same face with who else it may be, or a box for who it is. one: for a page that
     asks about a face of its own (a face tapped on its photo), without the queue around it."""
-    card = _face_card(v, c, w, face_id)
+    card = _face_card(v, c, w, face_id, group=0 if one else 1)
     if card is None:
         raise HTTPException(404, "No such face")
     return page(request, "_name_card.html", card=card, counts={}, steps=STEPS, one=one,
@@ -359,12 +371,15 @@ def yes(face_id: int, body: PersonBody, v=Depends(viewer), c=Depends(con), w=Dep
     """It is them: named as them by hand (people.is_them), unless someone has since named it as someone else by hand,
     or said it isn't a face."""
     f, name = _answerable(c, v, face_id, body.person_id)
+    more = together_faces(c, v, face_id, body.together)
     if f["assigned_by"] == "not_a_face":
         raise Problem("Someone said this isn't a face. Look for faces again, on its photo, brings it back.")
     if f["assigned_by"] == "user" and f["person_id"] != body.person_id:
         raise Problem("Someone has named this face by hand since: Fix, on its photo, puts a wrong name right.")
-    with changes.tracking(w, v, "faces", f"Named a face {name}", faces_spec(v, [face_id])) as kept:
-        people.is_them(w, body.person_id, [face_id], added_by(v))
+    ids = [face_id, *more]
+    with changes.tracking(w, v, "faces", f"Named {'a face' if len(ids) == 1 else f'{len(ids)} faces'} {name}",
+                          faces_spec(v, ids)) as kept:
+        people.is_them(w, body.person_id, ids, added_by(v))
     return {"person_id": body.person_id, "message": f"Named {name}.", "undo": kept.id}
 
 
@@ -375,9 +390,11 @@ def no(face_id: int, body: NoBody, v=Depends(viewer), c=Depends(con), w=Depends(
     pids = list(dict.fromkeys([body.person_id, *body.also]))
     names = [_answerable(c, v, face_id, pid)[1] for pid in pids]
     said = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
-    with changes.tracking(w, v, "faces", f"Said a face isn't {said}", faces_spec(v, [face_id])) as kept:
+    ids = [face_id, *together_faces(c, v, face_id, body.together)]
+    with changes.tracking(w, v, "faces", f"Said {'a face isn' if len(ids) == 1 else f'{len(ids)} faces aren'}'t {said}",
+                          faces_spec(v, ids)) as kept:
         for pid in pids:
-            people.not_this_person(w, pid, [face_id])
+            people.not_this_person(w, pid, ids)
     return {"message": f"Not {said}: noted.", "undo": kept.id}
 
 

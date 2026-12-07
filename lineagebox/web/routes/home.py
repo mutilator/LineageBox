@@ -7,7 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from lineagebox import access, catalog, clock, family, first_run, memories, outbox, storage, tours
-from lineagebox.web.common import MEMBER, from_app, people_or_404, shared_with_me, years_of
+from lineagebox.web.common import (MEMBER, TogetherBody, from_app, people_or_404, shared_with_me, together_faces,
+                                   years_of)
 from lineagebox.web.deps import con, page, site, viewer, writer
 from lineagebox.web.routes.tours import suggestions
 from lineagebox.web.site import Site
@@ -366,14 +367,16 @@ def ask_who(face_id: int, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
 
 
 @router.post("/api/faces/{face_id}/skip", dependencies=[Depends(from_app)])
-def skip_who(face_id: int, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
-    """Don't know them: not asked of this viewer again."""
+def skip_who(face_id: int, body: TogetherBody | None = None, v=Depends(viewer), c=Depends(con),
+             w=Depends(writer)):
+    """Don't know them: not asked of this viewer again, nor about the ticked faces of its video's card (body.together)."""
     if catalog.face(c, face_id) is None:
         raise HTTPException(404, "No such face")
-    if v.account_id is None:
-        w.execute("DELETE FROM face_question WHERE face_id = ?", (face_id,))  # no accounts: nobody else to ask
-    else:
-        w.execute("INSERT OR IGNORE INTO face_question_skip(face_id, account_id) VALUES (?, ?)",
-                  (face_id, v.account_id))
+    for face in [face_id, *together_faces(c, v, face_id, body.together if body else [])]:
+        if v.account_id is None:
+            w.execute("DELETE FROM face_question WHERE face_id = ?", (face,))  # no accounts: nobody else to ask
+        else:
+            w.execute("INSERT OR IGNORE INTO face_question_skip(face_id, account_id) VALUES (?, ?)",
+                      (face, v.account_id))
     w.commit()
     return {}

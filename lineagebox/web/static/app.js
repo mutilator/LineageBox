@@ -2770,6 +2770,7 @@ addEventListener("resize", closeSearchSuggest);
 // skips too. A [data-naming] with data-face="id" holds a card about one face on a page of its own (a face tapped on
 // its photo, from GET /people/name/face/{id}?one=1): instead of a next card it gets a "naming:done" event, whose
 // detail has the face, the answer ("yes", "named", "skip", "done") and what the server said (person_id, message).
+// A face of a video can have more like it under it (.naming-more, ticked): they go along as {together: [ids]}.
 // Check faces (person_faces.html): form[data-yes-faces="url"] sends its ticked faces as {yes: [...]}, then reloads.
 const namingSay = (text, options = {}) => (typeof notice === "function" ? notice(text, options)
                                            : options.error && alert(text));
@@ -2821,8 +2822,12 @@ async function namingAnswer(el) {
     let result = {};
     if (el.dataset.url) {
       const form = el.matches("form") ? el : null;
-      const body = form ? addPicked(form, Object.fromEntries(new FormData(form)))
+      let body = form ? addPicked(form, Object.fromEntries(new FormData(form)))
         : el.dataset.body ? JSON.parse(el.dataset.body) : undefined;
+      // the faces of the card's video ticked under it are answered along with its face (data-alone: this one isn't)
+      const together = el.hasAttribute("data-alone") ? []
+        : [...root.querySelectorAll('.naming-more input[name="together"]:checked')].map((box) => Number(box.value));
+      if (together.length) body = { ...(body ?? {}), together };
       result = await post(el.dataset.url, body);
       everyone = null;  // a name typed may be someone new: the name boxes suggest them from now on
       const typed = form?.elements.name?.value.trim();

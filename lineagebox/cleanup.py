@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from lineagebox import clock, live, media, mounts, scan, search, sidecars, video
+from lineagebox import clock, dates, live, media, mounts, scan, search, sidecars, video
 from lineagebox.catalog import VISIBLE, under
 from lineagebox.config import Config
 from lineagebox.faces import usable_faces_sql
@@ -459,18 +459,18 @@ SIMILAR_KINDS = {
     "big": "4 or more photos",
 }
 SIMILAR_HINTS = {
-    "all": "Every group. The suggested photo to keep (the sharpest of the largest, with its camera date) is unticked "
+    "all": "Every group. The suggested photo to keep (the sharpest of the largest, with the best date) is unticked "
            "and the rest are ticked.",
     "smaller": "The same picture again at a lower resolution, such as copies from email, Facebook or a phone app. "
                "The smaller copies are ticked; other shots in the group are not. Look at the folders: the small copy "
                "is often the one filed in a named album (and folder names feed the search), while the original sits "
                "in a camera or date folder.",
     "same": "The same picture saved twice at the same size: re-saved, renamed or copied without its camera date. "
-            "One is kept (the one with the camera date, then the sharpest); the others are ticked.",
+            "One is kept (the one with the best date, then the sharpest); the others are ticked.",
     "raw": "A camera's RAW file (such as .NEF, .CR2 or .ARW) and a JPEG of the same shot. Choose which to keep; the "
            "other is ticked.",
     "undated": "Copies that lost the camera's date (they are dated by folder, file name or file time) next to one "
-               "that has it. The undated copies are ticked, unless they are larger.",
+               "that has it. The undated copies are ticked, unless they are larger or dated by hand.",
     "burst": "Shots taken seconds apart. The sharpest of the largest is suggested; look before you move.",
     "big": "Groups of 4 or more photos, usually bursts.",
 }
@@ -480,10 +480,14 @@ COPY_KINDS = ("smaller", "same", "raw", "undated")  # copies of one picture: saf
 def similar_groups(con: sqlite3.Connection, kind: str = "all", keep_raw: bool = True, offset: int = 0,
                    limit: int = 20, only: set[int] | None = None) -> tuple[list[dict], int]:
     """Near-duplicate groups of this kind, each member marked "keep" (the suggested photo to keep) and "tick" (what
-    this kind suggests removing), with "why" saying what each ticked photo is. only: of these photos alone (a
-    member's own uploads), groups of two or more of them."""
+    this kind suggests removing), with "why" saying what each ticked photo is, and "only" what a photo left unticked
+    holds that no photo staying has (_only). only: of these photos alone (a member's own uploads), groups of two or
+    more of them."""
     groups = [g for g in _similar_members(con, only) if _mark(kind, g["members"], keep_raw)]
-    return groups[offset:offset + limit], len(groups)
+    shown = groups[offset:offset + limit]
+    for m in (m for g in shown for m in g["members"] if "date" in m["only"]):
+        m["date_box"] = dates.box_text(m["taken_at"], m["taken_at_source"], m["date_text"])  # to give to the keeper
+    return shown, len(groups)
 
 
 def similar_counts(con: sqlite3.Connection, only: set[int] | None = None) -> dict[str, int]:
@@ -500,7 +504,7 @@ def similar_ticked(con: sqlite3.Connection, kind: str, keep_raw: bool = True) ->
 def _similar_members(con: sqlite3.Connection, only: set[int] | None = None) -> list[dict]:
     rows = con.execute(f"""
         SELECT i.id, i.dup_group_id, i.sha256, i.width, i.height, i.format, i.phash, i.sharpness, i.taken_at,
-               i.taken_at_source, i.kept_at,
+               i.taken_at_source, i.date_text, i.kept_at, i.gps_lat IS NOT NULL AS gps,
                (SELECT f.path FROM file f WHERE f.image_id = i.id AND NOT f.missing
                 ORDER BY length(f.path), f.path LIMIT 1) AS path,
                (SELECT max(f.size) FROM file f WHERE f.image_id = i.id AND NOT f.missing) AS bytes
@@ -519,12 +523,113 @@ def _similar_members(con: sqlite3.Connection, only: set[int] | None = None) -> l
     groups = [{"id": g, "members": ms} for g, ms in by_group.items()
               if len(ms) > 1 and any(m["kept_at"] is None for m in ms)]
     groups.sort(key=lambda g: (min(m["taken_at"] or "" for m in g["members"]), g["id"]))
+    _held(con, groups)
     return groups
 
 
+def _held(con: sqlite3.Connection, groups: list[dict]) -> None:
+    """Note on each member what goes with it if it is removed, besides its date: the people named on it ("people", by
+    hand: on a face, or added to the photo) and the tags given it by hand ("tags"), each {id: name}; the albums it is
+    in; its place on the map by hand, a caption, comments and hearts; and the back of its print (photo_backs.py). In a
+    group where one has people or tags by hand, "named" and "tagged" are every name and tag each has at all: a copy
+    that stays with the same name or tag, however it got it, loses nothing. On a member's connection, of what they see.
+
+    Each query starts from the photos (json_each first, CROSS JOIN): left to choose, SQLite read every named face in
+    the library through face_assigned, ten times slower on the router's."""
+    members = {m["id"]: m for g in groups for m in g["members"]}
+    for m in members.values():
+        m.update(people={}, named=set(), tags={}, tagged=set(), albums={}, placed=False, caption=False, comments=0,
+                 favorite=False, back=False)
+
+    def rows(sql: str, ids) -> list[tuple]:
+        """sql's rows for these photos: each {photos} is their ids (json_each), joined first."""
+        ids, n = json.dumps(sorted(ids)), sql.count("{photos}")
+        return con.execute(sql.replace("{photos}", "json_each(?) j CROSS JOIN"), (ids,) * n).fetchall()
+
+    if not members:
+        return
+    for image_id, pid, name in rows("""
+            SELECT f.image_id, p.id, p.name FROM {photos} face f ON f.image_id = j.value
+            JOIN person p ON p.id = f.person_id WHERE f.assigned_by = 'user'
+            UNION SELECT ip.image_id, p.id, p.name FROM {photos} image_person ip ON ip.image_id = j.value
+            JOIN person p ON p.id = ip.person_id""", members):
+        members[image_id]["people"][pid] = name
+    for image_id, tid, name in rows("""
+            SELECT it.image_id, t.id, t.name FROM {photos} image_tag it ON it.image_id = j.value
+            JOIN tag t ON t.id = it.tag_id WHERE it.source = 'user'""", members):
+        members[image_id]["tags"][tid] = name
+    with_names = {m["id"] for g in groups if any(m["people"] for m in g["members"]) for m in g["members"]}
+    for image_id, pid in rows("""
+            SELECT f.image_id, f.person_id FROM {photos} face f ON f.image_id = j.value
+            WHERE f.assigned_by IN ('user', 'auto')
+            UNION SELECT ip.image_id, ip.person_id FROM {photos} image_person ip ON ip.image_id = j.value""",
+                              with_names):
+        members[image_id]["named"].add(pid)
+    with_tags = {m["id"] for g in groups if any(m["tags"] for m in g["members"]) for m in g["members"]}
+    for image_id, tid in rows("""
+            SELECT it.image_id, it.tag_id FROM {photos} image_tag it ON it.image_id = j.value
+            WHERE it.source != 'not'""", with_tags):
+        members[image_id]["tagged"].add(tid)
+    for image_id, aid, name in rows("""
+            SELECT ap.image_id, a.id, a.name FROM {photos} album_photo ap ON ap.image_id = j.value
+            JOIN album a ON a.id = ap.album_id""", members):
+        members[image_id]["albums"][aid] = name
+    for (image_id,) in rows("SELECT pl.image_id FROM {photos} image_place pl ON pl.image_id = j.value", members):
+        members[image_id]["placed"] = True
+    for image_id, kind in rows("SELECT c.image_id, c.kind FROM {photos} comment c ON c.image_id = j.value", members):
+        if kind == "caption":
+            members[image_id]["caption"] = True
+        else:
+            members[image_id]["comments"] += 1
+    for (image_id,) in rows("SELECT fv.image_id FROM {photos} favourite fv ON fv.image_id = j.value", members):
+        members[image_id]["favorite"] = True
+    for (image_id,) in rows("SELECT b.front_id FROM {photos} photo_back b ON b.front_id = j.value", members):
+        members[image_id]["back"] = True
+
+
+# How far a photo's date can be trusted, to pick the photo to keep among copies of one size: one set by hand first (a
+# person's word wins), then the camera's, a copy's camera date (dedup.share_dates), another app's, and the guesses.
+DATE_RANK = {"user": 6, "exif": 5, "camera": 5, "copy": 4, "import": 3, "filename": 2, "folder": 1}
+CAMERA_DATES = ("exif", "camera", "copy")
+
+
 def _preference(m: dict) -> tuple:
-    """Of two photos of the same size: the one with the camera date, then the sharper, then the larger file."""
-    return m["dated"], m["sharpness"] if m["sharpness"] is not None else -1, m["bytes"] or 0
+    """Of two photos of the same size: the one with the better date, then the sharper, then the larger file."""
+    return (DATE_RANK.get(m.get("taken_at_source"), 0), m["sharpness"] if m["sharpness"] is not None else -1,
+            m["bytes"] or 0)
+
+
+def _only(m: dict, staying: list[dict]) -> dict:
+    """What this photo holds that none of the photos staying does: what would be lost with it. A date set by hand,
+    the camera's date or another app's (not a guess from a name or a file's time), GPS, and what people gave it."""
+    only = {}
+    source, sources = m.get("taken_at_source"), {s.get("taken_at_source") for s in staying}
+    if source == "user":
+        if not any(s.get("taken_at_source") == "user" and s.get("date_text") == m.get("date_text") for s in staying):
+            only["date"] = "user"
+    elif source in CAMERA_DATES:
+        if not sources & {"user", *CAMERA_DATES}:
+            only["date"] = "camera"
+    elif source == "import":
+        if not sources & {"user", "import", *CAMERA_DATES}:
+            only["date"] = "import"
+    if m.get("gps") and not any(s.get("gps") or s.get("placed") for s in staying):
+        only["gps"] = True
+    named = set().union(*(s.get("named", ()) for s in staying))
+    tagged = set().union(*(s.get("tagged", ()) for s in staying))
+    albums = set().union(*(s.get("albums", {}) for s in staying))
+    if people := [name for pid, name in m.get("people", {}).items() if pid not in named]:
+        only["people"] = sorted(people)
+    if tags := [name for tid, name in m.get("tags", {}).items() if tid not in tagged]:
+        only["tags"] = sorted(tags)
+    if in_albums := [name for aid, name in m.get("albums", {}).items() if aid not in albums]:
+        only["albums"] = sorted(in_albums)
+    for what in ("placed", "caption", "favorite", "back"):
+        if m.get(what) and not any(s.get(what) for s in staying):
+            only[what] = True
+    if m.get("comments"):
+        only["comments"] = m["comments"]  # what was said about this one: the others' comments are about them
+    return only
 
 
 def _best(members: list[dict]) -> dict:
@@ -581,8 +686,18 @@ def _mark(kind: str, members: list[dict], keep_raw: bool) -> bool:
         return False
     unticked = [m for m in members if m["id"] not in ticks]
     keep = _best(unticked) if unticked else None
+    # A photo holding what none staying has (a date set by hand, people named, an album...) is left unticked, with
+    # what it holds, for someone to look at: the group is still of this kind. Looked at best first, so that of two
+    # copies holding the same, one stays.
+    only, staying = {}, list(unticked)
+    for m in sorted((m for m in members if m["id"] in ticks), key=_preference, reverse=True):
+        if held := _only(m, staying):
+            only[m["id"]] = held
+            staying.append(m)
+            ticks.pop(m["id"], None)
     for m in members:
         m["keep"], m["tick"], m["why"] = m is keep, m["id"] in ticks, ticks.get(m["id"], "")
+        m["only"] = only.get(m["id"], {})
     return True
 
 

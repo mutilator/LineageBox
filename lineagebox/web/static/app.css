@@ -596,6 +596,9 @@ ul.downloads .meter { margin: 6px 0 4px; }
 .similar .pick .where { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .similar .pick .why { display: block; color: var(--danger); }
 .similar .pick .keep-note { display: block; color: var(--keep); }
+.similar .pick .when { display: block; }
+.similar .pick .only { display: block; color: var(--accent); }  /* what only this copy holds: left unticked */
+.similar .pick .only + button { margin-top: 4px; }
 
 /* family: a person's relationships, the tree */
 [hidden] { display: none !important; }
@@ -1265,6 +1268,10 @@ fieldset.demo-locked { border: 0; margin: 0; padding: 0; min-width: 0; }  /* a d
 .naming-about a, .naming-about button { min-height: 44px; display: inline-flex; align-items: center; }
 .naming-about button { padding: 4px 6px; font-size: .9rem; }
 .naming-group .faces img { width: 88px; height: 88px; }
+.naming-more .faces { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.naming-more .pick img { display: block; width: 64px; height: 64px; border-radius: 8px; object-fit: cover; }
+.naming-more .pick:has(input:checked) img { outline: none; opacity: 1; }  /* ticked: named along with the card's face */
+.naming-more .pick:has(input:not(:checked)) img { outline: 3px solid var(--danger); outline-offset: -3px; opacity: .35; }
 .naming-done { grid-template-columns: minmax(0, 640px); }
 .naming-done p { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .naming-done .button { min-height: 44px; display: inline-flex; align-items: center; padding: 6px 18px; }

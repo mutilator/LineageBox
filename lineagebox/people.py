@@ -41,6 +41,18 @@ IN_VIDEO_SIMILARITY = 0.5
 IN_VIDEO_SUGGEST = 0.35
 IN_VIDEO_MARGIN = 0.05
 
+# A video's faces of someone nobody has named yet, grouped so one answer on Name faces covers them (video_groups). The
+# same person turned away, in other light or small is a face of their own (faces.one_per_person keeps one per person
+# only at 0.6 alike), so a looser likeness joins them. Measured on that library, on the 1,110 times someone named the
+# same person a second time in one video by hand: the faces were alike only 0.4 at the median (0.5 at the 90th
+# percentile), and the likeness for naming one at once (IN_VIDEO_SIMILARITY) caught 312 of them. Faces sorted clearest
+# first, each joining the earlier face it was most like when they scored 0.4 and it beat the next such face by 0.1
+# (a face on the same frame never joins): 2,852 of 13,292 video faces joined a clearer one, and of 317 joined pairs
+# both named by hand, 17 were two different people (at 0.45: 11 of 217; at 0.5: 4 of 130). Too many to join without
+# asking, so the card shows them ticked, for a person to look at and untick.
+VIDEO_GROUP_SIMILARITY = 0.4
+VIDEO_GROUP_MARGIN = 0.1
+
 # How sure a name is (People → Name faces, Check faces, yes to the surest at once): the share of faces with its score
 # for someone, and its lead over the next likeliest person who can be it, that are them. Measured on the library
 # LineageBox was developed on by scoring 5,868 faces named by hand against the hand-named faces of other days, as a new
@@ -489,6 +501,13 @@ def set_aside(con: sqlite3.Connection, face_ids: list[int], reason: str = "rejec
     _reindex_faces(con, face_ids)
 
 
+def unnamed_faces(con: sqlite3.Connection, image_id: int) -> list[int]:
+    """The faces of a photo or video that nobody has named or set aside, usable or not (a video keeps faces from a
+    frame every 10 seconds, so strangers pile up). Named, recognized and already set aside faces are never among them."""
+    return [r[0] for r in con.execute("SELECT id FROM face WHERE image_id = ? AND person_id IS NULL "
+                                      "AND assigned_by IS NULL ORDER BY id", (image_id,))]
+
+
 def not_them(con: sqlite3.Connection, face_ids: list[int]) -> None:
     """Faces named as the wrong person: their name comes off and it is noted they are not that person, so they are
     neither suggested nor recognized as them again, and stay on their photo to be named as whoever they are."""
@@ -517,8 +536,19 @@ def least_typical_first(con: sqlite3.Connection, pid: int) -> list[sqlite3.Row]:
     return [rows[i] for i in np.argsort(fit, kind="stable")]
 
 
-# The faces named by hand, as _person_scores compares with them, for each catalog file: (what they were when read,
-# people, embeddings, each person's rows). A photo's page asks who its faces look like, and reading every face named
+# Recognition learns from the faces named by hand, but of a video's faces of one person only from the clearest: a video
+# keeps several faces of someone (turned away, small, in other light), and a person naming one of them names its
+# look-alikes on the card along with it, so most of those faces are unclear ones named for convenience, not examples
+# worth teaching from. Their names stay; they just aren't compared with. Every face named by hand on a photo is one.
+# Measured on the library LineageBox was developed on: 1,110 of the 13,292 faces on videos were a second (or later)
+# face of a person named by hand in the same video. Ties in clearness go to the lowest id. The faces of a person
+# who may be compared with, as a sub-select with face's own columns (the window runs over faces named by hand only).
+_TEACHING = """(SELECT * FROM (SELECT face.*, row_number() OVER (PARTITION BY person_id, image_id
+                                                              ORDER BY quality DESC, id) AS clearest
+                              FROM face WHERE assigned_by = 'user') WHERE frame IS NULL OR clearest = 1)"""
+
+# The faces named by hand, as _person_scores compares with them (_TEACHING), for each catalog file: (what they were
+# when read, people, embeddings, each person's rows). A photo's page asks who its faces look like, and reading every face named
 # by hand again for it took most of its time on a big library; kept while none of them changes (~2 KB a face).
 _HAND_NAMED: dict[str, tuple] = {}
 
@@ -534,7 +564,7 @@ def _hand_named_faces(con: sqlite3.Connection) -> tuple[list[int], np.ndarray, l
         where = next((r[2] for r in con.execute("PRAGMA database_list") if r[1] == "main"), "")
         if (kept := _HAND_NAMED.get(where)) is not None and kept[0] == mark:
             return kept[1:]
-    known = con.execute("SELECT person_id, embedding FROM face WHERE assigned_by = 'user'").fetchall()
+    known = con.execute(f"SELECT person_id, embedding FROM {_TEACHING}").fetchall()
     people = sorted({r["person_id"] for r in known})
     column = {p: n for n, p in enumerate(people)}
     owner = np.array([column[r["person_id"]] for r in known], dtype=int)
@@ -708,6 +738,49 @@ def _in_video(faces: list[sqlite3.Row], f: sqlite3.Row, not_them, least: float) 
     if not ranked or ranked[0][1] < least or ranked[0][1] - (ranked[1][1] if len(ranked) > 1 else 0) < IN_VIDEO_MARGIN:
         return None
     return ranked[0]
+
+
+def video_groups(unnamed: list, named: list) -> list[list[int]]:
+    """The groups of a video's faces that look like one person nobody has named (VIDEO_GROUP_SIMILARITY): lists of
+    face ids, clearest first, of two faces or more. unnamed: the faces to group, named: the faces already named (by hand
+    or recognized), which only rival them: rows with id, embedding, frame and quality. A face most like a named one joins
+    no group (naming a face names those like it in its video already, name_in_videos), nor does one that isn't clearly
+    most like one face over the rest (VIDEO_GROUP_MARGIN); two faces on one frame are never in a group, and a face most
+    like one on its own frame is someone else, so it starts a group of its own."""
+    anchors = [{"e": np.frombuffer(f["embedding"], np.float32), "named": True, "frames": {f["frame"]}, "ids": [f["id"]]}
+               for f in named]
+    for f in sorted(unnamed, key=lambda f: (-(f["quality"] or 0), f["id"])):  # clearest first
+        e = np.frombuffer(f["embedding"], np.float32)
+        ranked = sorted(((float(e @ a["e"]), n) for n, a in enumerate(anchors)), reverse=True)
+        if ranked and ranked[0][0] >= VIDEO_GROUP_SIMILARITY and \
+                ranked[0][0] - (ranked[1][0] if len(ranked) > 1 else 0) >= VIDEO_GROUP_MARGIN:
+            best = anchors[ranked[0][1]]
+            if best["named"]:
+                continue  # theirs to name already: in no group
+            if f["frame"] not in best["frames"]:
+                best["ids"].append(f["id"])
+                best["frames"].add(f["frame"])
+                continue
+        anchors.append({"e": e, "named": False, "frames": {f["frame"]}, "ids": [f["id"]]})
+    return [a["ids"] for a in anchors if not a["named"] and len(a["ids"]) > 1]
+
+
+def video_group_of(con: sqlite3.Connection, face_id: int) -> list[int]:
+    """The faces grouped with an unnamed face of a video (video_groups), clearest first and the face among them; just
+    the face when it has none, or isn't an unnamed face of a video. On a member's connection, a video they see."""
+    row = con.execute("""SELECT image_id, frame, person_id, assigned_by FROM face WHERE id = ?""", (face_id,)).fetchone()
+    if row is None or row["frame"] is None or row["person_id"] is not None or row["assigned_by"] is not None:
+        return [face_id]
+    rows = con.execute(f"""SELECT f.id, f.person_id, f.embedding, f.frame, f.quality FROM face f
+                           JOIN image i ON i.id = f.image_id
+                           WHERE f.image_id = ? AND f.frame IS NOT NULL AND {usable_faces_sql()}
+                             AND (f.person_id IS NULL AND f.assigned_by IS NULL OR f.assigned_by IN ('user', 'auto'))""",
+                        (row["image_id"],)).fetchall()
+    unnamed = [r for r in rows if r["person_id"] is None]
+    for group in video_groups(unnamed, [r for r in rows if r["person_id"] is not None]):
+        if face_id in group:
+            return group
+    return [face_id]
 
 
 def to_finish(con: sqlite3.Connection, offset: int = 0, limit: int = 25) -> tuple[list[dict], int]:
@@ -1116,9 +1189,9 @@ DUPLICATE_SAMPLE = 12
 
 
 def _hand_named(con: sqlite3.Connection) -> dict[int, np.ndarray]:
-    """person -> their faces named by hand (embeddings), oldest photo first."""
-    rows = con.execute("""SELECT f.person_id, f.embedding FROM face f JOIN image i ON i.id = f.image_id
-                          WHERE f.assigned_by = 'user' ORDER BY f.person_id, i.taken_at, f.id""").fetchall()
+    """person -> their faces named by hand that recognition learns from (_TEACHING), embeddings, oldest photo first."""
+    rows = con.execute(f"""SELECT f.person_id, f.embedding FROM {_TEACHING} f JOIN image i ON i.id = f.image_id
+                           ORDER BY f.person_id, i.taken_at, f.id""").fetchall()
     out = defaultdict(list)
     for r in rows:
         out[r["person_id"]].append(r)

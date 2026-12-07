@@ -6,6 +6,30 @@ copies it there when the version is tagged ([releases](docs/development.md#relea
 A **catalog update** adds to the catalog's tables. LineageBox copies the catalog before it updates it, and earlier
 versions can't open the updated one.
 
+## 1.15.4 (2026-12-07)
+
+### New
+
+- **A video's faces of one person come together on Name faces.** The same person turned away, in other light or small
+  is kept as a face of their own, so a video left several faces of one person to name one by one. Now the faces of
+  the same video that look like the card's face are shown under it, ticked, and every answer (a name, **Yes**, **Not
+  them**, **Don't know**, **Not a face**) goes to the ticked ones too; tap one to leave it out. Recognition learns
+  only from the clearest face of each person in a video, so the blurry ones named along with it don't teach it.
+- **Ignore every unnamed face in a video, in one click**: on the video's page, on its card in **Name faces**, and on
+  its row in **Cleanup → Confirm faces → Photos to finish**. Named and recognized faces stay as they are, and **Undo**
+  puts the faces back.
+
+### Updated
+
+- **Cleanup → Similar shots** shows each photo's date and where it came from: the camera, set by hand (as it was set,
+  such as "summer 1987"), a copy's camera date, another app, a folder or file name, or the file's time. It said "no
+  camera date" under a photo dated by hand.
+- **Cleanup → Similar shots leaves a copy unticked when it holds something the photos staying don't**, and says what:
+  a date set by hand, the camera's date, GPS, people named, tags given by hand, an album, its place on the map, a
+  caption, comments, a favorite or the back of the print. Moving the ticked photos from every group at once leaves it
+  too. **Give this date to the suggested keep** dates the photo to keep as that copy is, so the copy can go. Of two
+  copies the same size, the one dated by hand is the one suggested to keep.
+
 ## 1.15.3 (2026-12-07)
 
 **Catalog update** (migration 048).

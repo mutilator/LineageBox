@@ -635,6 +635,41 @@ def cover_faces(named) -> dict[int, int]:
     return {p["id"]: p["cover_face"] for p in named}
 
 
+def together_faces(c, v: access.Viewer, face_id: int, ids: list[int]) -> list[int]:
+    """The other faces of a video that an answer on Name faces covers along with its face (the ticked ones under the
+    card, people.video_group_of): each must be a face of the same video that the viewer sees and may change. Only
+    those still unnamed and not set aside are kept, as it is now: a card opened earlier never undoes a name or a
+    decision someone made since."""
+    f = catalog.face(c, face_id)
+    if f is None:
+        raise HTTPException(404, "No such face")
+    out = []
+    for other in dict.fromkeys(ids):
+        g = catalog.face(c, other)
+        if g is None:
+            raise HTTPException(404, "No such face")
+        if g["image_id"] != f["image_id"] or g["frame"] is None:
+            raise HTTPException(400, "Those faces aren't all from the same video.")
+        face_to_change(c, v, other)
+        if other != face_id and g["person_id"] is None and g["assigned_by"] is None:
+            out.append(other)
+    return out
+
+
+class TogetherBody(BaseModel):
+    """What an answer on a card with more faces of its video under it also covers: the ticked ones."""
+    together: list[int] = Field(default_factory=list, max_length=300)
+
+
+class NameBody(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    name_id: int | None = None  # the person picked from the name box's suggestions (two may have the same name)
+
+
+class CardNameBody(NameBody, TogetherBody):
+    """A name typed on Name faces' card."""
+
+
 def same_group(c, cluster_id: int, faces: list[int]) -> None:
     """Groups are renumbered whenever faces are regrouped (new photos, "Find more photos"). The People page sends
     the clearest faces it showed for the group, so a page opened before a regroup cannot name whichever group now has
@@ -643,11 +678,6 @@ def same_group(c, cluster_id: int, faces: list[int]) -> None:
                     (cluster_id, *faces)).fetchone()
     if row is None:
         raise HTTPException(409, "The face groups were updated since this page was opened. Reload it and try again.")
-
-
-class NameBody(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
-    name_id: int | None = None  # the person picked from the name box's suggestions (two may have the same name)
 
 
 class RenameBody(NameBody):

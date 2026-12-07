@@ -7,11 +7,15 @@
 {% if viewer.limited %}
 <p class="meta">{% trans %}Among the photos you see: groups of burst shots and copies of the same picture, taken the same day. Pick
 a kind to work through one problem at a time; each kind ticks only the photos it is about. Change the ticks, then
-suggest the ticked photos for removal: an admin looks at them, and removes them or keeps them.{% endtrans %}</p>
+suggest the ticked photos for removal: an admin looks at them, and removes them or keeps them.{% endtrans %}
+{% trans %}A photo that holds what the others don't, such as a date set by hand or people named, is left unticked and
+says what.{% endtrans %}</p>
 {% else %}
 <p class="meta">{% trans %}Groups of burst shots and copies of the same picture, taken the same day. Pick a kind to work through one
 problem at a time; each kind ticks only the photos it is about. Change the ticks, then move the ticked photos to Removed.{% endtrans %}
-{% trans %}<b>Keep all</b> keeps a whole group and stops listing it.{% endtrans %}</p>
+{% trans %}<b>Keep all</b> keeps a whole group and stops listing it.{% endtrans %}
+{% trans %}A photo that holds what the others don't, such as a date set by hand or people named, is left unticked and
+says what: give its date to the suggested keep, or tick it if it can go anyway.{% endtrans %}</p>
 {% endif %}
 
 <nav class="filters" aria-label="{{ _('Kinds of similar shots') }}">
@@ -35,10 +39,31 @@ problem at a time; each kind ticks only the photos it is about. Change the ticks
 </p>
 {% endif %}
 
+{# where each photo's date came from, and what one holds that the photos staying don't (cleanup._only) #}
+{% set date_from = {"exif": _("camera"), "camera": _("camera"), "copy": _("a copy's camera date"),
+                    "import": _("from another app"), "filename": _("from the file name"),
+                    "folder": _("from the folder name"), "mtime": _("file time")} %}
+{% macro held(p) -%}
+{%- set o = p.only -%}
+{{ [_("the date set by hand (%(date)s)", date=p.date_text) if o.date == "user",
+    _("the camera's date (%(date)s)", date=p.taken_at|date(false)) if o.date == "camera",
+    _("a date from another app (%(date)s)", date=p.taken_at|date(false)) if o.date == "import",
+    ngettext("%(names)s named", "%(names)s named", o.people|length, names=o.people|join(", ")) if o.people,
+    ngettext("the tag “%(names)s”", "the tags “%(names)s”", o.tags|length, names=o.tags|join("”, “")) if o.tags,
+    ngettext("the album “%(names)s”", "the albums “%(names)s”", o.albums|length, names=o.albums|join("”, “"))
+      if o.albums,
+    _("GPS, where it was taken") if o.gps,
+    _("its place on the map, set by hand") if o.placed,
+    _("a caption") if o.caption,
+    ngettext("a comment", "%(num)s comments", o.comments) if o.comments,
+    _("a favorite ♡") if o.favorite,
+    _("the back of the print") if o.back]|select|join("; ") }}
+{%- endmacro %}
 {% include "_pager.html" %}
 <form class="select-form" data-select-api="/api/images/remove" data-reason="similar shots: {{ kinds[kind]|lower }}">
 {% for g in groups %}
 <section class="similar" id="g{{ g.id }}">
+  {%- set keeper = g.members|selectattr("keep")|first %}
   {%- for p in g.members %}
   {% set folder = (p.path or "").rpartition("/")[0] %}
   <label class="pick{% if p.keep %} keep{% endif %}">
@@ -48,9 +73,21 @@ problem at a time; each kind ticks only the photos it is about. Change the ticks
     <span class="meta">
       {{ p.width }}×{{ p.height }}{% if p.raw %} · <b>{% trans %}RAW{% endtrans %}</b>{% endif %}
       {%- if p.sharpness is not none and p.sharpness >= 0 %} · {% trans sharpness=p.sharpness|round|int %}sharpness {{ sharpness }}{% endtrans %}{% endif %}
-      {%- if not p.dated %} · <span title="{{ date_source_label[p.taken_at_source] or '' }}">{% trans %}no camera date{% endtrans %}</span>{% endif %}
+      <span class="when">
+      {%- if p.taken_at_source == "user" and p.date_text %}<b>{{ p.date_text }}</b> · {% trans %}set by hand{% endtrans %}
+      {%- elif not p.taken_at %}{% trans %}no date{% endtrans %}
+      {%- else %}{{ p.taken_at|date(false) }}{% if date_from[p.taken_at_source] %} · {{ date_from[p.taken_at_source] }}{% endif %}
+      {%- endif %}</span>
       <span class="where" title="{{ p.path }}">{{ folder.split("/")[-2:]|join("/") }}</span>
       {%- if p.keep %}<b class="keep-note">{% trans %}suggested keep{% endtrans %}</b>{% elif p.why %}<span class="why">{{ p.why }}</span>{% endif %}
+      {%- if p.only %}
+      <span class="only">{% trans %}Left unticked, as only this one has:{% endtrans %} {{ held(p) }}.</span>
+      {%- if p.only.date and p.date_box and keeper %}
+      <button type="button" class="small" data-api="/api/images/{{ keeper.id }}/date" data-body='{{ {"date": p.date_box}|tojson }}'
+              data-reload data-busy="{{ _('Dating…') }}" title="{{ _("Set the suggested keep's date to %(date)s, as on this copy", date=p.date_box) }}">
+        {%- trans %}Give this date to the suggested keep{% endtrans %}</button>
+      {%- endif %}
+      {%- endif %}
     </span>
   </label>
   {%- endfor %}
