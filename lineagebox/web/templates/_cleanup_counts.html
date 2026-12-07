@@ -12,24 +12,28 @@
 <a class="card private-card{% if n and n.photos %} waiting{% endif %}" href="/cleanup/private">
   <b>{% trans %}Private papers{% endtrans %}</b>
   {% if n is none %}<span class="num loading">{% trans %}Loading…{% endtrans %}</span>{% else %}<span class="num">{{ n.photos|number }}</span>{% endif %}
-  <span>{% if viewer.limited %}{% trans %}photos you uploaded that look like identity cards, money and tax papers, health
-  records or certificates of people living, which the rest of the family shouldn't see. Hide them from family members,
-  or say they are fine to show.{% endtrans %}{% else %}{% trans %}photos that look like identity cards, money and tax papers, health records or certificates of people
+  <span>{% if viewer.limited %}{% trans %}photos you uploaded, or that others shared with you, that look like identity cards,
+  money and tax papers, health records or certificates of people living, which the rest of the family shouldn't see.
+  Hide them from family members, or say they are fine to show.{% endtrans %}{% else %}{% trans %}photos that look like identity cards, money and tax papers, health records or certificates of people
   living, which family members shouldn't see. Hide them from family members, or say they are fine to show.{% endtrans %}{% endif %}
   {%- if n and n.named %} {% trans count=n.named, num=n.named|number %}{{ num }} has someone named in it, so family members who see that person may see it now.{% pluralize %}{{ num }} have someone named in them, so family members who see those people may see them now.{% endtrans %}{% endif %}</span>
 </a>
+{%- elif part == "suggested" %}
+{#- routes/removal.py: what family members asked an admin to remove #}
+{% call card("/cleanup/suggested", _("Suggested for removal"), n and n.photos) %}{% trans %}photos family members suggested removing:
+blank, blurry, copies, or not ones to keep. Remove them, or keep them.{% endtrans %}{% if n and n.photos %} {% trans count=n.people, num=n.people|number %}Suggested by {{ num }} person.{% pluralize %}Suggested by {{ num }} people.{% endtrans %}{% endif %}{% endcall %}
 {%- elif part == "copies" %}
 {% call card("/cleanup/copies", _("Duplicate copies"), n and n.redundant_copies) %}{% trans %}files are identical copies of photos that
 are also in another folder. Remove the copies from one folder; the photo stays in the other.{% endtrans %}{% endcall %}
 {%- elif part == "similar" and viewer.limited %}
 {% call card("/cleanup/similar", _("Similar shots"), n and n.similar_groups) %}{% trans %}groups of burst shots and copies among the
-photos you uploaded. Keep the best of each.{% endtrans %}{% endcall %}
+photos you see. Suggest the extra ones for removal.{% endtrans %}{% endcall %}
 {%- elif part == "similar" %}
 {% call card("/cleanup/similar", _("Similar shots"), n and n.similar_groups) %}{% trans %}groups of burst shots and edited versions.
 Keep the best of each.{% endtrans %}{% endcall %}
 {%- elif part == "blurry" and viewer.limited %}
-{% call card("/cleanup/blurry", _("Blank and blurry"), n and n.blurry) %}{% trans %}photos you uploaded with almost no sharp detail:
-black frames, lens caps, shaky shots.{% endtrans %}{% endcall %}
+{% call card("/cleanup/blurry", _("Blank and blurry"), n and n.blurry) %}{% trans %}photos you see with almost no sharp detail:
+black frames, lens caps, shaky shots. Suggest them for removal.{% endtrans %}{% endcall %}
 {%- elif part == "blurry" %}
 {% call card("/cleanup/blurry", _("Blank and blurry"), n and n.blurry) %}{% trans %}photos with almost no sharp detail, worst first:
 black frames, lens caps, shaky shots.{% endtrans %}
@@ -54,6 +58,9 @@ but no face was found: look again more closely, or set aside those whose people 
 {%- elif part == "family" %}
 {% call card("/cleanup/family", _("Family tree"), n and n.issues) %}{% trans %}things that look wrong or unfinished in the family
 tree: one parent entered, dates that can't be right, someone perhaps entered twice.{% endtrans %}{% endcall %}
+{%- elif part == "turned" and viewer.limited %}
+{% call card("/cleanup/turned", _("Turned photos"), n and n.turned) %}{% trans %}photos you uploaded, or that others shared with you,
+on their side or upside down, going by the faces in them. Turning one fixes its file too.{% endtrans %}{% endcall %}
 {%- elif part == "turned" %}
 {% call card("/cleanup/turned", _("Turned photos"), n and n.turned) %}{% trans %}photos on their side or upside down, going by the
 faces in them. Turning one fixes its file too, so every program shows it the right way up.{% endtrans %}{% endcall %}

@@ -12,8 +12,8 @@
 <p class="meta">{% trans %}A scanner dates what it scans by the day it was scanned, so an old letter or photo scanned this year is dated
 this year. Here are the scanned documents and photos, documents with no date of their own, and photos where someone
 looks as they did as a child while the date makes them grown up, with what can tell their real date: a date written on
-them (the AI reads it), the family tree (the event a certificate is for), and who is in them. Use a suggestion, or put the date as you know it in the box, which starts with the date it has now, and press <b>Date it</b>; either can be undone from
-<a href="/cleanup/changes">Recent changes</a>.{% endtrans %}</p>
+them (the AI reads it), the family tree (the event a certificate is for), and who is in them. Use a suggestion, or put the date as you know it in the box, which starts with the date it has now, and press <b>Date it</b>; either can be undone{% endtrans %}{% if viewer.admin %} {% trans %}from
+<a href="/cleanup/changes">Recent changes</a>{% endtrans %}{% else %} {% trans %}with the Undo in the message after{% endtrans %}{% endif %}.</p>
 <nav class="tabs" aria-label="{{ _('Scans') }}">
   {%- for key, label in tabs.items() %}
   <a href="/cleanup/dates?show={{ key }}"{% if show == key %} aria-current="page"{% endif %}>{{ _(label) }} <small>{{ counts[key]|number }}</small></a>
@@ -72,8 +72,13 @@ them (the AI reads it), the family tree (the event a certificate is for), and wh
         {%- endif %}
         <button type="button" class="quiet" data-api="/api/images/{{ it.id }}/date-ok" data-remove="#sd{{ it.id }}"
           title="{{ _('Leave its date as it is, and take it off this list') }}">{% trans %}Its date is right{% endtrans %}</button>
+        {%- if viewer.limited %}
+        <button type="button" class="quiet" data-api="/api/images/suggest-removal" data-body='{{ {"image_ids": [it.id], "reason": "on Suggested dates"}|tojson }}' data-remove="#sd{{ it.id }}"
+          title="{{ _('Ask an admin to move it to the Removed folder; they remove it or keep it') }}">{% trans %}Suggest removing it{% endtrans %}</button>
+        {%- else %}
         <button type="button" class="quiet" data-api="/api/images/remove" data-body='{{ {"image_ids": [it.id], "reason": "removed on Suggested dates"}|tojson }}' data-remove="#sd{{ it.id }}"
           title="{{ _('Move it to the Removed folder: Cleanup → Removed puts it back') }}">{% trans %}Remove it{% endtrans %}</button>
+        {%- endif %}
       </p>
     </div>
   </li>

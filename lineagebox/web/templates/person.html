@@ -316,7 +316,7 @@
     </li>
     {%- endfor %}
   </ol>
-  {%- if select %}{{ m.bulk_bar(models=viewer.admin, everything=everything) }}</form>{% endif %}
+  {%- if select %}{{ m.bulk_bar(models=viewer.admin, everything=everything, suggest=viewer.limited) }}</form>{% endif %}
   {%- else %}
   <p class="note">{% trans name=person.name %}No photos of {{ name }} yet, and no life events with a date.{% endtrans %}</p>
   {%- endif %}

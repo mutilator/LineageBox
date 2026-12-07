@@ -418,17 +418,17 @@
 
     {% if not img.error %}
     <details class="info-panel">
-      <summary><h2>{% trans %}Tools{% endtrans %}</h2> <span class="hint inline">{{ (([] if is_audio else [_("look for faces again")]) + ([_("turn")] if not is_video and not is_audio and present else []) + ([_("keep or remove")] if present else []))|join(", ") }}</span></summary>
+      <summary><h2>{% trans %}Tools{% endtrans %}</h2> <span class="hint inline">{{ (([] if is_audio else [_("look for faces again")]) + ([_("turn")] if turnable and not is_video and not is_audio and download else []) + ([_("keep or remove")] if present else [_("suggest removing")] if viewer.limited and download and not img.kept_at else []))|join(", ") }}</span></summary>
       {%- if not is_audio %}
       <p class="look-again">
         <button type="button" class="quiet" data-api="/api/images/{{ img.id }}/faces" data-busy="{{ _('Looking closely… (about 20 seconds; longer for a video or a crowd)') }}" data-show="#look-again-note" data-key="l" data-key-label="{{ _('Look for faces again') }}">{% trans %}Look for faces again{% endtrans %}</button>
         <span class="hint inline" id="look-again-note">{% trans %}more closely than the first time: smaller faces, and faces marked not a face come back{% endtrans %}</span>
       </p>
       {%- endif %}
-      {% if mine and not is_video and not is_audio and present %}
+      {% if turnable and not is_video and not is_audio and download %}
       <p class="turn">
         {%- if turn_problem %}<span class="hint">{% trans %}It can't be turned here: {{ turn_problem }}.{% endtrans %}</span>
-        {%- else %}{% trans count=present|length %}Turn it, in its file too:{% pluralize %}Turn it, in its files too:{% endtrans %}
+        {%- else %}{% trans count=(present|length) or 1 %}Turn it, in its file too:{% pluralize %}Turn it, in its files too:{% endtrans %}
         <button type="button" class="quiet" data-api="/api/images/{{ img.id }}/turn" data-body='{"degrees": 270}' data-busy="{{ _('Turning…') }}" data-reload title="{{ _('A quarter turn to the left') }}">{% trans %}↺ left{% endtrans %}</button>
         <button type="button" class="quiet" data-api="/api/images/{{ img.id }}/turn" data-body='{"degrees": 90}' data-busy="{{ _('Turning…') }}" data-reload title="{{ _('A quarter turn to the right') }}">{% trans %}right ↻{% endtrans %}</button>
         <button type="button" class="quiet" data-api="/api/images/{{ img.id }}/turn" data-body='{"degrees": 180}' data-busy="{{ _('Turning…') }}" data-reload>{% trans %}upside down{% endtrans %}</button>
@@ -459,6 +459,14 @@
       <p><button type="button" class="quiet" data-api="/api/images/{{ img.id }}/remove" data-key="Delete" data-key-label="{{ _('Remove photo (asks first)') }}"
                  data-confirm="{{ _('Move this photo') }}{% if present|length > 1 %} {{ _('(all %(present)s copies)', present=present|length) }}{% endif %} {{ _('to the Removed folder?') }} {% if viewer.admin %}{{ _('You can restore it from Cleanup → Removed.') }}{% else %}{{ _('Only an admin can bring it back.') }}{% endif %}"
                  data-then="{{ '/image/%d?ctx=%s'|format(next_id, ctx|urlencode) if next_id else back }}">{% trans %}Remove photo…{% endtrans %}</button></p>
+      {% elif viewer.limited and download and not img.kept_at %}
+      {#- not theirs to remove: an admin decides (routes/removal.py, Cleanup → Suggested for removal) #}
+      {%- if suggested_removal %}
+      <p class="hint">{% trans %}You suggested removing it: an admin will look at it.{% endtrans %}</p>
+      {%- else %}
+      <p><button type="button" class="quiet" data-api="/api/images/suggest-removal" data-body='{{ {"image_ids": [img.id], "reason": "on its photo page"}|tojson }}' data-reload
+                 title="{{ _('Ask an admin to move it to the Removed folder: blank, blurry, a copy, or not one to keep') }}">{% trans %}Suggest removing it{% endtrans %}</button></p>
+      {%- endif %}
       {% endif %}
     </details>
     {% endif %}

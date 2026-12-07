@@ -1,6 +1,7 @@
-"""Cleanup → Suggested dates (admins): scans dated by the day they were scanned, each with what can tell its real date
+"""Cleanup → Suggested dates: scans dated by the day they were scanned, each with what can tell its real date
 (scan_dates.py), to date with one click or by typing it. Dating one goes through POST /api/images/{id}/date, as on
-its page (undoable); it then leaves the list.
+its page (undoable); it then leaves the list. A family member's are of the photos they see, as they date any of those
+on its page.
 
 - GET /cleanup/dates?show=documents|photos|young&page=: the documents, the scanned photos, or the photos where
   someone looks too young for their date (scan_dates.young), with their suggestions.
@@ -12,16 +13,16 @@ import json
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 
-from lineagebox import catalog, dates, events, scan_dates, settings
-from lineagebox.web.common import ADMIN, from_app
-from lineagebox.web.deps import con, page, paging, site, viewer
+from lineagebox import catalog, changes, dates, events, scan_dates, settings
+from lineagebox.web.common import MEMBER, from_app
+from lineagebox.web.deps import con, page, paging, site, viewer, writer
 from lineagebox.web.site import Site
 
 router = APIRouter()
-ACCESS = {
-    "/cleanup/dates": ADMIN,
-    "/api/images/{image_id}/read-date": ADMIN,
-    "/api/images/{image_id}/date-ok": ADMIN,
+ACCESS = {  # a family member's: of the photos they see
+    "/cleanup/dates": MEMBER,
+    "/api/images/{image_id}/read-date": MEMBER,
+    "/api/images/{image_id}/date-ok": MEMBER,
 }
 TABS = {"documents": "Documents", "photos": "Scanned photos", "young": "Looks too young"}
 FOUND_FOR = 60  # seconds the list of scans is kept for the page (any change clears it)
@@ -55,12 +56,12 @@ def suggested_dates_page(request: Request, show: str = "documents", pg: int = Qu
 
 
 @router.post("/api/images/{image_id}/read-date", dependencies=[Depends(from_app)])
-def read_date(image_id: int, c=Depends(con), s: Site = Depends(site)):
-    """The AI reads the dates written on it, now."""
+def read_date(image_id: int, c=Depends(con), w=Depends(writer), s: Site = Depends(site)):
+    """The AI reads the dates written on it, now (what it read is kept, for anyone's list: on w)."""
     if catalog.image(c, image_id) is None:
         raise HTTPException(404, "No such photo")
     try:
-        said = scan_dates.read(c, s.live(c), image_id)
+        said = scan_dates.read(w, s.live(c), image_id)
     except scan_dates.Problem as e:
         raise HTTPException(400, str(e)) from None
     return {"message": f"It says {', '.join(d['written'] for d in said)}." if said else "No date is written on it.",
@@ -68,9 +69,11 @@ def read_date(image_id: int, c=Depends(con), s: Site = Depends(site)):
 
 
 @router.post("/api/images/{image_id}/date-ok", dependencies=[Depends(from_app)])
-def date_ok(image_id: int, c=Depends(con)):
-    """Its date is right as it is: off the list."""
+def date_ok(image_id: int, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
+    """Its date is right as it is: off the list (Undo lists it again)."""
     if catalog.image(c, image_id) is None:
         raise HTTPException(404, "No such photo")
-    settings.put(c, scan_dates.OK_KEY, sorted(set(settings.get(c, scan_dates.OK_KEY, [])) | {image_id}))
-    return {}
+    spec = lambda _: [("settings", "key = ?", (scan_dates.OK_KEY,))]  # noqa: E731
+    with changes.tracking(w, v, "photos", "Said a scan's date was right as it is", spec) as kept:
+        settings.put(w, scan_dates.OK_KEY, sorted(set(settings.get(w, scan_dates.OK_KEY, [])) | {image_id}))
+    return {"undo": kept.id}

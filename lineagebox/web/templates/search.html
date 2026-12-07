@@ -84,7 +84,7 @@
 {% if select %}
 <form class="select-form" data-select-api="/api/images/remove" data-reason="search: {{ q or heading }}">
   {{ m.select_grid(results, ctx) }}
-  {{ m.bulk_bar(models=viewer.admin) }}
+  {{ m.bulk_bar(models=viewer.admin, suggest=viewer.limited) }}
 </form>
 {% else %}
 {{ m.grid(results, ctx) }}

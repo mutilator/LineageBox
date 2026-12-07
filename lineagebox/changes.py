@@ -75,6 +75,9 @@ PAPER_CARD = {"kind", "title", "written", "written_from", "written_to", "sender"
 # tags they point at
 KEYS["tag_alias"] = ("name",)
 ORDER.insert(ORDER.index("tag") + 1, "tag_alias")
+# Photos a family member suggested for removal (removal.py)
+KEYS["removal_suggestion"] = ("image_id", "account_id")
+ORDER.append("removal_suggestion")
 FAMILY ={"parent", "sibling", "partner", "relation", "person"}
 # A face's group and score are the worker's, and so is its recognizing an unnamed face: neither keeps a change from
 # being undone. A name given by a person, or a face set aside by one, does.

@@ -10,6 +10,7 @@ from lineagebox.web.common import (ADMIN, MEMBER, DateBody, ImageIds, NameBody, 
                                    own_files, own_folder, photo_people_spec, photos_text, seen_people, tags_spec,
                                    within)
 from lineagebox.web.deps import con, site, viewer, writer
+from lineagebox.web.routes.cleanup import theirs
 from lineagebox.web.site import Site
 
 router = APIRouter()
@@ -33,8 +34,8 @@ ACCESS = {
     "/api/files/{file_id}/restore": ADMIN,
     "/api/removed/restore": ADMIN,
     "/api/removed/empty": ADMIN,
-    "/api/images/turn": ADMIN,
-    "/api/images/turn-ok": ADMIN,
+    "/api/images/turn": MEMBER,  # a member: theirs only (routes/cleanup.py), as one photo turned by hand
+    "/api/images/turn-ok": MEMBER,
     "/api/images/{image_id}/turn": MEMBER,
     "/api/images/keep": ADMIN,
     "/api/images/unkeep": ADMIN,
@@ -222,16 +223,27 @@ def empty_removed(c=Depends(con), s: Site = Depends(site)):
     return moved_answer(cleanup.empty_removed(c, s.live(c)))
 
 
+def _turnable(c, v, image_ids) -> None:
+    """A photo is turned in its files too, so a member turns only theirs (routes/cleanup.py): the photos they
+    uploaded, and those others shared with them."""
+    images_or_404(c, v, image_ids)
+    mine = theirs(c, v)
+    if mine is not None and not set(image_ids) <= mine:
+        raise HTTPException(403, "Only photos you uploaded, or that were shared with you, can be turned: it changes "
+                                 "the file.")
+
+
 @router.post("/api/images/turn", dependencies=[Depends(from_app)])
-def turn_images(body: ImageIds, c=Depends(con), s: Site = Depends(site)):
+def turn_images(body: ImageIds, v=Depends(viewer), c=Depends(con), w=Depends(writer), s: Site = Depends(site)):
     """Turn the ticked photos on Cleanup → Turned photos the way their faces say, in their files too."""
+    _turnable(c, v, body.image_ids)
     found = orientation.candidates(c, 1)
     done, errors = 0, []
     for image_id in body.image_ids:
         try:
             if image_id not in found:
                 raise writeback.Problem("its faces no longer say it is turned")
-            orientation.turn(c, s.cfg, image_id, found[image_id][0])
+            orientation.turn(w, s.cfg, image_id, found[image_id][0])
             done += 1
         except writeback.Problem as e:
             errors.append(f"photo {image_id}: {e}")
@@ -239,21 +251,23 @@ def turn_images(body: ImageIds, c=Depends(con), s: Site = Depends(site)):
 
 
 @router.post("/api/images/turn-ok", dependencies=[Depends(from_app)])
-def turn_ok(body: ImageIds, c=Depends(con)):
-    orientation.mark_fine(c, body.image_ids)
-    return {}
+def turn_ok(body: ImageIds, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
+    """The ticked photos are the right way up as they are: not listed again (Undo lists them again)."""
+    _turnable(c, v, body.image_ids)
+    n = len(body.image_ids)
+    spec = lambda _: [("settings", "key = ?", (orientation.OK_KEY,))]  # noqa: E731
+    with changes.tracking(w, v, "photos", f"Said {photos_text(n)} were the right way up as they are", spec) as kept:
+        orientation.mark_fine(w, body.image_ids)
+    return {"undo": kept.id}
 
 
 @router.post("/api/images/{image_id}/turn", dependencies=[Depends(from_app)])
 def turn_image(image_id: int, body: TurnBody, v=Depends(viewer), c=Depends(con), w=Depends(writer),
                s: Site = Depends(site)):
-    """Turn one photo by hand, from its page. It is turned in its files too, so a member only turns photos whose
-    every copy they uploaded themselves."""
+    """Turn one photo by hand, from its page; a member only theirs (_turnable)."""
     if catalog.image(c, image_id) is None:
         raise HTTPException(404, "No such photo")
-    if v.limited and any(not within(f["path"], v.account["upload_folder"])
-                         for f in catalog.image_files(c, image_id) if not f["missing"]):
-        raise HTTPException(403, "Only photos you uploaded yourself can be turned: it changes the file.")
+    _turnable(c, v, [image_id])
     try:
         orientation.turn(w, s.cfg, image_id, body.degrees)
     except writeback.Problem as e:

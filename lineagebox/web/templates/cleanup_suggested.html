@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% set nav = "cleanup" %}
+{% block title %}{% trans %}Suggested for removal{% endtrans %}{% endblock %}
+{#- Cleanup → Suggested for removal (routes/removal.py, removal.py): photos family members suggested removing, the
+    latest first, each with who suggested it and from where. Ticked ones are moved to Removed (/api/images/remove) or
+    kept (/api/images/keep, which takes them off every cleanup list); either takes them off this list. -#}
+{% block main %}
+<nav class="crumbs"><a href="/cleanup">{% trans %}Cleanup{% endtrans %}</a><span class="sep">/</span><h1>{% trans %}Suggested for removal{% endtrans %}</h1></nav>
+<p class="meta">{% trans %}Photos family members suggested removing, the latest first. They move to the Removed folder only what
+they uploaded themselves, so they ask you about the rest; each photo says who suggested it and from where. Tick the
+ones to go and move them to <a href="/cleanup/removed">Removed</a>, from which they can be put back until it is
+emptied. Tick the ones to keep and press <b>Keep</b>: cleanup stops suggesting them, here and on every other list, and
+<a href="/cleanup/kept">Kept</a> can undo that.{% endtrans %}
+{%- if photos %} {% trans count=people, n=people|number %}Suggested by {{ n }} person.{% pluralize %}Suggested by {{ n }} people.{% endtrans %}{% endif %}</p>
+
+{% include "_pager.html" %}
+{%- if photos %}
+{%- set alts = tile_alts(photos) %}
+<form class="select-form" data-select-api="/api/images/remove" data-reason="suggested for removal">
+  <div class="grid selectable">
+    {%- for im in photos %}
+    <label class="tile pick" title="{{ im.taken_at|date }}">
+      <input type="checkbox" name="image" value="{{ im.id }}" aria-label="{{ alts[im.id] }}">
+      {{ m.tile_img(im, alts) }}
+      <a class="open" href="/image/{{ im.id }}" target="_blank" title="{{ _('Open in a new tab') }}" aria-label="{{ _('Open in a new tab') }}">↗</a>
+      <span class="badge wide">
+        {%- for b in im.by %}{{ names.get(b.account_id) or _("an account since removed") }}{% if b.reason %}: {{ b.reason }}{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor -%}
+      </span>
+    </label>
+    {%- endfor %}
+  </div>
+  {{ m.select_bar(keep=true) }}
+</form>
+{% include "_pager.html" %}
+{%- else %}
+<p class="note">{% trans %}No photo is waiting: nobody has suggested removing one.{% endtrans %}</p>
+{%- endif %}
+{% endblock %}

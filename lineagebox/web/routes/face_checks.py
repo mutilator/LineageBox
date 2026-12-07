@@ -7,7 +7,8 @@ points to, are routes/camera_clock.py.
   again (routes/faces.py) takes it off the list too.
 
 Cleanup → No faces found (its own card): photos where the AI's description sees people and no face was found
-(faces.no_faces), to look at again or set aside.
+(faces.no_faces), to look at again or set aside. A family member's lists are of the photos they see, and their
+changes are made on the connection that sees everything (w), as one change to undo.
 - GET /cleanup/no-faces?page=: a page of them, the newest first.
 - POST /api/images/look-again {image_ids}: the worker looks at these again, more closely (faces.look_again_waiting).
 - POST /api/images/no-faces-ok {image_ids}: no faces to find in these (people facing away, too far off): not listed
@@ -24,17 +25,17 @@ from fastapi.responses import HTMLResponse
 
 from lineagebox import camera_clock, catalog, changes, face_ages, faces, headcount, people, settings
 from lineagebox.catalog import VISIBLE
-from lineagebox.web.common import ADMIN, ImageIds, from_app
-from lineagebox.web.deps import con, page, paging, site, viewer
+from lineagebox.web.common import ADMIN, MEMBER, ImageIds, face_to_change, from_app, photos_text
+from lineagebox.web.deps import con, page, paging, site, viewer, writer
 from lineagebox.web.site import Site
 
 router = APIRouter()
-ACCESS = {
-    "/api/faces/{face_id}/age-ok": ADMIN,
-    "/api/images/{image_id}/faces-found": ADMIN,
-    "/cleanup/no-faces": ADMIN,
-    "/api/images/look-again": ADMIN,
-    "/api/images/no-faces-ok": ADMIN,
+ACCESS = {  # a family member's: of the photos and faces they see
+    "/api/faces/{face_id}/age-ok": MEMBER,
+    "/api/images/{image_id}/faces-found": MEMBER,
+    "/cleanup/no-faces": MEMBER,
+    "/api/images/look-again": MEMBER,
+    "/api/images/no-faces-ok": MEMBER,
     "/api/faces/look-again-all": ADMIN,
 }
 
@@ -92,37 +93,44 @@ def looks_like(v, c, w, cluster_ids) -> dict[int, dict]:
 
 
 @router.post("/api/faces/{face_id}/age-ok", dependencies=[Depends(from_app)])
-def age_ok(face_id: int, c=Depends(con)):
-    """Named right, whatever its age says: not listed again."""
+def age_ok(face_id: int, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
+    """Named right, whatever its age says: not listed again (Undo lists it again). A member's only when it is named as
+    someone they see."""
     if catalog.face(c, face_id) is None:
         raise HTTPException(404, "No such face")
-    settings.put(c, face_ages.OK_KEY, sorted(_ok(c) | {face_id}))
-    return {}
+    face_to_change(c, v, face_id)
+    spec = lambda _: [("settings", "key = ?", (face_ages.OK_KEY,))]  # noqa: E731
+    with changes.tracking(w, v, "faces", "Said a face was named right whatever its age says", spec) as kept:
+        settings.put(w, face_ages.OK_KEY, sorted(_ok(w) | {face_id}))
+    return {"undo": kept.id}
 
 
 @router.post("/api/images/{image_id}/faces-found", dependencies=[Depends(from_app)])
-def faces_found(image_id: int, c=Depends(con)):
+def faces_found(image_id: int, c=Depends(con), w=Depends(writer)):
     """Every face was found: off the list of photos with faces missed."""
     if catalog.image(c, image_id) is None:
         raise HTTPException(404, "No such photo")
-    c.execute("UPDATE image SET faces_again = datetime('now', 'localtime') WHERE id = ?", (image_id,))
-    c.commit()
+    w.execute("UPDATE main.image SET faces_again = datetime('now', 'localtime') WHERE id = ?", (image_id,))
+    w.commit()
     return {}
 
 
 @router.get("/cleanup/no-faces", response_class=HTMLResponse)
 def no_faces_page(request: Request, pg: int = Query(1, alias="page", ge=1), per: str | None = None,
-                  c=Depends(con), s: Site = Depends(site)):
-    """Photos where the AI is sure it sees people and no face was found, a page at a time."""
+                  v=Depends(viewer), c=Depends(con), s: Site = Depends(site)):
+    """Photos where the AI is sure it sees people and no face was found, a page at a time; a member's of those
+    they see."""
     p = paging(request, "no_faces", pg, per, "50")
     photos, p.total = faces.no_faces(c, p.offset, p.size)
     if p.pg > p.pages:  # past the end (the last ones were just set aside): its last page
         p.pg = p.pages
         photos, p.total = faces.no_faces(c, p.offset, p.size)
+    waiting, set_aside = (set(settings.get(c, key, [])) for key in (faces.LOOK_AGAIN_KEY, faces.NONE_OK_KEY))
+    if v.limited:  # of the photos they see
+        waiting, set_aside = waiting & v.images, set_aside & v.images
     return page(request, "cleanup_no_faces.html", nav="cleanup", photos=photos, paging=p,
-                waiting=len(settings.get(c, faces.LOOK_AGAIN_KEY, [])),
-                set_aside=len(settings.get(c, faces.NONE_OK_KEY, [])), faces_on=s.live(c).faces_enabled,
-                sure_at=round(headcount.SURE * 100), to_count=len(headcount.waiting(c)))
+                waiting=len(waiting), set_aside=len(set_aside), faces_on=s.live(c).faces_enabled,
+                sure_at=round(headcount.SURE * 100), to_count=0 if v.limited else len(headcount.waiting(c)))
 
 
 def in_catalog(c, ids: list[int]) -> list[int]:
@@ -133,14 +141,14 @@ def in_catalog(c, ids: list[int]) -> list[int]:
 
 
 @router.post("/api/images/look-again", dependencies=[Depends(from_app)])
-def look_again_later(body: ImageIds, c=Depends(con)):
+def look_again_later(body: ImageIds, c=Depends(con), w=Depends(writer)):
     """The worker looks at these again, more closely, as soon as it can (a pass starts now, as Check now starts one)."""
     ids = in_catalog(c, body.image_ids)
     if not ids:
         raise HTTPException(404, "No such photo")
-    waiting = settings.get(c, faces.LOOK_AGAIN_KEY, [])
-    settings.put(c, faces.LOOK_AGAIN_KEY, waiting + [i for i in ids if i not in set(waiting)])
-    settings.put(c, "run_requested", datetime.now().isoformat(timespec="seconds"))
+    waiting = settings.get(w, faces.LOOK_AGAIN_KEY, [])
+    settings.put(w, faces.LOOK_AGAIN_KEY, waiting + [i for i in ids if i not in set(waiting)])
+    settings.put(w, "run_requested", datetime.now().isoformat(timespec="seconds"))
     n = len(ids)
     return {"message": f"{n} photo{'' if n == 1 else 's'} will be looked at again in the background, a few a minute; "
                        "the faces found are recognized where they clearly match.", "reload": True}
@@ -158,13 +166,12 @@ def look_again_at_all(c=Depends(con)):
 
 
 @router.post("/api/images/no-faces-ok", dependencies=[Depends(from_app)])
-def no_faces_ok(body: ImageIds, v=Depends(viewer), c=Depends(con)):
+def no_faces_ok(body: ImageIds, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
     """No faces to find in these photos: not listed again (Undo, or Recent changes, lists them again)."""
     ids = in_catalog(c, body.image_ids)
     if not ids:
         raise HTTPException(404, "No such photo")
-    n = len(ids)
     spec = lambda _: [("settings", "key = ?", (faces.NONE_OK_KEY,))]  # noqa: E731
-    with changes.tracking(c, v, "faces", f"Said {n} photo{'' if n == 1 else 's'} had no faces to find", spec) as kept:
-        settings.put(c, faces.NONE_OK_KEY, sorted(set(settings.get(c, faces.NONE_OK_KEY, [])) | set(ids)))
+    with changes.tracking(w, v, "faces", f"Said {photos_text(len(ids))} had no faces to find", spec) as kept:
+        settings.put(w, faces.NONE_OK_KEY, sorted(set(settings.get(w, faces.NONE_OK_KEY, [])) | set(ids)))
     return {"undo": kept.id}

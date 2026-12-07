@@ -333,14 +333,23 @@ sends them through the usual upload (which needs a session); signing out forgets
   member's own connection, so a face named as someone outside their views is left out of the names, as are places by
   hand on folders they don't see. The tables of other apps' metadata (`metadata_read`, `imported`) and of sidecars
   (`sidecar`, `sidecar_stale`) are read only by the worker and admins' pages.
-- Cleanup → Blank and blurry and Similar shots (`routes/cleanup.py`, `_own_uploads`): a member's list holds only the
-  photos every present copy of which is in their uploads folder, read on `c`; moving them goes through
-  `/api/images/remove`, which takes only their uploads' files. Keep and Move all are admins' routes.
+- Cleanup for members (`routes/cleanup.py`, `MEMBER_PARTS`, `MEMBER_COUNTS`): the lists that fix things (Blank and
+  blurry, Similar shots, Papers and screens, Suggested dates, No faces found, Confirm faces, Family tree) are read on
+  `c`, so they hold only photos the member sees, less those they suggested for removal (`listed`). The
+  changes they make (a date or a face marked right, a photo to look at again, a scan's date read) are checked on `c`
+  and written on `w` through `changes.tracking`. Turning photos and hiding private papers change more than the
+  member's own view, so those take only `theirs`: their uploads (`own_uploads`) and the photos shared with
+  them as themselves (`Viewer.given`: a shared folder or photo, a partner's uploads; not the photos of a shared tour
+  or album). Anything else answers 403.
+- Removal by members (`routes/removal.py`, `removal.py`): `/api/images/remove` takes only their uploads' files, as
+  before. For any other photo they see, `/api/images/suggest-removal` records a `removal_suggestion` (checked on `c`,
+  written on `w`, tracked: Undo), scoped to their own rows. Admins list them on Cleanup → Suggested for removal; a
+  photo leaves it when it is kept or no longer on the share. Keep, Move all, Duplicate copies, Damaged files, Camera
+  clocks, Backs of prints, Same person?, Kept, Removed and Recent changes stay admins' routes.
 - Suggestions worked out against everyone (who a face or a group of faces looks like: `people.suggest_for_face`,
   `people.looks_like`, on `w`) are shown to a member only for people they see. Confirm faces' **Ages to check** and
-  **Faces missed** read the member's own views (`c`); marking a face's age or a photo's faces as fine is for admins.
-  **No faces found** (`/cleanup/no-faces`, looking again and setting aside) and Suggested dates' **Looks too young**
-  are admins' only.
+  **Faces missed**, **No faces found** and Suggested dates read the member's own views (`c`); marking a face's age, a
+  photo's faces or a date as fine is checked there too. Looking closely at the whole library again is admins'.
 - Cleanup → Family tree (`family_check.check(c, w)`): a member's problems are worked out on `c`, so they name only
   people they see and count only photos they see, and each is listed only when the whole tree (`w`) has it too, not
   marked fine. Their views leave out every link to someone outside them, so a stepchild whose father is on the other

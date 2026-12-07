@@ -4,9 +4,15 @@
 {% block title %}{% trans %}Similar shots{% endtrans %}{% endblock %}
 {% block main %}
 <nav class="crumbs"><a href="/cleanup">{% trans %}Cleanup{% endtrans %}</a><span class="sep">/</span><h1>{% trans %}Similar shots{% endtrans %}</h1></nav>
-<p class="meta">{% if viewer.limited %}{% trans %}Among the photos you uploaded: groups{% endtrans %}{% else %}{% trans %}Groups{% endtrans %}{% endif %} {% trans %}of burst shots and copies of the same picture, taken the same day. Pick a kind to work through one
+{% if viewer.limited %}
+<p class="meta">{% trans %}Among the photos you see: groups of burst shots and copies of the same picture, taken the same day. Pick
+a kind to work through one problem at a time; each kind ticks only the photos it is about. Change the ticks, then
+suggest the ticked photos for removal: an admin looks at them, and removes them or keeps them.{% endtrans %}</p>
+{% else %}
+<p class="meta">{% trans %}Groups of burst shots and copies of the same picture, taken the same day. Pick a kind to work through one
 problem at a time; each kind ticks only the photos it is about. Change the ticks, then move the ticked photos to Removed.{% endtrans %}
-{% if not viewer.limited %}{% trans %}<b>Keep all</b> keeps a whole group and stops listing it.{% endtrans %}{% endif %}</p>
+{% trans %}<b>Keep all</b> keeps a whole group and stops listing it.{% endtrans %}</p>
+{% endif %}
 
 <nav class="filters" aria-label="{{ _('Kinds of similar shots') }}">
   {%- for k, label in kinds.items() %}
@@ -56,7 +62,7 @@ problem at a time; each kind ticks only the photos it is about. Change the ticks
 {% else %}
 <p class="note">{% trans %}No groups of this kind left.{% endtrans %}</p>
 {% endfor %}
-{% if groups %}{{ m.select_bar(admin=not viewer.limited) }}{% endif %}
+{% if groups %}{{ m.select_bar(admin=not viewer.limited, suggest=viewer.limited) }}{% endif %}
 </form>
 {% include "_pager.html" %}
 {% endblock %}

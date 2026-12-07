@@ -622,7 +622,7 @@ def test_the_write_sweep(swept, cfg, con):
         ("/api/camera-clock/1/unpin", {"image_id": zed}), ("/api/camera-clock/1/bounds", {"to_end": True}),
         ("/api/camera-clock/1/remove", None),
         (f"/api/images/{zed}/read-date", None), (f"/api/images/{zed}/date-ok", None),
-        (f"/api/faces/{hank_face}/age-ok", None), (f"/api/images/{ph['cora_bart.jpg']}/faces-found", None),
+        (f"/api/faces/{hank_face}/age-ok", None), (f"/api/images/{zed}/faces-found", None),
         (f"/api/devices/{site['device']}/revoke", None), (f"/api/devices/{site['device']}/delete", None),
         ("/api/devices", {"name": "Mine", "view": "memories"}),
         # undoing an admin's change, just made

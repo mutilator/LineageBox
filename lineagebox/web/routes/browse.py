@@ -16,6 +16,7 @@ from lineagebox import chapters, speech, stories  # long videos' chapters, trans
 from lineagebox import embeddings  # search by meaning
 from lineagebox import albums, favorites  # the albums a photo is in, the viewer's heart on it
 from lineagebox import headcount  # how many people a photo shows, and how sure the AI is of it
+from lineagebox import removal  # whether a family member suggested removing a photo
 from lineagebox.folders import FolderIndex
 from lineagebox.web.common import (ADMIN, MEMBER, cover_faces, kin_labels, name_choices, others_by_whose, share_panel,
                                    upload_labels, within, years_of)
@@ -275,6 +276,10 @@ def image_page(request: Request, image_id: int, ctx: str = "", v=Depends(viewer)
         raise HTTPException(404, "No such image")
     files = catalog.image_files(c, image_id)
     download = next((f["id"] for f in files if not f["missing"]), None)
+    # a member turns only theirs (routes/cleanup.py theirs): every copy their upload, or shared with them
+    there = [f for f in files if not f["missing"]]
+    turnable = not v.limited or image_id in v.given or bool(there) and all(
+        within(f["path"], v.account["upload_folder"]) for f in there)
     if v.limited:  # a member's own copies; the folders of the others are the admins'
         files = [f for f in files if within(f["path"], v.account["upload_folder"])]
     tour = tours.tour(c, int(ctx[5:])) if ctx.startswith("tour:") and ctx[5:].isdecimal() else None
@@ -346,7 +351,9 @@ def image_page(request: Request, image_id: int, ctx: str = "", v=Depends(viewer)
                 cite_targets=documents.targets(c) if doc else [], suggested=suggested,
                 print_back=photo_backs.back_of(c, image_id),  # what is written on the back of the print
                 turn_problem=writeback.why_not(img, turn=True), write_problem=writeback.why_not(img),
-                mine=v.admin or any(not f["missing"] for f in files),
+                mine=v.admin or any(not f["missing"] for f in files), turnable=turnable,
+                # a member suggests removing what isn't theirs to remove (routes/removal.py)
+                suggested_removal=v.limited and image_id in removal.suggested_by(c, v.account_id),
                 download=download, words=_words(w, v, image_id),
                 # the face each person in it is shown by (People, Family, the tree), so this one can be made it
                 portraits={pid: life.portrait(c, pid) for pid in {f["person_id"] for f in faces if f["person_id"]}},

@@ -20,8 +20,11 @@
 Tick the ones that now look right and turn them: their files are changed too, so every program shows them the right
 way up. Only the orientation tag is changed, not the picture, except in a PNG: many programs ignore that tag in one, so
 its picture itself is turned, which loses nothing. Mark the rest fine, and they are not listed again.{% endtrans %}
-{%- if ok_count %} {% trans ok_count=ok_count|number %}{{ ok_count }} marked fine so far.{% endtrans %}{% endif %} {% trans %}What is listed is set under
-<a href="/settings#cleanup">Settings → Cleanup</a>.{% endtrans %}</p>
+{%- if ok_count %} {% trans ok_count=ok_count|number %}{{ ok_count }} marked fine so far.{% endtrans %}{% endif %}
+{%- if viewer.limited %} {% trans %}Only the photos you uploaded, and those others shared with you, are listed: turning one
+changes its file, so the rest are for an admin to turn.{% endtrans %}
+{%- else %} {% trans %}What is listed is set under
+<a href="/settings#cleanup">Settings → Cleanup</a>.{% endtrans %}{% endif %}</p>
 
 {% if sure or unsure %}
 <form class="select-form" data-select-api="/api/images/turn">
@@ -43,7 +46,7 @@ its picture itself is turned, which loses nothing. Mark the rest fine, and they 
   </div>
 </form>
 {% else %}
-<p class="note">{% trans %}No photos look turned{% endtrans %}{% if level == "sure" %}{% trans %}, as surely as this setting asks; Settings → Cleanup can
+<p class="note">{% trans %}No photos look turned{% endtrans %}{% if level == "sure" and viewer.admin %}{% trans %}, as surely as this setting asks; Settings → Cleanup can
 list the less sure ones too{% endtrans %}{% endif %}.</p>
 {% endif %}
 {% endblock %}

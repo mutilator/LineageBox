@@ -5,9 +5,15 @@
 {% block main %}
 <nav class="crumbs"><a href="/cleanup">{% trans %}Cleanup{% endtrans %}</a><span class="sep">/</span><h1>{{ title }}</h1></nav>
 {% if kind == "blurry" and viewer.limited %}
-<p class="meta">{% trans total=total|number %}{{ total }} of the photos you uploaded have almost no sharp detail anywhere, worst first:
+<p class="meta">{% trans total=total|number %}{{ total }} of the photos you see have almost no sharp detail anywhere, worst first:
 black frames, blank sky, lens-cap and shaky shots. Look before you tick: soft photos of babies or dim rooms may be ones
-you want.{% endtrans %}</p>
+someone wants. Tick those that should go and suggest them for removal: an admin looks at them, and removes them or
+keeps them.{% endtrans %}</p>
+{% elif viewer.limited %}
+<p class="meta">{% trans total=total|number %}{{ total }} of the photos you see have no people, and their AI description mentions{% endtrans %}
+{% for p in phrases[:8] %}“{{ p }}”{{ ", " if not loop.last }}{% endfor %} {% trans %}or similar: pictures taken to remember
+something rather than to keep. Tick those that should go and suggest them for removal: an admin looks at them, and
+removes them or keeps them.{% endtrans %}</p>
 {% elif kind == "blurry" %}
 <p class="meta">{% trans total=total|number %}{{ total }} photos with almost no sharp detail anywhere, worst first. The first pages are mostly black
 frames, blank sky and lens-cap shots; further on, soft but wanted photos (babies, dim rooms) start to appear, so
@@ -23,7 +29,7 @@ photo; hover for the description. Tick the ones you want and press Keep, and the
 {% if images %}
 <form class="select-form" data-select-api="/api/images/remove" data-reason="{{ reason }}">
   {{ m.select_grid(images, "") }}
-  {{ m.select_bar(keep=not viewer.limited, admin=not viewer.limited) }}
+  {{ m.select_bar(keep=not viewer.limited, admin=not viewer.limited, suggest=viewer.limited) }}
 </form>
 {% else %}
 <p class="note">{% trans %}Nothing here{% endtrans %}{% if kind == "blurry" and unmeasured %} {% trans %}yet{% endtrans %}{% endif %}.</p>

@@ -340,9 +340,9 @@ def test_similar_shots_survive_odd_rows(lib, cfg):
     assert not _mark("smaller", [a, {**a, "id": 2}], True)
 
 
-def test_members_clean_up_their_own_uploads(con, cfg, library):
-    """Blank and blurry, and Similar shots, for a member: of the photos they uploaded and nobody else has, moved to
-    Removed as their uploads are; never another photo they see, nor one they don't."""
+def test_members_clean_up_what_they_see(con, cfg, library):
+    """Blank and blurry, and Similar shots, for a member: of the photos they see, never one they don't. Their own
+    uploads they move to Removed as before; the rest they suggest for removal (tests/test_member_cleanup.py)."""
     from lineagebox import settings
     from tests import family_fixture as fx
     from tests.test_uploads import client, jpeg, upload
@@ -369,14 +369,14 @@ def test_members_clean_up_their_own_uploads(con, cfg, library):
     page = as_cora.get("/cleanup").text
     assert 'data-later="/cleanup/counts/blurry"' in page and 'data-later="/cleanup/counts/similar"' in page
     assert 'data-later="/cleanup/counts/copies"' not in page
-    assert '<span class="num">1</span>' in as_cora.get("/cleanup/counts/blurry").text
+    assert '<span class="num">2</span>' in as_cora.get("/cleanup/counts/blurry").text
     assert '<span class="num">1</span>' in as_cora.get("/cleanup/counts/similar").text
     blurry = as_cora.get("/cleanup/blurry").text
-    assert f'value="{up["c.jpg"]}"' in blurry and f'value="{hers_too}"' not in blurry
+    assert f'value="{up["c.jpg"]}"' in blurry and f'value="{hers_too}"' in blurry
     assert f'value="{photos["zed.jpg"]}"' not in blurry and "/api/images/keep" not in blurry
     similar = as_cora.get("/cleanup/similar").text
-    assert f'value="{up["a.jpg"]}"' in similar and f'value="{up["b.jpg"]}"' in similar
-    assert f'value="{hers_too}"' not in similar and "Keep all" not in similar and "an admin can put them back" in similar
+    assert all(f'value="{i}"' in similar for i in (up["a.jpg"], up["b.jpg"], hers_too))
+    assert "Keep all" not in similar and "Suggest 0 for removal" in similar
     assert as_cora.post("/api/similar/remove-all?kind=same", headers=APP).status_code in (403, 404)
 
     r = as_cora.post("/api/images/remove", json={"image_ids": [up["c.jpg"]], "reason": "blank or blurry"}, headers=APP)

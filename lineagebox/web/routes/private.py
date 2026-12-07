@@ -1,8 +1,8 @@
 """Cleanup → Private papers: photos that look like identity cards, money and tax papers, health records and
 certificates of living people (private.py), to hide from family members or say are fine to show, a page at a time.
-An admin's are the whole library's; a family member's, the photos they uploaded and nobody else has (as their Blank and
-blurry: cleanup._own_uploads), which they manage themselves. Either is one change, to undo. The page's Move to Removed
-is the tick-photos bar's (routes/photos.py), which keeps a member to their own uploads too."""
+An admin's are the whole library's; a family member's, theirs (routes/cleanup.py: the photos they uploaded, and those
+others shared with them), which they look after themselves. Either is one change, to undo. An admin's Move to Removed
+is the tick-photos bar's (routes/photos.py); a member suggests them for removal instead (routes/removal.py)."""
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -11,22 +11,17 @@ from fastapi.responses import HTMLResponse
 from lineagebox import access, changes, private, settings
 from lineagebox.web.common import MEMBER, ImageIds, from_app
 from lineagebox.web.deps import con, page, paging, site, viewer, writer
-from lineagebox.web.routes.cleanup import own_uploads
+from lineagebox.web.routes.cleanup import theirs as _theirs
 from lineagebox.web.routes.face_checks import in_catalog
 from lineagebox.web.site import Site
 
 router = APIRouter()
-ACCESS = {  # a member: of the photos they uploaded (_theirs)
+ACCESS = {  # a member: of theirs (their uploads and what was shared with them: _theirs)
     "/cleanup/private": MEMBER,
     "/api/images/hide-private": MEMBER,
     "/api/images/private-ok": MEMBER,
 }
 FOUND_FOR = 60  # seconds the photos found are kept for each viewer: finding them reads every description
-
-
-def _theirs(c, v: access.Viewer) -> set[int] | None:
-    """The photos this viewer manages here: a member's own uploads; None for an admin (all of them)."""
-    return own_uploads(c, v) if v.limited else None
 
 
 def found(s: Site, v: access.Viewer, c) -> list[dict]:
@@ -45,7 +40,8 @@ def _ids(c, v: access.Viewer, image_ids: list[int]) -> list[int]:
         raise HTTPException(404, "No such photo")
     own = _theirs(c, v)
     if own is not None and not set(ids) <= own:
-        raise HTTPException(403, "Only photos you uploaded can be hidden or kept here; an admin looks after the rest.")
+        raise HTTPException(403, "Only photos you uploaded, or that were shared with you, can be hidden or kept here; "
+                                 "an admin looks after the rest.")
     return ids
 
 

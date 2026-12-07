@@ -112,6 +112,7 @@ SCOPED = {
     "tag_alias": "0",
     "reorganize_run": "0",  # how the photo folders were reorganized, and every file moved (reorganize.py): admins'
     "reorganize_move": "0",
+    "removal_suggestion": "account_id = {account}",  # the photos they suggested for removal (removal.py)
 }
 WITH_ROWID = {"image_tag"}  # read by rowid (the order tags were given in): a view has none unless it says so
 # Each "x IN temp.seen_..." of a view is written "+x IN ...", which only checks the rows a query finds, never finds
@@ -132,6 +133,9 @@ class Viewer:
     shas: frozenset[str] = frozenset()
     folders: frozenset[int] = frozenset()
     granted: frozenset[int] = frozenset()  # of the photos, those they see only because they were shared with them
+    # the photos others shared with them as themselves (Shared.given), which they may turn and hide from family
+    # members as they may their own uploads (Cleanup, routes/cleanup.py theirs)
+    given: frozenset[int] = frozenset()
     tours: frozenset[int] = frozenset()  # tours others shared with them
     albums: frozenset[int] = frozenset()  # albums others shared with them
     partners: frozenset[int] = frozenset()  # the accounts of their partners, whose albums, tours and uploads they see
@@ -309,6 +313,9 @@ class Shared:
     folders: frozenset[str] = frozenset()
     albums: frozenset[int] = frozenset()
     partners: frozenset[int] = frozenset()  # the accounts whose share needed no asking (partner_shares)
+    # of the photos, those shared as themselves: a folder's, one photo, a partner's uploads. A tour or an album passes
+    # on photos of the whole library, which are no more the recipient's to turn or hide than any other.
+    given: frozenset[int] = frozenset()
 
 
 def within(path: str | None, folder: str | None) -> bool:
@@ -411,6 +418,7 @@ def shared_with(con: sqlite3.Connection, account_id: int, partners: bool = True)
     images = {r["image_id"] for r in shares if r["image_id"] is not None}
     folders = {r["folder_path"] for r in shares if r["folder_id"] is not None}
     tours = {r["tour_id"] for r in shares if r["tour_id"] is not None}
+    passed = set()  # what tours and albums pass on (Shared.given leaves it out)
     for path in folders:  # what is in it, and what was, before a reorganization moved it (reorganize.py)
         images |= {r[0] for r in con.execute("""SELECT image_id FROM main.file WHERE NOT missing AND image_id IS NOT NULL
                                                 AND path LIKE ? ESCAPE '!'""", (under(path) if path else "%",))}
@@ -420,13 +428,13 @@ def shared_with(con: sqlite3.Connection, account_id: int, partners: bool = True)
                                                 AND (d.path = ? OR d.path LIKE ? ESCAPE '!')""",
                                              (path, under(path) if path else "%"))}
     if tours:
-        images |= {r[0] for r in con.execute("""SELECT image_id FROM main.tour_photo
+        passed |= {r[0] for r in con.execute("""SELECT image_id FROM main.tour_photo
                                                 WHERE tour_id IN (SELECT value FROM json_each(?))""",
                                              (json.dumps(sorted(tours)),))}
     # an album's photos as its maker may pass them on, kept when it was last changed, shared or opened (album_passed)
     albums = {r["album_id"] for r in shares if r["album_id"] is not None}
     if albums:
-        images |= {r[0] for r in con.execute("""SELECT image_id FROM main.album_passed
+        passed |= {r[0] for r in con.execute("""SELECT image_id FROM main.album_passed
                                                 WHERE album_id IN (SELECT value FROM json_each(?))""",
                                              (json.dumps(sorted(albums)),))}
     # a partner's uploads wherever they lie: one recorded as theirs that a reorganization moved out of their uploads
@@ -436,10 +444,13 @@ def shared_with(con: sqlite3.Connection, account_id: int, partners: bool = True)
         images |= {r[0] for r in con.execute("""SELECT image_id FROM main.upload
                                                 WHERE account_id IN (SELECT value FROM json_each(?))""",
                                              (json.dumps(sorted(partner_ids)),))}
-    if images:
+    if images or passed:
         not_shown, args = hidden(con)
-        images -= {r[0] for r in con.execute(not_shown, args)}
-    return Shared(frozenset(images), frozenset(tours), frozenset(folders), frozenset(albums), frozenset(partner_ids))
+        gone = {r[0] for r in con.execute(not_shown, args)}
+        images -= gone
+        passed -= gone
+    return Shared(frozenset(images | passed), frozenset(tours), frozenset(folders), frozenset(albums),
+                  frozenset(partner_ids), frozenset(images))
 
 
 def compute(con: sqlite3.Connection, account: dict, shared: bool = True, alone: bool = False) -> Viewer:
@@ -469,7 +480,8 @@ def compute(con: sqlite3.Connection, account: dict, shared: bool = True, alone: 
                                       (json.dumps(sorted(images)),))}
     folders = folders_for(con, images, account["upload_folder"], others.folders)
     return Viewer(account=account, admin=False, people=frozenset(people), images=frozenset(images),
-                  shas=frozenset(shas), folders=frozenset(folders), granted=frozenset(granted), tours=others.tours,
+                  shas=frozenset(shas), folders=frozenset(folders), granted=frozenset(granted), given=others.given,
+                  tours=others.tours,
                   shared_folders=others.folders, albums=others.albums, partners=others.partners,
                   lists={"person": json.dumps(sorted(people)), "image": json.dumps(sorted(images)),
                          "folder": json.dumps(sorted(folders)), "tour": json.dumps(sorted(others.tours)),

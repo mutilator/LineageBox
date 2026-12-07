@@ -59,11 +59,16 @@
 </div>
 {% endmacro %}
 
-{# keep: also offer "Keep" for the ticked photos, which takes them off every cleanup list #}
-{% macro select_bar(keep=false, admin=true) %}
+{# keep: also offer "Keep" for the ticked photos, which takes them off every cleanup list. suggest: a family member's
+   list, whose photos they suggest for removal (routes/removal.py) instead of moving them #}
+{% macro select_bar(keep=false, admin=true, suggest=false) %}
 <div class="select-bar">
   <button type="button" data-select="all" data-key="a">{% trans %}Select all{% endtrans %}</button>
   <button type="button" data-select="none" data-key="n">{% trans %}Select none{% endtrans %}</button>
+  {%- if suggest %}
+  <button type="submit" class="primary" data-api="/api/images/suggest-removal" data-label="{{ _('Suggest {n} for removal') }}" disabled>{% trans %}Suggest 0 for removal{% endtrans %}</button>
+  <span class="hint inline">{% trans %}An admin looks at the photos you suggest, and removes them or keeps them.{% endtrans %}</span>
+  {%- else %}
   <button type="submit" class="primary" data-label="{{ _('Move {n} to Removed') }}" disabled>{% trans %}Move 0 to Removed{% endtrans %}</button>
   {%- if keep %}
   <button type="submit" data-api="/api/images/keep" data-label="{{ _("Keep {n}, don't suggest again") }}" disabled>{% trans %}Keep 0{% endtrans %}</button>
@@ -73,6 +78,7 @@
   from <a href="/cleanup/kept">Kept</a>{% endtrans %}{% endif %}.</span>
   {%- else %}
   <span class="hint inline">{% trans %}Moved photos go to the Removed folder, from which an admin can put them back.{% endtrans %}</span>
+  {%- endif %}
   {%- endif %}
 </div>
 {% endmacro %}
@@ -102,10 +108,11 @@
 
 {# What can be done to the photos ticked in a select_grid on a browsing page (a folder, a tag, a search, a status
    category): tag them, add someone to them, date them, take the page's tag off them, or move them to Removed
-   (remove: the title of that button, or none for a folder someone else shared). Ticks are kept in this tab for the
-   list (app.js), as more of it loads and on its other pages; everything: the ids of the whole list, which Select all
-   ticks (a list loaded in pieces), else Select all ticks those on the page. #}
-{% macro bulk_bar(tag=none, remove=_("Move the ticked photos' files to the Removed folder; an admin can put them back from there"), models=false, everything=none) %}
+   (remove: the title of that button, or none for a folder someone else shared). suggest: a family member's page of
+   photos that aren't theirs to remove, which they suggest for removal instead (routes/removal.py). Ticks are kept in
+   this tab for the list (app.js), as more of it loads and on its other pages; everything: the ids of the whole list,
+   which Select all ticks (a list loaded in pieces), else Select all ticks those on the page. #}
+{% macro bulk_bar(tag=none, remove=_("Move the ticked photos' files to the Removed folder; an admin can put them back from there"), models=false, everything=none, suggest=false) %}
 <div class="select-bar bulk">
   <button type="button" data-select="all" data-key="a" data-key-label="{{ _('Select all') }}">{% trans %}Select all{% endtrans %}{% if everything %} {{ everything|length|number }}{% endif %}</button>
   <button type="button" data-select="none" data-key="n" data-key-label="{{ _('Clear the ticks') }}" title="{{ _('Untick every photo, also those ticked further down or on other pages') }}">{% trans %}Clear{% endtrans %}</button>
@@ -134,7 +141,9 @@
   <button type="submit" data-api="/api/selection/untag?{{ {'tag': tag}|urlencode }}" data-label="{{ _('Take “%(tag)s” off {n}', tag=tag) }}" disabled title="{{ _("Take this tag off the ticked photos; describing them again won't bring it back") }}">{% trans %}Take “{{ tag }}” off 0{% endtrans %}</button>
   {%- endif %}
   {{- describe_again_field(models) }}
-  {%- if remove %}
+  {%- if suggest %}
+  <button type="submit" data-api="/api/images/suggest-removal" data-label="{{ _('Suggest {n} for removal') }}" disabled title="{{ _('Ask an admin to move the ticked photos to the Removed folder; they remove them or keep them') }}">{% trans %}Suggest 0 for removal{% endtrans %}</button>
+  {%- elif remove %}
   <button type="submit" data-label="{{ _('Move {n} to Removed') }}" disabled title="{{ remove }}">{% trans %}Move 0 to Removed{% endtrans %}</button>
   {%- endif %}
   {#- places.py: the ticked photos go to the map, where one place is saved for all of them #}

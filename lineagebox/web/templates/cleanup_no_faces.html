@@ -11,9 +11,10 @@
 someone, but no face was found in them. A closer look finds the faces in some: turned a little, small, in shadow. Tick
 those and press <b>Look again</b>: it is done in the background, and the faces found are recognized where they clearly
 match. The rest show people facing away or too far off: tick
-them and press <b>No faces to find</b>, and they aren't listed again. Either way they leave this list; Undo, or
-<a href="/cleanup/changes">Recent changes</a>, puts back those set aside. Photos where some faces were found and more
-people are seen are under <a href="/cleanup/faces?show=missed">Confirm faces → Faces missed</a>.{% endtrans %}</p>
+them and press <b>No faces to find</b>, and they aren't listed again. Either way they leave this list; Undo{% endtrans %}
+{%- if viewer.admin %}{% trans %}, or <a href="/cleanup/changes">Recent changes</a>,{% endtrans %}{% endif %} {% trans %}puts back those set
+aside. Photos where some faces were found and more people are seen are under
+<a href="/cleanup/faces?show=missed">Confirm faces → Faces missed</a>.{% endtrans %}</p>
 {%- if not faces_on %}
 <p class="note">{% trans %}Face recognition is switched off in Settings, so nothing is looked at again until it is on.{% endtrans %}</p>
 {%- endif %}

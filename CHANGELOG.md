@@ -6,6 +6,22 @@ copies it there when the version is tagged ([releases](docs/development.md#relea
 A **catalog update** adds to the catalog's tables. LineageBox copies the catalog before it updates it, and earlier
 versions can't open the updated one.
 
+## 1.15.3 (2026-12-07)
+
+**Catalog update** (migration 048).
+
+### New
+
+- **Cleanup for family members, of every photo they see.** A family member's Cleanup page now has the lists of all
+  the photos they see, not only those they uploaded: **Suggested dates**, **No faces found**, **Blank and blurry**,
+  **Similar shots** and **Papers, screens, wiring and repairs**, beside **Confirm faces** and **Family tree**. They
+  date scans, look for faces again, and mark a date, a face's age or a photo's faces right, each with its Undo.
+  **Turned photos** and **Private papers** list the photos they uploaded and those shared with them (a folder, a
+  photo, or their partner's uploads), to turn or hide. Where an admin moves photos to Removed, a family member
+  presses **Suggest for removal** (or **Suggest removing it** on a photo's page), and the photos leave their lists.
+- **Cleanup → Suggested for removal**, for admins: the photos family members suggested removing, each with who
+  suggested it and from where, to move to Removed or keep.
+
 ## 1.15.2 (2026-12-07)
 
 ### Updated

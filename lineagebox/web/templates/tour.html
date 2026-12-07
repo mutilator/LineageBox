@@ -32,7 +32,7 @@
 {% if images and select %}
 <form class="select-form" data-select-api="/api/images/remove" data-reason="tour: {{ tour.name }}">
   {{ pc.pieced(photos) }}
-  {{ m.bulk_bar(models=viewer.admin, everything=everything) }}
+  {{ m.bulk_bar(models=viewer.admin, everything=everything, suggest=viewer.limited) }}
 </form>
 {% elif images %}{{ pc.pieced(photos) }}{% else %}<p class="note">{% trans %}No photos match this tour yet.{% endtrans %}</p>{% endif %}
 {% if sharing %}

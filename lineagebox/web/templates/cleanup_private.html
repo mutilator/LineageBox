@@ -5,19 +5,21 @@
 {#- Cleanup → Private papers (routes/private.py, private.py): photos that look like identity cards, money and tax papers,
     health records and certificates of living people, found in the AI's descriptions, those with someone named in them
     first. Ticked ones are hidden from family members, or said fine to show; either takes them off the list (Undo puts
-    them back). Or they are moved to Removed, as on the other Cleanup lists (/api/images/remove). The text the AI read off a photo is never shown here, only what kind of thing it looked like. A family
-    member's are the photos they uploaded (routes/private.py _theirs). -#}
+    them back). Or they are moved to Removed, as on the other Cleanup lists (/api/images/remove), or, by a family
+    member, suggested for removal (routes/removal.py). The text the AI read off a photo is never shown here, only what
+    kind of thing it looked like. A family member's are theirs: the photos they uploaded, and those others shared with
+    them (routes/cleanup.py theirs). -#}
 {% block main %}
 <nav class="crumbs"><a href="/cleanup">{% trans %}Cleanup{% endtrans %}</a><span class="sep">/</span><h1>{% trans %}Private papers{% endtrans %}</h1></nav>
 {%- if viewer.limited %}
-<p class="meta">{% trans %}Photos you uploaded that look like driver's licenses and other identity cards, Social Security
-cards, bank and credit cards, checks, tax forms, insurance cards, health records, or the birth and marriage
-certificates of people still living: things the rest of the family shouldn't see. A family member sees a photo when
-someone they see is named in it, so those come first. Tick them and press <b>Hide from family members</b>: no other
-family member sees them again, whoever is in them; you still do, and so do the admins. Press <b>Fine to show</b> for
-any that aren't private, and they aren't listed again. Undo, in the message after, puts either back. <b>Move to
-Removed</b> takes those you don't want at all out of the library, to the Removed folder, from which an admin can put
-them back. Photos someone else uploaded are for an admin to look after.{% endtrans %}</p>
+<p class="meta">{% trans %}Photos you uploaded, or that others shared with you, that look like driver's licenses and other
+identity cards, Social Security cards, bank and credit cards, checks, tax forms, insurance cards, health records, or
+the birth and marriage certificates of people still living: things the rest of the family shouldn't see. A family
+member sees a photo when someone they see is named in it, so those come first. Tick them and press <b>Hide from family
+members</b>: no other family member sees them again, whoever is in them; whoever uploaded one still does, and so do
+the admins. Press <b>Fine to show</b> for any that aren't private, and they aren't listed again. Undo, in the message
+after, puts either back. <b>Suggest for removal</b> asks an admin to take those nobody needs out of the library. The
+other photos you see are for an admin to look after.{% endtrans %}</p>
 {%- else %}
 <p class="meta">{% trans %}Photos that look like driver's licenses and other identity cards, Social Security cards, bank and
 credit cards, checks, tax forms, insurance cards, health records, or the birth and marriage certificates of people
@@ -27,7 +29,8 @@ in them, though whoever uploaded one still does, and admins do. Press <b>Fine to
 and they aren't listed again. Undo, or <a href="/cleanup/changes">Recent changes</a>, puts either back; a hidden photo's
 own page can show it again. <b>Move to Removed</b> takes those you don't want at all out of the library, to the
 <a href="/cleanup/removed">Removed</a> folder, from which they can be put back until it is emptied. Family members see
-the photos they uploaded here too, to hide or remove them themselves.{% endtrans %}</p>
+the photos they uploaded, and those shared with them, here too, to hide them themselves or suggest them for
+removal.{% endtrans %}</p>
 {%- endif %}
 <p class="hint">{% trans %}They are found in the AI's descriptions of the photos, so a photo not described yet isn't here, and
 some here are something else. Certificates of people who have all died are family history and aren't listed.{% endtrans %}
@@ -67,13 +70,17 @@ some here are something else. Certificates of people who have all died are famil
             title="{{ _('No family member sees the ticked photos again, whoever is in them (whoever uploaded one still does)') }}">{% trans %}Hide 0 from family members{% endtrans %}</button>
     <button type="submit" data-api="/api/images/private-ok" data-label="{{ _('Fine to show: {n}') }}" disabled
             title="{{ _("They aren't private: don't list them again") }}">{% trans %}Fine to show: 0{% endtrans %}</button>
-    {#- routes/photos.py: an admin's take every copy; a member's, the copies they uploaded (all there are, here) #}
+    {%- if viewer.limited %}
+    <button type="submit" data-api="/api/images/suggest-removal" data-label="{{ _('Suggest {n} for removal') }}" disabled
+            title="{{ _('Ask an admin to move the ticked photos to the Removed folder; they remove them or keep them') }}">{% trans %}Suggest 0 for removal{% endtrans %}</button>
+    {%- else %}
     <button type="submit" data-api="/api/images/remove" data-label="{{ _('Move {n} to Removed') }}" disabled
-            title="{{ _("Move the ticked photos' files to the Removed folder; an admin can put them back from there") }}">{% trans %}Move 0 to Removed{% endtrans %}</button>
+            title="{{ _("Move the ticked photos' files to the Removed folder; they can be put back from there") }}">{% trans %}Move 0 to Removed{% endtrans %}</button>
+    {%- endif %}
   </div>
 </form>
 {% include "_pager.html" %}
 {%- else %}
-<p class="note">{% if kind %}{% trans %}None of these.{% endtrans %}{% elif viewer.limited %}{% trans %}No photo you uploaded looks like private papers that others could see.{% endtrans %}{% else %}{% trans %}No photo the AI described looks like private papers that family members could see.{% endtrans %}{% endif %}</p>
+<p class="note">{% if kind %}{% trans %}None of these.{% endtrans %}{% elif viewer.limited %}{% trans %}No photo you uploaded, or that was shared with you, looks like private papers that others could see.{% endtrans %}{% else %}{% trans %}No photo the AI described looks like private papers that family members could see.{% endtrans %}{% endif %}</p>
 {%- endif %}
 {% endblock %}

@@ -4,7 +4,7 @@
 is at least {{ sure }}% sure there are more: small faces at the back, or faces turned a little. <b>Look for faces
 again</b> looks more closely (about 20 seconds each); the faces it finds are recognized where they clearly match, and
 the photo leaves this list. Photos with family named in them come first.{% endtrans %}
-{%- if viewer.admin %} {% trans %}Photos with no face found at all are under <a href="/cleanup/no-faces">Cleanup → No faces found</a>.{% endtrans %}{% endif %}</p>
+ {% trans %}Photos with no face found at all are under <a href="/cleanup/no-faces">Cleanup → No faces found</a>.{% endtrans %}</p>
 {% include "_pager.html" %}
 <div class="missed-faces">
   {%- for im in missed_photos %}
@@ -13,10 +13,8 @@ the photo leaves this list. Photos with family named in them come first.{% endtr
     <span>{% trans count=im.found, people=im.people|number, found=im.found|number, sure=im.sure %}{{ people }} people ({{ sure }}% sure), {{ found }} face found{% pluralize %}{{ people }} people ({{ sure }}% sure), {{ found }} faces found{% endtrans %}</span>
     <button type="button" data-api="/api/images/{{ im.id }}/faces" data-busy="{{ _('Looking closely…') }}"
             title="{{ _('Look for faces in it again, more closely') }}">{% trans %}Look for faces again{% endtrans %}</button>
-    {%- if viewer.admin %}
     <button type="button" class="quiet" data-api="/api/images/{{ im.id }}/faces-found" data-remove="#mf{{ im.id }}"
             title="{{ _('Every face is found already (people seen from behind, a crowd far off): take it off this list') }}">{% trans %}All found{% endtrans %}</button>
-    {%- endif %}
   </div>
   {%- else %}
   <p class="note">{% trans %}No photos where the AI is sure it sees more people than faces were found{% endtrans %}{% if not s.described %}

@@ -32,7 +32,7 @@
 {% if select %}
 <form class="select-form" data-select-api="/api/images/remove" data-reason="tag: {{ tag }}">
   {{ pc.pieced(photos) }}
-  {{ m.bulk_bar(tag, models=viewer.admin, everything=everything) }}
+  {{ m.bulk_bar(tag, models=viewer.admin, everything=everything, suggest=viewer.limited) }}
 </form>
 {% else %}
 {{ pc.pieced(photos) }}

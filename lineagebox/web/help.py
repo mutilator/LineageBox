@@ -218,7 +218,9 @@ PAGES = {
            "name off."),
         N_("A dated scan leaves the list, and Recent changes can undo the date. Its date is right leaves the date as "
            "it is and takes it off the list. Remove it moves it to the Removed folder, as on its own page (Cleanup → "
-           "Removed puts it back)."))),
+           "Removed puts it back)."),
+        N_("A family member sees here the photos they see, to date as on their pages; instead of Remove it, they "
+           "suggest removing it to an admin."))),
     "cleanup_backs": Page(N_("Backs of prints"), (
         N_("A scanner that scans both sides of a print, like an Epson FastFoto, saves its back beside it: "
            "Photo_0001_b.jpg beside Photo_0001_a.jpg and Photo_0001.jpg. With Settings → Folders → Backs of prints "
@@ -355,7 +357,7 @@ PAGES = {
            "they were born, or the face looks like a young child's while they were grown up and the photo's date was "
            "set by hand or said to be right (else it is under Suggested dates → Looks too young). Usually the name is right "
            "and the photo's date is wrong, often a whole camera's: Camera clocks puts those right. Not them takes the "
-           "name off; for an admin, Right as it is stops listing it."),
+           "name off; Right as it is stops listing it."),
         N_("Faces missed: group photos where some faces were found and the description counts more people. Look for "
            "faces again looks more closely; family photos come first. Photos with no face found at all are under "
            "Cleanup → No faces found."))),
@@ -374,8 +376,9 @@ PAGES = {
            "isn't shown here, only what kind of thing it looked like (a number set out like a Social Security "
            "number). Certificates of people who have all died aren't listed: they are family history. Admins are told "
            "on New for you when new ones are found."),
-        N_("A family member sees here the photos they uploaded themselves, to hide them from the rest of the family, "
-           "say they are fine or remove them; an admin sees the whole library's."))),
+        N_("A family member sees here the photos they uploaded, and those others shared with them, to hide them from "
+           "the rest of the family, say they are fine, or suggest them for removal to an admin; an admin sees the "
+           "whole library's."))),
     "cleanup_no_faces": Page(N_("No faces found"), (
         N_("Photos where the AI's description sees people but no face was found in them, the newest first. Hover over "
            "a photo for what the description says."),
@@ -384,7 +387,15 @@ PAGES = {
            "find: their people face away or are too far off, and they aren't listed again; Undo, or Recent changes, "
            "lists them again. Either takes them off this list."),
         N_("The worker also looks closely at every photo on its own, some each pass (Settings → Faces), and at a photo "
-           "turned when no face is found: a photo it has looked at leaves this list."))),
+           "turned when no face is found: a photo it has looked at leaves this list. A family member sees the photos "
+           "they see."))),
+    "cleanup_suggested": Page(N_("Suggested for removal"), (
+        N_("Photos family members suggested removing, the latest first. A family member moves to the Removed folder "
+           "only what they uploaded; for the rest of what they see they press Suggest for removal, on Cleanup's lists, "
+           "a photo's page or the bar for ticked photos. Each photo here says who suggested it and from where."),
+        N_("Move to Removed takes the ticked photos out of the library, to the Removed folder, from which they can be "
+           "put back. Keep stops cleanup suggesting them, here and on every other list; Kept undoes that."),
+        SELECTING)),
     "person": Page(N_("A person"), (
         N_("Everything about one person: their name, sex, birth, family and other relationships, life events, "
            "documents and photos."),
@@ -680,8 +691,10 @@ PAGES = {
            "Nothing is removed until you select it; removed files move to the Removed folder and can be put back."),
         N_("Private papers, first and by itself: photos of identity cards, tax forms, health records and the like, to "
            "hide from family members."),
-        N_("With a family account: private papers, faces to name, your part of the family tree, and blank, blurry and "
-           "similar shots among the photos you uploaded yourself (an admin can put back what you move to Removed)."))),
+        N_("Suggested for removal: photos family members asked an admin to remove, to remove or keep."),
+        N_("With a family account: the lists of the photos you see (dates, faces, your part of the family tree, blank, "
+           "blurry and similar shots, screenshots), whose photos you suggest for removal to an admin, and of the "
+           "photos you uploaded or that others shared with you, private papers to hide and turned photos to turn."))),
     "cleanup_copies": Page(N_("Duplicate copies"), (
         N_("Pairs of folders holding identical copies of the same photos. Remove the copies from one folder; the other "
            "keeps them. Keep a pair to stop it being suggested."),)),
@@ -690,7 +703,8 @@ PAGES = {
            "list for good."), SELECTING)),
     "cleanup_similar": Page(N_("Similar shots"), (
         N_("Groups of burst shots and copies of the same picture. The best of each group is kept; the rest are ticked "
-           "for removal. Pick a kind to work through one at a time."),)),
+           "for removal. Pick a kind to work through one at a time. A family member suggests the ticked ones for "
+           "removal to an admin."),)),
     "cleanup_removed": Page(N_("Removed"), (
         N_("Files moved to the Removed folders, by when. Restore puts them back where they were. Emptying deletes them "
            "for good, and with them the previews and face crops LineageBox made."),)),
@@ -711,7 +725,9 @@ PAGES = {
         N_("Sure means two or more faces agree, or one face does and the AI, shown the photo both ways, agrees too. "
            "Settings → Cleanup can also list those worth a look: one face the AI hasn't agreed on yet, or faces the AI "
            "disagrees with. A photo with no clear face can't be found this way."),
-        N_("Any photo can also be turned by hand, under its files on its own page."), SELECTING)),
+        N_("Any photo can also be turned by hand, under its files on its own page."),
+        N_("A family member sees and turns only the photos they uploaded, and those others shared with them: turning "
+           "one changes its file."), SELECTING)),
     "cleanup_kept": Page(N_("Kept"), (
         N_("Photos and folder pairs you chose to keep: cleanup doesn't suggest them. Undo to let it."),)),
     "status": Page(N_("Status"), (

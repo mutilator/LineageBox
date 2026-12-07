@@ -124,12 +124,12 @@ from every face you name, so each answer helps it find the rest.
   - **Ages to check:** faces named as someone who can't be them by their age: the photo is dated before they were
     born, or the face looks like a young child's while they were grown up then and the photo's date was set by hand
     or said to be right (otherwise it is under **Suggested dates → Looks too young**). Usually the name is right and
-    the photo's date is wrong (see [Dates](#dates)); **Not them** takes the name off, and an admin's **Right as it
-    is** stops listing one.
+    the photo's date is wrong (see [Dates](#dates)); **Not them** takes the name off, and **Right as it is** stops
+    listing one.
   - **Faces missed:** group photos where some faces were found and the AI is sure it sees more people, family photos
-    first. **Look for faces again** looks more closely; the photo then leaves the list (**All found**, for an admin,
-    takes it off as it is).
-- **Cleanup → No faces found** (admins) lists the photos where the AI is sure it sees someone but no face was found at
+    first. **Look for faces again** looks more closely; the photo then leaves the list (**All found** takes it off as
+    it is).
+- **Cleanup → No faces found** lists the photos where the AI is sure it sees someone but no face was found at
   all, the newest first (hover over one for the description). Tick those with faces to find and press **Look
   again**: the worker looks at them more closely in the background, a few a minute, and recognizes the faces it
   finds. Tick those whose people face away or are too far off and press **No faces to find**: they aren't listed
@@ -768,7 +768,7 @@ back. Photos of that camera read later are moved the same way, dates set by hand
 each change (photos of the camera read since go back too).
 
 **Scans:** a scanner, or a phone's scanning app, dates what it scans by the day it was scanned, so a letter from 1952
-scanned this year is dated this year. **Cleanup → Suggested dates** (for admins) lists them in three tabs:
+scanned this year is dated this year. **Cleanup → Suggested dates** lists them in three tabs:
 
 - **Documents:** photos marked as a document on their page, or that the AI describes as one, that were scanned, plus
   documents with no date at all but their file's time. A document dated by its folder is left alone: someone named
@@ -797,7 +797,7 @@ of its folder or file (ScannedPhotos, CamScanner, Scan_0001). Under each, what c
 **Date it** gives it that date, as if you had typed it on its page. The box below starts with the date it has now:
 change it to the date as you know it, or keep it, and press **Date it** there. Either can be undone on Recent changes,
 and the scan leaves the list. **Its date is right** leaves it as it is and takes it off. **Remove it** moves it to the
-Removed folder, as on its own page.
+Removed folder, as on its own page; a family member has **Suggest removing it** instead (see [Cleanup](#cleanup)).
 
 ![A scan on Suggested dates: 1 the likeliest date, from the scans beside it, 2 what who is in it allows, 3 a box for the date as you know it, 4 Its date is right](screenshots/suggested-dates.webp)
 
@@ -981,8 +981,8 @@ passport, a Social Security card), bank and credit cards, checks, tax forms, ins
 birth and marriage certificates of people still living. Family members shouldn't see these, but a family member sees
 any photo with someone they see named in it, so a driver's license whose face is recognized is seen by that person's
 whole family. The card turns red while there are some, and admins are told on **New for you** when new ones are found.
-An admin sees the whole library's; a family member sees the photos they uploaded themselves, to hide or keep as they
-choose.
+An admin sees the whole library's; a family member sees those among the photos they uploaded and the photos shared
+with them, to hide or keep as they choose.
 
 - Tick them and press **Hide from family members**: no family member sees them again, whoever is in them, on any page,
   share or photo frame. Whoever uploaded one still sees it, and admins do. **Fine to show** stops listing those that
@@ -990,7 +990,7 @@ choose.
   again**.
 - **Move to Removed** takes the ticked photos out of the library, to the Removed folder, as on the other Cleanup
   lists: those you don't want to keep at all. An admin can put them back from **Removed** until it is emptied. A
-  family member's are the photos they uploaded, so they remove those too.
+  family member moves the photos they uploaded there too, and suggests removing the others.
 - They are found in the AI's descriptions: a phrase such as "driver's license" or "tax form" in a description of a
   document or an object (not one of people, where "identification" is a badge at the zoo), or something in the text
   it read off the photo that looks like a Social Security number or a card number. That text is never shown on the
@@ -1047,6 +1047,9 @@ choose.
 - **Backs of prints:** the backs of prints scanned front and back, with the date the AI read on each, to check and
   remove (see [Dates](#dates)). Only when Settings → Folders → Backs of prints is on.
 - **No faces found:** photos where the AI sees people and no face was found, to look at again or set aside.
+- **Suggested for removal:** photos family members suggested removing, each with who suggested it and from where
+  (Blank and blurry, its own page...). Move the ticked ones to Removed, or press **Keep** for those to stay: either
+  takes them off the list. Only when someone has suggested one.
 - **Keep** takes photos off the lists for good. Tick them and press **Keep**, press **Keep all** on a group of similar
   shots, or **Keep both** on a pair of folders. **Kept** lists them all and can put any back.
 - **Recent changes:** what was changed on the site (names given, people merged or removed, tags, dates, the family
@@ -1055,10 +1058,16 @@ choose.
 
 Any search result has **Select photos to remove**.
 
-A family member's Cleanup page has **Confirm faces** and **Family tree** for their part of the family, and **Blank and
-blurry** and **Similar shots** for the photos they uploaded themselves (those with no copy anywhere else). They tick
-and move those to Removed as they can their uploads anywhere; an admin can put them back. Keep, and moving the ticked
-photos of every group at once, are admins' only.
+A family member's Cleanup page has the lists of the photos they see: **Confirm faces**, **No faces found** and
+**Family tree** for their part of the family, **Suggested dates**, **Blank and blurry**, **Similar shots**, and
+**Papers, screens, wiring and repairs**. They mark faces, dates and problems right, look for faces again and date
+photos, as an admin does; each change has its Undo. Where an admin moves photos to Removed, a family member presses
+**Suggest for removal** (or **Suggest removing it** on a photo's page): an admin then finds them under **Suggested
+for removal**, and the photos leave the family member's own lists. The photos they uploaded they still move to Removed
+themselves, from their folders. **Private papers** and **Turned photos** list only the photos they uploaded and those
+shared with them (a folder, a photo, or their partner's uploads): those they hide and turn as an admin does, since
+turning changes the file. Keep, moving every group of similar shots at once, Duplicate copies, Damaged files, Camera
+clocks, Backs of prints, Same person?, Kept, Removed and Recent changes are admins' only.
 
 ## AI assistants
 

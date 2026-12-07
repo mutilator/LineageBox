@@ -12,6 +12,7 @@ from lineagebox import face_ages, faces  # Cleanup → Camera clocks' count; Con
 from lineagebox import scan_dates  # Cleanup → Suggested dates' count
 from lineagebox import photo_backs  # Cleanup → Backs of prints' count
 from lineagebox import private  # Cleanup → Private papers' count
+from lineagebox import removal  # Cleanup → Suggested for removal's count
 from lineagebox.web.common import ADMIN, MEMBER, ImageIds, SameBody, UndoSinceBody, from_app, merge_spec, moved_answer
 from lineagebox.web.deps import con, page, paging, site, viewer, writer
 from lineagebox.web.site import Site
@@ -20,7 +21,7 @@ router = APIRouter()
 ACCESS = {
     "/cleanup": MEMBER,
     "/cleanup/counts/{part}": MEMBER,  # a member's parts only (_parts)
-    "/cleanup/turned": ADMIN,
+    "/cleanup/turned": MEMBER,  # a member: of theirs (their uploads and what was shared with them)
     "/cleanup/family": MEMBER,
     "/cleanup/damaged": ADMIN,
     "/api/damaged/remove": ADMIN,
@@ -33,10 +34,10 @@ ACCESS = {
     "/api/same/merge": ADMIN,
     "/api/same/different": ADMIN,
     "/cleanup/copies": ADMIN,
-    "/cleanup/similar": MEMBER,  # a member: of their own uploads (own_uploads)
+    "/cleanup/similar": MEMBER,  # a member: of the photos they see, to suggest for removal (listed)
     "/api/similar/remove-all": ADMIN,
-    "/cleanup/blurry": MEMBER,  # a member: of their own uploads
-    "/cleanup/reference/{kind}": ADMIN,
+    "/cleanup/blurry": MEMBER,  # a member: of the photos they see
+    "/cleanup/reference/{kind}": MEMBER,  # a member: of the photos they see
     "/cleanup/removed": ADMIN,
     "/cleanup/kept": ADMIN,
     "/api/cleanup/copies": ADMIN,
@@ -51,6 +52,7 @@ ACCESS = {
 # tabs or lists of more than one thing shows them all added up, and says how many of each (_cleanup_counts.html).
 COUNTS = {
     "private": lambda c, now: _private_counts(c),  # above the others (cleanup.html), routes/private.py
+    "suggested": lambda c, now: removal.count(c),  # routes/removal.py
     "copies": lambda c, now: cleanup.summary(c, now.blurry_below, {"redundant_copies"}),
     "similar": lambda c, now: cleanup.summary(c, now.blurry_below, {"similar_groups"}),
     "blurry": lambda c, now: cleanup.summary(c, now.blurry_below, {"blurry", "unmeasured"}),
@@ -95,29 +97,56 @@ def _kept_counts(c, now) -> dict:
     return {"kept": cleanup.summary(c, now.blurry_below, {"kept"})["kept"] - pairs, "pairs": pairs}
 
 
-# private papers among their own uploads (to hide from the rest of the family), faces to name, their part of the
-# tree, and the blank, blurry and similar shots among their own uploads (which they may move to Removed); the rest is
-# the whole library's
-MEMBER_PARTS = ("private", "faces", "family", "blurry", "similar", "described")
-# a member's counts of what they uploaded: (c, now, their photos)
-OWN_COUNTS = {
-    "private": lambda c, now, own: _private_counts(c, own),
-    "blurry": lambda c, now, own: {"blurry": cleanup.blurry(c, now.blurry_below, 0, 0, own)[1], "unmeasured": 0},
-    "similar": lambda c, now, own: {"similar_groups": cleanup.similar_groups(c, "all", only=own)[1]},
-}
-# a member's counts that the whole tree bears out: (c, now, a connection that sees everyone). Their part of the tree
-# leaves out the links to people outside it (family_check.check).
-WHOLE_COUNTS = {
-    "family": lambda c, now, whole: {"issues": len(family_check.check(c, whole))},
+# A family member's parts, of the photos they see: dates, faces, their part of the tree, and what could go, which they
+# suggest for removal (removal.py) unless they uploaded it. What changes a photo's file or who sees it (turning it,
+# hiding private papers) keeps to theirs: their uploads and what others shared with them. The rest is the admins': the
+# library's copies, damaged files, cameras' clocks, the backs of prints, Removed and Kept, everyone's changes.
+MEMBER_PARTS = {"private", "faces", "nofaces", "family", "turned", "dates", "blurry", "similar", "reference",
+                "described"}
+# a member's numbers that differ from the admins' (the rest: COUNTS on their connection): (c, now, v, a connection
+# that sees everyone). Their part of the tree leaves out the links to people outside it (family_check.check).
+MEMBER_COUNTS = {
+    "private": lambda c, now, v, w: _private_counts(c, theirs(c, v)),
+    "blurry": lambda c, now, v, w: {"blurry": cleanup.blurry(c, now.blurry_below, 0, 0, listed(c, v))[1],
+                                    "unmeasured": 0},
+    "similar": lambda c, now, v, w: {"similar_groups": cleanup.similar_groups(c, "all", only=listed(c, v))[1]},
+    "reference": lambda c, now, v, w: {"reference": {k: len(x) for k, x in reference(c, v).items()}},
+    "nofaces": lambda c, now, v, w: {"photos": faces.no_faces(c, 0, 0)[1],
+                                     "waiting": len(set(settings.get(c, faces.LOOK_AGAIN_KEY, [])) & v.images)},
+    "turned": lambda c, now, v, w: {"turned": len(turned(c, v, now.turn_suggest))},
+    "family": lambda c, now, v, w: {"issues": len(family_check.check(c, w))},
 }
 COUNTS_FOR = 60  # seconds each part's numbers are kept
 
 
 def _parts(v, now) -> tuple[str, ...]:
     """The parts of the Cleanup page this viewer gets, in order."""
-    if v.limited:
-        return MEMBER_PARTS
-    return tuple(p for p in COUNTS if (p != "turned" or now.turn_suggest != "off") and (p != "backs" or now.photo_backs))
+    return tuple(p for p in COUNTS if (p != "turned" or now.turn_suggest != "off") and (p != "backs" or now.photo_backs)
+                 and (not v.limited or p in MEMBER_PARTS))
+
+
+def theirs(c, v) -> set[int] | None:
+    """The photos a viewer may turn, and hide from family members, here: every one for an admin (None); a member's
+    own uploads (own_uploads) and the photos others shared with them as themselves (access.Shared.given)."""
+    return own_uploads(c, v) | set(v.given) if v.limited else None
+
+
+def listed(c, v) -> set[int] | None:
+    """The photos a viewer's lists of what could go show: every one for an admin (None); for a member, those they see
+    but those they suggested for removal already."""
+    return set(v.images) - removal.suggested_by(c, v.account_id) if v.limited else None
+
+
+def reference(c, v) -> dict[str, list[dict]]:
+    """The reference photos by kind (cleanup.reference_photos), of those the viewer's lists show (listed)."""
+    found, shown = cleanup.reference_photos(c), listed(c, v)
+    return found if shown is None else {k: [x for x in xs if x["id"] in shown] for k, xs in found.items()}
+
+
+def turned(c, v, level: str) -> list[dict]:
+    """The photos that look turned (orientation.suggestions), of those the viewer may turn (theirs)."""
+    found, mine = orientation.suggestions(c, level), theirs(c, v)
+    return found if mine is None else [s for s in found if s["id"] in mine]
 
 
 @router.get("/cleanup", response_class=HTMLResponse)
@@ -136,10 +165,8 @@ def cleanup_counts(request: Request, part: str, v=Depends(viewer), c=Depends(con
     if part not in _parts(v, now):
         raise HTTPException(404)
     # kept a minute (Site.kept): coming back to Cleanup counts nothing again, unless something was changed meanwhile
-    if v.limited and part in OWN_COUNTS:  # of what they uploaded
-        work = lambda: OWN_COUNTS[part](c, now, own_uploads(c, v))  # noqa: E731
-    elif v.limited and part in WHOLE_COUNTS:
-        work = lambda: WHOLE_COUNTS[part](c, now, w)  # noqa: E731
+    if v.limited and part in MEMBER_COUNTS:
+        work = lambda: MEMBER_COUNTS[part](c, now, v, w)  # noqa: E731
     else:
         work = lambda: COUNTS[part](c, now)  # noqa: E731
     n = s.keep(v, ("cleanup", part, now.blurry_below, now.turn_suggest), COUNTS_FOR, work)
@@ -147,17 +174,21 @@ def cleanup_counts(request: Request, part: str, v=Depends(viewer), c=Depends(con
 
 
 @router.get("/cleanup/turned", response_class=HTMLResponse)
-def cleanup_turned_page(request: Request, c=Depends(con), s: Site = Depends(site)):
+def cleanup_turned_page(request: Request, v=Depends(viewer), c=Depends(con), s: Site = Depends(site)):
+    """The photos that look turned; a member's of theirs (their uploads and what was shared with them): turning one
+    changes its file."""
     now = s.live(c)
-    found = orientation.suggestions(c, now.turn_suggest)
+    found = turned(c, v, now.turn_suggest)
     rows = {r["id"]: r for r in c.execute(f"""SELECT id, sha256, taken_at, format, media FROM image
                                               WHERE id IN ({','.join('?' * len(found))})""", [s["id"] for s in found])}
     for s in found:
         s["image"] = rows[s["id"]]
         s["problem"] = writeback.why_not(rows[s["id"]], turn=True)
+    fine = set(settings.get(c, orientation.OK_KEY, []))
+    mine = theirs(c, v)
     return page(request, "cleanup_turned.html", nav="cleanup", sure=[s for s in found if not s["doubt"]],
                 unsure=[s for s in found if s["doubt"]], level=now.turn_suggest,
-                ok_count=len(settings.get(c, orientation.OK_KEY, [])))
+                ok_count=len(fine if mine is None else fine & mine))
 
 
 @router.get("/cleanup/family", response_class=HTMLResponse)
@@ -275,12 +306,12 @@ def copies_page(request: Request, pg: int = Query(1, alias="page", ge=1), per: s
 @router.get("/cleanup/similar", response_class=HTMLResponse)
 def similar_page(request: Request, kind: str = "all", keep: str = "raw", pg: int = Query(1, alias="page", ge=1),
                  per: str | None = None, v=Depends(viewer), c=Depends(con)):
-    """Groups of similar shots to clear; a member's of their own uploads only, without Keep (the library's lists are
-    the admins') and without clearing every group at once."""
+    """Groups of similar shots to clear; a member's of the photos they see, to suggest for removal, without Keep (the
+    library's lists are the admins') and without clearing every group at once."""
     if kind not in cleanup.SIMILAR_KINDS:
         raise HTTPException(404)
     p = paging(request, "similar", pg, per, "25")
-    own = own_uploads(c, v) if v.limited else None
+    own = listed(c, v)
     groups, p.total = cleanup.similar_groups(c, kind, keep != "jpeg", p.offset, p.size, own)
     bulk = kind in cleanup.COPY_KINDS and not v.limited
     return page(request, "cleanup_similar.html", groups=groups, total=p.total, paging=p,
@@ -300,11 +331,10 @@ def remove_all_similar(kind: str = Query(), keep: str = "raw", c=Depends(con), s
 @router.get("/cleanup/blurry", response_class=HTMLResponse)
 def blurry_page(request: Request, pg: int = Query(1, alias="page", ge=1), per: str | None = None,
                 v=Depends(viewer), c=Depends(con), s: Site = Depends(site)):
-    """Photos with almost no sharp detail, worst first; a member's of their own uploads only."""
+    """Photos with almost no sharp detail, worst first; a member's of the photos they see, to suggest for removal."""
     p = paging(request, "blurry", pg, per, "100")
     below = s.live(c).blurry_below
-    own = own_uploads(c, v) if v.limited else None
-    images, p.total = cleanup.blurry(c, below, p.offset, p.size, own)
+    images, p.total = cleanup.blurry(c, below, p.offset, p.size, listed(c, v))
     return page(request, "cleanup_list.html", title="Blank and blurry", images=images, total=p.total, paging=p,
                 reason="blank or blurry", kind="blurry",
                 unmeasured=0 if v.limited else cleanup.summary(c, below, {"unmeasured"})["unmeasured"])
@@ -324,11 +354,13 @@ def own_uploads(c, v) -> set[int]:
 
 @router.get("/cleanup/reference/{kind}", response_class=HTMLResponse)
 def reference_page(request: Request, kind: str, pg: int = Query(1, alias="page", ge=1), per: str | None = None,
-                   c=Depends(con)):
+                   v=Depends(viewer), c=Depends(con)):
+    """Photos taken to remember something (cleanup.REFERENCE); a member's of the photos they see, to suggest for
+    removal."""
     if kind not in cleanup.REFERENCE:
         raise HTTPException(404)
     p = paging(request, "reference", pg, per, "100")
-    images = cleanup.reference_photos(c)[kind]
+    images = reference(c, v)[kind]
     p.total = len(images)
     s = catalog.stats(c)
     return page(request, "cleanup_list.html", title=cleanup.REFERENCE_LABELS[kind],

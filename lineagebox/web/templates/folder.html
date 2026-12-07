@@ -79,7 +79,7 @@
   {{ pc.pieced(photos) }}
   {{ m.bulk_bar(remove=(_("Move the ticked photos' files in this folder to the Removed folder (their copies elsewhere stay); they can be put back from Removed") if viewer.admin
                         else _("Move the ticked photos' files in this folder to the Removed folder (their copies elsewhere stay); an admin can put them back")) if own else none,
-                models=viewer.admin, everything=everything) }}
+                models=viewer.admin, everything=everything, suggest=viewer.limited and not own) }}
 </form>
 {% else %}
 {{ pc.pieced(photos) }}

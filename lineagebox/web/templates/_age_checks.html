@@ -28,10 +28,8 @@ a whole camera's dates at once under <a href="/cleanup/camera-clock">Camera cloc
       <span class="age-answers">
         <button type="button" class="quiet" data-api="/api/faces/{{ f.face_id }}/not" data-remove="#age{{ f.face_id }}"
                 title="{{ _("It isn't %(name)s: take the name off", name=p.name) }}">{% trans %}Not them{% endtrans %}</button>
-        {%- if viewer.admin %}
         <button type="button" class="quiet" data-api="/api/faces/{{ f.face_id }}/age-ok" data-remove="#age{{ f.face_id }}"
                 title="{{ _('It is %(name)s: stop listing it', name=p.name) }}">{% trans %}Right as it is{% endtrans %}</button>
-        {%- endif %}
       </span>
     </div>
     {%- endfor %}

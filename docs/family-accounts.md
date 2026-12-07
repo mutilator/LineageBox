@@ -41,8 +41,9 @@ each photo) names only the people the member sees.
 
 Tags, places on the map, life events, documents, written sources, tours, albums, family books, search results (by words and by meaning) and counts all
 follow from those people and photos, and so does a photo's **More like this**. Each account's favorites (♡) are its
-own: nobody else sees them. Settings, Status and the Cleanup pages
-that move files are for admins only, except Blank and blurry and Similar shots of a member's own uploads (below).
+own: nobody else sees them. Settings, Status and most of Cleanup's
+moving of files are for admins only; a member's Cleanup page lists what they see, and they suggest photos for removal
+(below).
 
 A member's menu, at the side, has Add photos, Home, Library (Folders, which is their uploads and what is shared with
 them, Timeline, Map, Tags), Collections, People and Tidy up; only Admin isn't there. Their pages say things
@@ -180,9 +181,12 @@ page.
 
 Members manage their uploads from **Folders**. They open one of their folders to move it, with everything in it, to the
 Removed folder, or tick photos in it to move only those. They can remove only their own uploads, and an admin can put
-anything back from **Cleanup → Removed**. Their Cleanup page also lists **Blank and blurry** and **Similar shots**
-among the photos they uploaded and nobody else has (no copy outside their uploads folder), to tick and move to Removed
-the same way; Keep, and clearing every group at once, stay with the admins.
+anything back from **Cleanup → Removed**. Their Cleanup page lists **Blank and blurry**, **Similar shots** and
+**Papers, screens, wiring and repairs** among all the photos they see. There, and on the page of a photo that isn't
+theirs, they tick photos and press **Suggest for removal**: an admin finds them under **Cleanup → Suggested for
+removal**, with who suggested each and from where, and moves them to Removed or keeps them. A suggestion leaves the
+member's lists, and its Undo takes it back. **Private papers** and **Turned photos** list the photos they uploaded and
+those shared with them, to hide or turn; Keep, and clearing every group at once, stay with the admins.
 
 ## Stories
 
@@ -250,7 +254,8 @@ with, with **Stop sharing**.
   people.
 - Members see **Cleanup → Confirm faces** for their part of the family, with **Ages to check** (faces named as someone
   who can't be them by their age) and **Faces missed** (group photos with faces to look for again). They can take a
-  wrong name off or look again; **Right as it is**, **All found** and **Camera clocks** are for admins.
+  wrong name off, look again, or say it is **Right as it is** or **All found**; **Camera clocks** are for admins.
+  **No faces found** and **Suggested dates** list the photos they see, to look at again, set aside or date.
 - On the page of anyone they see, members can write the **life story** and notes, choose the **portrait** (from the
   faces named as them in photos the member sees), add **sources** for them or their life events, and say a child was
   adopted or fostered. Each is on Recent changes, with Undo. **Cleanup → Family tree** shows them the checks for their
