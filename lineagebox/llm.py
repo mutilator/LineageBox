@@ -70,6 +70,19 @@ class Ollama:
         except httpx.HTTPError:
             return False
 
+    def graphics_card(self) -> str | None:
+        """How much of the models it has loaded Ollama keeps on a graphics card: "all", "part" or "none" (the
+        processor alone), for usage reports (telemetry.py); None when it has none loaded or doesn't answer."""
+        try:
+            loaded = self.http.get("/api/ps", timeout=5).json().get("models") or []
+            size = sum(int(m.get("size") or 0) for m in loaded)
+            on_card = sum(int(m.get("size_vram") or 0) for m in loaded)
+        except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+            return None
+        if not size:
+            return None
+        return "all" if on_card >= size else "part" if on_card else "none"
+
     def model_problem(self) -> ModelProblem | None:
         """None when the model is there and can look at pictures (or this Ollama is too old to say)."""
         try:

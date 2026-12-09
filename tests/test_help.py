@@ -28,7 +28,8 @@ def test_every_page_list_matches_the_menu(cfg, con):
         menu = html[html.index('<nav id="menu"'):html.index("</nav>", html.index('<nav id="menu"'))]
         listed = html[html.index('<dl class="pages-list">'):]
         listed = listed[:listed.index("</dl>")]
-        return (set(re.findall(r'<a href="(/[^"]*)"', menu)) - {"/status#updates"},
+        # less the notices for admins at its foot: Update available, and Usage reports until they are chosen
+        return (set(re.findall(r'<a href="(/[^"]*)"', menu)) - {"/status#updates", "/settings/usage-reports"},
                 set(re.findall(r'<dt><a href="(/[^"]*)">', listed)))
 
     home = TestClient(webapp.create_app(cfg), client=LAN)  # no accounts: everyone is an admin, nobody uploads

@@ -4,6 +4,7 @@ import dataclasses
 import json
 import re
 import time
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
@@ -116,9 +117,11 @@ def suggested_tours(request: Request, v=Depends(viewer), c=Depends(con), s: Site
 
 
 @router.get("/tours/try", response_class=HTMLResponse)
-def try_tour(request: Request, body: str = "", v=Depends(viewer), c=Depends(con), s: Site = Depends(site)):
-    """A tour not saved yet (one of Home's memories): what POST /api/tours would make of the body, to play, and
-    Keep as a tour to save it."""
+def try_tour(request: Request, body: str = "", select: bool = False, v=Depends(viewer), c=Depends(con),
+             s: Site = Depends(site)):
+    """A tour not saved yet (one of Home's memories, or a suggestion on Tours): what POST /api/tours would make of the
+    body, to play, Keep as a tour to save it, and its photos to tick and work on together (put in an album, dated,
+    tagged) as a saved tour's are, without saving it first."""
     try:
         asked = json.loads(body)
         if not isinstance(asked, dict):
@@ -128,12 +131,14 @@ def try_tour(request: Request, body: str = "", v=Depends(viewer), c=Depends(con)
         raise HTTPException(404, "No such tour") from None
     chosen = tours.photos(c, spec, s.live(c).blurry_below)
     images = _tiles(chosen)
-    photos = pieces.part(request, images, "")
+    photos = pieces.part(request, images, "", select)
     if photos["w"].piece:
         return page(request, "_piece.html", p=photos)
     name = tours.title(c, spec)
     return page(request, "tour.html", nav="tours", tour={"id": None, "name": name, "spec": spec},
                 images=images, photos=photos, slides=with_title(c, name, chosen), about=tours.describe(c, spec),
+                select=select, everything=[p["id"] for p in images] if select else None,
+                here="/tours/try?" + urlencode({"body": body}),
                 ctx="", theirs=False, from_whom=None, sharing=None, keep=asked, video=None)
 
 
@@ -185,7 +190,7 @@ def tour_page(request: Request, tour_id: int, select: bool = False, v=Depends(vi
     signed_in = getattr(request.state, "account", None)
     return page(request, "tour.html", nav="tours", tour=t, images=images, slides=with_title(c, t["name"], chosen),
                 photos=pieces.part(request, images, f"tour:{tour_id}", select), select=select,
-                everything=[p["id"] for p in images] if select else None,
+                everything=[p["id"] for p in images] if select else None, here=f"/tour/{tour_id}",
                 about=tours.describe(c, t["spec"]), ctx=f"tour:{tour_id}", theirs=theirs, from_whom=from_whom,
                 sharing=share_panel(w, v, "tour", tour_id) if theirs and signed_in else None,
                 video=video_part("tour", tour_id, slideshow.latest(w, v.account_id, "tour", tour_id)))

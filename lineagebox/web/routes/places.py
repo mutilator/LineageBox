@@ -5,6 +5,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 import json
+import re
 
 from lineagebox import albums, catalog, changes, journeys, places, towns, writeback
 from lineagebox.web.common import ADMIN, MEMBER, ImageIds, PlaceBody, PlaceConfirmBody, from_app, images_or_404
@@ -19,6 +20,7 @@ ACCESS = {
     "/api/places/confirm": ADMIN,
     "/api/places/target": MEMBER,
     "/api/towns": MEMBER,
+    "/api/places/address": MEMBER,
     "/api/images/{image_id}/place": MEMBER,
     "/api/selection/place": MEMBER,
     "/api/folders/{folder_id}/place": ADMIN,
@@ -121,10 +123,31 @@ def place_target(kind: str = Query(pattern="^(image|folder|album)$"), id: int = 
             "by_hand": spot is not None}
 
 
+LINK = re.compile(r"https?://|maps\.app\.goo\.gl|goo\.gl/maps", re.I)
+
+
 @router.get("/api/towns")
-def find_towns(q: str = Query("", max_length=80)):
-    """Towns whose names start as typed, from the list that comes with LineageBox: nothing is asked online."""
-    return {"towns": towns.search(q)}
+def find_towns(q: str = Query("", max_length=2000)):
+    """Towns whose names start as typed ("Spring", "Springfield, IL", the town of an address), from the list that comes
+    with LineageBox, or the spot of coordinates or a map's link typed or pasted in: nothing is asked online. link is
+    True for a link that doesn't say where (a short one), which the map page explains."""
+    if spot := places.spot_in(q):
+        lat, lon = spot
+        near = towns.label(lat, lon)
+        return {"towns": [{"name": f"{lat:.5f}, {lon:.5f}" + (f" ({near})" if near else ""), "lat": lat, "lon": lon,
+                           "exact": True}]}
+    if LINK.search(q):
+        return {"towns": [], "link": True}
+    return {"towns": towns.search(q[:200])}
+
+
+@router.get("/api/places/address", dependencies=[Depends(from_app)])
+def find_address(q: str = Query(max_length=places.ADDRESS_MOST), w=Depends(writer), s: Site = Depends(site)):
+    """An address (or a village too small for the town list) found by OpenStreetMap, when someone presses the button
+    for it while putting photos on the map: what was typed goes to [places] url, and nothing else. Off with
+    places_search. From the app's own script only, as a page elsewhere could otherwise have this server ask. On w,
+    for a refusal's pause, which the worker keeps to as well."""
+    return places.find_address(w, s.shared_cfg(), q)
 
 
 @router.post("/api/images/{image_id}/place", dependencies=[Depends(from_app)])

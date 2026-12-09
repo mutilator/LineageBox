@@ -10,8 +10,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
-from lineagebox import (access, accounts, catalog, cleanup, db, events, family, memories, people, settings, storage,
-                        tours)
+from lineagebox import (access, accounts, albums, catalog, cleanup, db, events, family, memories, people, settings,
+                        storage, tours)
 from lineagebox.ingest import ingest
 from lineagebox.scan import scan
 from lineagebox.web import app as webapp
@@ -328,6 +328,26 @@ def test_memories_from_this_week_in_earlier_years(dated, cfg, con):
     r = client.post("/api/tours", content=body, headers={**APP, "Content-Type": "application/json"})
     saved = tours.tour(con, int(r.json()["go"].rsplit("/", 1)[1]))
     assert saved["name"] == found[0]["sub"] and len(tours.photos(con, saved["spec"])) == 5
+
+
+def test_a_tour_not_saved_yet_has_its_photos_ticked_and_put_in_an_album(dated, cfg, con):
+    """Select photos on a memory's tour, as on a saved one: no saving a tour first to make an album of it."""
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    href = memories.years_ago(con, TODAY)[0]["href"]
+    page = client.get(href).text
+    assert href.replace("&", "&amp;") + "&amp;select=1" in page and "Select photos" in page
+    ticking = client.get(href + "&select=1").text
+    assert 'class="select-form"' in ticking and "Done selecting" in ticking and "data-everything" in ticking
+    everything = json.loads(re.search(r"<script type=\"application/json\" data-everything>(.*?)</script>",
+                                      ticking).group(1))
+    assert sorted(everything) == sorted(dated[f"ago5_{i}.jpg"] for i in range(5))
+    # its photos' next pieces keep their tick boxes too (pieces.py)
+    assert 'type="checkbox"' in client.get(href + "&select=1&skip=0&upto=9&piece=1").text
+    r = client.post("/api/albums/add", json={"album": "Five years ago", "image_ids": everything}, headers=APP)
+    assert r.status_code == 200, r.text
+    album = con.execute("SELECT id FROM album WHERE name = 'Five years ago'").fetchone()[0]
+    assert sorted(albums.photo_ids(con, album)) == sorted(everything)
+    assert tours.tours(con) == []  # and no tour was saved on the way
 
 
 def test_a_tour_not_saved_yet_must_make_sense(dated, cfg, con):

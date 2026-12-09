@@ -51,9 +51,10 @@ def library(tmp_path):
 
 @pytest.fixture
 def cfg(tmp_path, library):
-    # no repository: a worker pass in a test never asks GitHub for releases (test_updates.py names one, and a fake)
+    # no repository: a worker pass in a test never asks GitHub for releases (test_updates.py names one, and a fake);
+    # nor sends a usage report anywhere real (test_telemetry.py fakes the service)
     return Config(share_root=library.parent, folders=(library.name,), data_dir=tmp_path / "data", ingest_threads=2,
-                  preview_size=48, thumb_size=16, update_repository="")
+                  preview_size=48, thumb_size=16, update_repository="", telemetry_url="https://telemetry.test")
 
 
 @pytest.fixture

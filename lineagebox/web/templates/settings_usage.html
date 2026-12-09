@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}{% trans %}Usage reports{% endtrans %}{% endblock %}
+{% block main %}
+<h1>{% trans %}Settings{% endtrans %}</h1>
+<div class="settings-page">
+{% include "_settings_nav.html" %}
+<div class="settings-body">
+<div class="settings">
+<section class="panel" id="usage-reports">
+  <h2>{% trans %}Usage reports{% endtrans %}</h2>
+  <p class="meta">{% trans host=usage.host %}Once a day LineageBox can send a short report about itself to LineageBox's
+  project, at {{ host }}. It holds counts, ranges and yes-or-no answers, never anything about your family: no names,
+  faces, photos, descriptions, tags, places, dates, folder names, addresses or emails. The project uses them to know
+  how many LineageBoxes there are, what to work on next, and what goes wrong.{% endtrans %}
+  {%- if cfg.telemetry_url %} {% trans url=cfg.telemetry_url %}What all the reports add up to is public, on
+  <a href="{{ url }}" target="_blank" rel="noopener">the service's page</a>.{% endtrans %}{% endif %}</p>
+  <p class="hint">{% trans %}Each report also says which version of LineageBox sent it, and has a random number that stands
+  for this LineageBox (made here, from nothing about it) so that it is counted once. Untick a part to leave it out;
+  with every part unticked, nothing is sent.{% endtrans %}</p>
+  <p><a href="{{ docs }}" target="_blank" rel="noopener">{% trans %}What each part sends, field by field{% endtrans %}</a>
+    {% trans %}(Usage reports, in LineageBox's documentation){% endtrans %}</p>
+
+  {%- if demo_resets %}
+  <p class="note">{% trans %}This is the demo: it sends no usage reports.{% endtrans %}</p>
+  {%- elif not usage.offered %}
+  <p class="note">{% trans %}Usage reports are switched off in the config file (<code>[telemetry] enabled</code> or
+    <code>url</code>): nothing is sent.{% endtrans %}</p>
+  {%- elif usage.stopped %}
+  <p class="note">{% trans at=usage.stopped.at|date %}The usage report service asked for no more reports on {{ at }}, so none
+    is sent.{% endtrans %}</p>
+  {%- elif not usage.seen %}
+  <p class="note">{% trans %}Nothing has been sent yet, and nothing will be until an admin presses Save here.{% endtrans %}</p>
+  {%- endif %}
+
+  <form data-api="/api/usage-reports" data-settings data-reload>
+    <fieldset class="usage-parts"{% if demo_resets or not usage.offered %} disabled{% endif %}>
+    <legend>{% trans %}What to send{% endtrans %}</legend>
+    <p><label class="choice"><input type="checkbox" name="send[]" value="setup"{% if "setup" in usage.send %} checked{% endif %}>
+      {% trans %}How it is set up{% endtrans %}</label>
+      <span class="hint">{% trans %}In Docker or not, the kind of processor (amd64 or arm64), the operating system, Python's
+      version and the catalog's version.{% endtrans %}</span></p>
+    <p><label class="choice"><input type="checkbox" name="send[]" value="library"{% if "library" in usage.send %} checked{% endif %}>
+      {% trans %}How big the library is{% endtrans %}</label>
+      <span class="hint">{% trans %}How many photos, videos, recordings, papers, people, people in the family tree and named
+      faces, and how much room the files take, each as a range such as 10k-50k.{% endtrans %}</span></p>
+    <p><label class="choice"><input type="checkbox" name="send[]" value="features"{% if "features" in usage.send %} checked{% endif %}>
+      {% trans %}What is used{% endtrans %}</label>
+      <span class="hint">{% trans %}Yes or no for each part of LineageBox (family accounts, passkeys, the free address, HTTPS,
+      the AI, speech, faces, search by meaning, map lookups, sidecars, backups, updates and more); how many member
+      accounts, connected apps and photo frames, as ranges; and the pages' language.{% endtrans %}</span></p>
+    <p><label class="choice"><input type="checkbox" name="send[]" value="ai"{% if "ai" in usage.send %} checked{% endif %}>
+      {% trans %}The AI models and how fast they go{% endtrans %}</label>
+      <span class="hint">{% trans %}The AI models' names when they are public ones (any other is sent as "other"), how many
+      photos were described in the last day (a range), and whether Ollama runs them on a graphics card.{% endtrans %}</span></p>
+    <p><label class="choice"><input type="checkbox" name="send[]" value="computer"{% if "computer" in usage.send %} checked{% endif %}>
+      {% trans %}This computer{% endtrans %}</label>
+      <span class="hint">{% trans %}How many processor cores it has, and how much memory (a range).{% endtrans %}</span></p>
+    <p><label class="choice"><input type="checkbox" name="send[]" value="problems"{% if "problems" in usage.send %} checked{% endif %}>
+      {% trans %}Problems{% endtrans %}</label>
+      <span class="hint">{% trans %}How many items wait to be tried again, for each kind of work; how many damaged files (a
+      range); which services have a problem (the AI, backups…); and the worker's errors: the kind of work, the kind of
+      error and the line of LineageBox's code it came from, never what the error said.{% endtrans %}</span></p>
+    <p><label class="choice"><input type="checkbox" name="send[]" value="updates"{% if "updates" in usage.send %} checked{% endif %}>
+      {% trans %}Updates{% endtrans %}</label>
+      <span class="hint">{% trans %}After an update, the version it came from, and whether the updater's last try
+      worked.{% endtrans %}</span></p>
+    <p><label class="choice"><input type="checkbox" name="send[]" value="country"{% if "country" in usage.send %} checked{% endif %}>
+      {% trans %}Country{% endtrans %}</label>
+      <span class="hint">{% trans %}Nothing more is sent: the service works out the country from the address the report
+      comes from, and keeps the country only, never the address. Unticked to begin with.{% endtrans %}</span></p>
+    <p><button type="submit" class="primary">{% trans %}Save{% endtrans %}</button></p>
+    </fieldset>
+  </form>
+
+  {%- if usage.last.sent_at %}
+  <h3>{% trans %}The last report{% endtrans %}</h3>
+  <details>
+    <summary>{% trans at=usage.last.sent_at|date %}Sent on {{ at }}: see exactly what it held{% endtrans %}</summary>
+    <pre class="usage-report">{{ usage.last_json }}</pre>
+  </details>
+  {%- endif %}
+  {%- if usage.last.problem %}
+  <p class="note problem">{% trans at=usage.last.tried_at|date, problem=usage.last.problem %}The last try, on {{ at }}: {{ problem }}
+    It is tried again the next day.{% endtrans %}</p>
+  {%- endif %}
+  {%- if usage.next_json %}
+  <details>
+    <summary>{% trans %}See exactly what the next report holds{% endtrans %}</summary>
+    <pre class="usage-report">{{ usage.next_json }}</pre>
+    <p class="hint">{% trans %}With the parts as saved. The random number is made when the first report is sent, and
+    whether Ollama uses a graphics card is asked of it then.{% endtrans %}</p>
+  </details>
+  {%- endif %}
+  {%- if usage.install and not demo_resets %}
+  <p><button type="button" data-api="/api/usage-reports/forget" data-reload
+      data-confirm="{{ _('Ask the service to delete every report this LineageBox sent? It gets a new random number, so a report sent after this one counts as a new LineageBox.') }}">
+      {% trans %}Delete what was sent{% endtrans %}</button>
+    <span class="hint inline">{% trans %}The service deletes every report from this LineageBox.{% endtrans %}</span></p>
+  {%- endif %}
+</section>
+</div>
+</div>
+</div>
+{% endblock %}

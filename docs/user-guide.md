@@ -575,12 +575,25 @@ opens the photo, and ↗ still opens it in a new tab. On a phone or tablet, hold
 ### Putting photos on the map
 
 A photo with no place (or the wrong one) is put on the map from its page: **Details → Put it on the map** opens the
-map with a box above it. Click where it was taken, or type a town's name in **Find a town** and pick it, then drag the
-pin to the very spot and press **Save this place**. **Undo** in the message that shows takes it back, and Cleanup →
+map with a box above it. Click where it was taken, or find it in **Find a place**, then drag the pin to the very spot
+and press **Save this place**. **Undo** in the message that shows takes it back, and Cleanup →
 Recent changes keeps it. Anyone who can see a photo can place it; admins can also place a whole folder, from **Put it
 on the map** at the top of the folder's page: its photos, and those of the folders in it, without a place of their
 own, are then shown there. From the keyboard, move the map with the arrow keys (+ and − zoom) and press **Pin the
 middle of the map**.
+
+**Find a place** takes:
+- **A town**, from the list that comes with LineageBox (towns of over 5,000 people): type the start of its name and
+  pick it, or add the state or country after a comma to tell towns of one name apart (`Springfield, IL`,
+  `Paris, France`).
+- **Coordinates**, as a map app shows them: `40.7128, -74.006`, `40.7128 N 74.006 W` or `40°42′46″N 74°0′22″W`.
+- **A map's link**, pasted in from Google Maps, OpenStreetMap, Apple Maps or Bing: the pin goes where the link points.
+  A short share link (`maps.app.goo.gl/...`) doesn't hold the spot: open it, then copy the long link from the address
+  bar.
+- **An exact address**, or a village too small for the list: press **Look it up on OpenStreetMap** under the box (or
+  Enter, when no town in the list has that name). This sends what you typed, and nothing else, to OpenStreetMap's
+  Nominatim, only when you press it. If OpenStreetMap knows the street but not the house number, the pin goes on the
+  street: drag it to the house. An admin can turn this off in Settings → Map; the rest needs nothing from the internet.
 
 ![Putting a photo on the map: finding a town, dragging the pin to the spot, and Save this place](screenshots/put-on-map.webp)
 
@@ -840,11 +853,11 @@ when photos named `_a` and `_b` in your folders aren't fronts and backs. Of the 
 
 ## Working on many photos at once
 
-**Select photos**, on a folder, a year, a tag, a search, a tour, a person's page (above their life by age) or a Status
-list, ticks photos: click a photo, or Tab to it and press Space. Hold **Shift** and click another photo to tick every
-photo between the two. Ticks stay as more of the list loads and on its other pages, until the photos are moved away
-or you press **Clear**; the bar says how many are ticked, and how many of them aren't on the screen. **Select all**
-ticks the whole list, also the photos further down. Then, all at once:
+**Select photos**, on a folder, a year, a tag, a search, a tour (also one from Home's memories, not kept yet), a
+person's page (above their life by age) or a Status list, ticks photos: click a photo, or Tab to it and press Space.
+Hold **Shift** and click another photo to tick every photo between the two. Ticks stay as more of the list loads and on
+its other pages, until the photos are moved away or you press **Clear**; the bar says how many are ticked, and how many
+of them aren't on the screen. **Select all** ticks the whole list, also the photos further down. Then, all at once:
 
 - tag them, or take a tag off;
 - add someone to them;
@@ -1173,7 +1186,9 @@ The menu at the side shows one part at a time (on a phone, it is above the setti
   place names (and nothing else) to nominatim.openstreetmap.org. It looks up a few a minute and each name only once, as
   Nominatim's [usage policy](https://operations.osmfoundation.org/policies/nominatim/) asks. That policy allows light
   use only: turning it on is your decision, and an install with thousands of place names, or many installs sharing one
-  service, should use another Nominatim (`[places] url`, [configuration](configuration.md)).
+  service, should use another Nominatim (`[places] url`, [configuration](configuration.md)). **Look up addresses**
+  (on) is the button under the box that [puts photos on the map](#putting-photos-on-the-map): it sends an address
+  only when someone presses it.
 - **Other photo programs:** XMP sidecars beside the photos (off until you turn them on), and bringing in the names,
   tags, captions and dates other apps left with the photos, with what came in so far ([other photo
   programs](#other-photo-programs)).
@@ -1183,6 +1198,12 @@ The menu at the side shows one part at a time (on a phone, it is above the setti
 - **Address and HTTPS:** host names, the reverse proxy and the HTTPS certificate ([remote access](remote-access.md)),
   and whether passkeys can be set up.
 - **Updates:** whether to look for a newer version once a day.
+- **Usage reports:** what LineageBox may tell its project about itself once a day, a box for each part: how it is set
+  up, how big the library is (as ranges), what is used, the AI models, the computer, problems and updates, and the
+  country (unticked to begin with). Never anything about your family. Nothing is sent until an admin presses
+  **Save** there once; until then the menu shows **Usage reports** to admins. **See exactly what the next report
+  holds** shows it word for word, and **Delete what was sent** asks the service to delete every report from this
+  LineageBox ([usage reports](telemetry.md)).
 - **Backup:** the nightly copy of the catalog, on unless you turn it off: where it goes (a folder in the data folder
   unless you name another, such as a second disk or a folder Dropbox or Google Drive keeps in sync), how many to keep,
   and **Back up now**. **Download everything** gives one zip of the family's work (the tree, names on faces, dates,

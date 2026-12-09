@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LineageBox usage reports</title>
+<meta name="description" content="What the usage reports LineageBoxes send add up to: versions, libraries, what is used and what goes wrong.">
+<link rel="stylesheet" href="/stats.css">
+</head>
+<body>
+<header>
+  <p class="brand"><a href="https://lineagebox.com">LineageBox</a></p>
+  <h1>Usage reports</h1>
+  <p class="lead">What the LineageBoxes whose admins let them send a usage report add up to. A report holds counts,
+  ranges and yes-or-no answers, never anything about a family: <a href="{{ docs }}">what each part holds</a>.</p>
+  <p class="big"><strong>{{ "{:,}".format(s.installs) }}</strong> LineageBox{{ "" if s.installs == 1 else "es" }}
+    sent a report in the last 30 days <span class="when">(as of {{ s.as_of }}, worked out every few minutes)</span></p>
+</header>
+<main>
+{%- macro rows(counts, total) %}
+  {%- if counts %}
+  <table>
+    {%- for value, n in counts %}
+    <tr><th scope="row">{{ value if value != "" else "(none)" }}</th><td class="n">{{ "{:,}".format(n) }}</td>
+      <td class="bar"><meter min="0" max="{{ [total, 1]|max }}" value="{{ n }}"></meter></td></tr>
+    {%- endfor %}
+  </table>
+  {%- else %}
+  <p class="none">None yet.</p>
+  {%- endif %}
+{%- endmacro %}
+
+<section>
+  <h2>Versions</h2>
+  {{ rows(s.versions, s.installs) }}
+</section>
+
+{%- for name, part in s.sections.items() %}
+<section>
+  <h2>{{ sections[name] }}</h2>
+  {%- if name == "country" %}
+  <p class="sending">{{ "{:,}".format(part.sending) }} send it. A country with fewer than 3 is counted as other.</p>
+  {{ rows(part.fields.country, part.sending) }}
+  {%- else %}
+  <p class="sending">{{ "{:,}".format(part.sending) }} of {{ "{:,}".format(s.installs) }} send this part.</p>
+  {%- set yes_no = [] %}
+  {%- for field, found in part.fields.items() if found is mapping %}{% set _ = yes_no.append((field, found)) %}{% endfor %}
+  {%- if yes_no %}
+  <table>
+    {%- for field, found in yes_no %}
+    <tr><th scope="row">{{ fields[field] or field }}</th><td class="n">{{ "{:,}".format(found.yes) }} of {{ "{:,}".format(found.of) }}</td>
+      <td class="bar"><meter min="0" max="{{ [found.of, 1]|max }}" value="{{ found.yes }}"></meter></td></tr>
+    {%- endfor %}
+  </table>
+  {%- endif %}
+  {%- for field, found in part.fields.items() if found is not mapping %}
+  <h3>{{ fields[field] or field }}</h3>
+  {{ rows(found, part.sending) }}
+  {%- endfor %}
+  {%- endif %}
+</section>
+{%- endfor %}
+
+{%- if s.months %}
+<section>
+  <h2>Month by month</h2>
+  <p class="sending">LineageBoxes that sent a report each month.</p>
+  {{ rows(s.months|reverse|list, s.months|map(attribute=1)|max) }}
+</section>
+{%- endif %}
+</main>
+<footer>
+  <p>A LineageBox sends a report once a day, with the parts its admin left ticked in Settings → Usage reports, and
+  nothing until an admin has saved them. Each day's report is kept 90 days, then only what the month adds up to. No
+  address is kept, and a LineageBox is known only by a random number it made for itself, never shown here; its admin
+  can have its reports deleted at any time.</p>
+  <p><a href="{{ docs }}">What each part holds</a> · <a href="{{ privacy }}">Privacy</a> ·
+    <a href="{{ source }}">This service's source code</a>{% if countries %} ·
+    <a href="https://db-ip.com">IP Geolocation by DB-IP</a>{% endif %}</p>
+</footer>
+</body>
+</html>

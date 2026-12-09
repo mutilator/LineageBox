@@ -11,14 +11,15 @@
 events happened (from Life events). Pick a year below to see that year only; the bars are photos per year, darker
 where the camera or the folder says when, lighter where only the file's time does.{% endtrans %}</p>
 {#- Placing a photo, or for an admin a folder, by hand (/map?place=image:12 or /map?place=folder:3, from its page):
-    map.js fills this in and shows it. A pin is put down by clicking the map, by finding a town, or (from the keyboard)
-    in the middle of the map, then dragged to the spot. #}
+    map.js fills this in and shows it. A pin is put down by clicking the map, by finding a town, coordinates or (with
+    data-address, places_search) an address, or (from the keyboard) in the middle of the map, then dragged to the spot. #}
 <section class="map-placing" id="placing" hidden aria-labeledby="placing-title">
   <img id="placing-thumb" alt="" hidden>
   <div>
     <h2 id="placing-title">{% trans %}Where was this photo taken?{% endtrans %}</h2>
-    <p class="hint" id="placing-where">{% trans %}Click the map where it was taken, or find a town, then drag the pin to the spot.{% endtrans %}</p>
-    <p class="placing-find"><label>{% trans %}Find a town{% endtrans %} <input type="search" id="placing-town" autocomplete="off" placeholder="{{ _('town or city') }}"></label>
+    <p class="hint" id="placing-where">{% trans %}Click the map where it was taken, or type a town, an address or coordinates, then drag the pin to the spot.{% endtrans %}</p>
+    <p class="placing-find"><label>{% trans %}Find a place{% endtrans %} <input type="search" id="placing-town" autocomplete="off" enterkeyhint="search"
+      placeholder="{{ _('town, address or coordinates') }}"{% if cfg.places_search %} data-address{% endif %}></label>
       <button type="button" class="quiet" id="placing-center" title="{{ _('Move the map with the arrow keys and + and −, then put the pin in its middle') }}">{% trans %}Pin the middle of the map{% endtrans %}</button></p>
     <ul class="placing-towns" id="placing-towns" aria-live="polite"></ul>
     <p class="placing-buttons"><button type="button" class="primary" id="placing-save" disabled>{% trans %}Save this place{% endtrans %}</button>
@@ -42,5 +43,7 @@ where the camera or the folder says when, lighter where only the file's time doe
   the order you traveled, and the album draws the way you went on a map of its own, stop by stop.{% endtrans %}</p>
 <p class="hint">{% trans %}Town names for photos with GPS: <a href="https://www.geonames.org/" target="_blank"
   rel="noopener">GeoNames</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY
-  4.0</a>. The list of towns comes with LineageBox, so naming places sends nothing anywhere.{% endtrans %}</p>
+  4.0</a>. The list of towns comes with LineageBox, so naming places sends nothing anywhere.{% endtrans %}
+  {%- if cfg.places_search %} {% trans %}While putting photos on the map, an address is sent to OpenStreetMap only when
+  you press Look it up on OpenStreetMap (or Enter, when no town in the list has that name), and nothing else with it.{% endtrans %}{% endif %}</p>
 {% endblock %}

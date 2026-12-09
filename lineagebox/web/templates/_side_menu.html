@@ -61,6 +61,10 @@
     <a href="/status#updates" class="update-ready" title="{{ _('LineageBox %(version)s is out', version=update_ready.version) }}">
       <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="{{ side_icons.update }}"/></svg><span class="label">{% trans %}Update available{% endtrans %}</span></a>
     {%- endif %}
+    {%- if heading and viewer.admin and usage_waiting and loop.last %}
+    <a href="/settings/usage-reports" class="update-ready" title="{{ _('Choose what LineageBox may tell its project about itself: nothing is sent until you do') }}">
+      <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="{{ side_icons.status }}"/></svg><span class="label">{% trans %}Usage reports{% endtrans %}</span></a>
+    {%- endif %}
   </div>
   {%- endfor %}
   <button type="button" class="side-toggle" data-side-toggle aria-pressed="false" title="{{ _('Show the menu as icons only, or with their words') }}">

@@ -114,7 +114,10 @@ only to:
 - show the map, whose background each browser loads from OpenStreetMap, and look up place names with Nominatim if
   you turn that on;
 - sign relatives in with Google, once you turn on family accounts;
-- ask GitHub once a day for the newest version number (**Settings → Updates** turns it off).
+- ask GitHub once a day for the newest version number (**Settings → Updates** turns it off);
+- send LineageBox's project a usage report once a day, with the parts an admin leaves ticked in **Settings → Usage
+  reports**, and nothing until an admin has saved them: counts, ranges and yes-or-no answers, never anything about
+  your family ([what each part holds](docs/telemetry.md)).
 
 It writes in your photo folders only when someone asks (Cleanup, uploads), for 720p copies of the videos browsers
 can't play, and for XMP sidecars once you turn them on; a folder mounted read-only is never written to. Without family

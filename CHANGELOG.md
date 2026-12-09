@@ -6,6 +6,39 @@ copies it there when the version is tagged ([releases](docs/development.md#relea
 A **catalog update** adds to the catalog's tables. LineageBox copies the catalog before it updates it, and earlier
 versions can't open the updated one.
 
+## 1.16.0 (2026-12-09)
+
+### New
+
+- **Usage reports.** Once a day LineageBox can send its project a short report about itself: how it is set up, how
+  big the library is (as ranges such as 10k-50k), what is used, the AI models, the computer, problems and updates.
+  Counts, ranges and yes-or-no answers, never anything about your family: no names, faces, photos, descriptions,
+  places, dates, folder names or addresses. **Settings → Usage reports** has a box for each part (all but Country
+  ticked to begin with), shows exactly what the next report holds and what the last one held, and can have the
+  service delete every report this LineageBox sent. Nothing is sent until an admin has saved that page once: until
+  then the menu shows **Usage reports** to admins. What all the reports add up to is public, at
+  [telemetry.lineagebox.com](https://telemetry.lineagebox.com), and [usage reports](docs/telemetry.md) says what each
+  part holds, field by field. `[telemetry] enabled = false` sends nothing.
+
+### Updated
+
+- **Putting photos on the map takes exact addresses, coordinates and map links.** The box above the map (now **Find a
+  place**) found only towns of over 5,000 people, by the start of their name. It still finds those without going
+  online, and also tells towns of one name apart by state or country (`Springfield, IL`), takes coordinates
+  (`40.7128, -74.006`, or degrees, minutes and seconds) and a link pasted in from Google Maps, OpenStreetMap, Apple
+  Maps or Bing. An exact address, or a village too small for the list, is looked up on OpenStreetMap when you press
+  **Look it up on OpenStreetMap** (or Enter): only then, and only what you typed. When OpenStreetMap knows the street
+  but not the house number, the pin goes on the street, to drag to the house. `[places] search` (Settings → Map, on)
+  turns the button off.
+- **A tour from Home's memories, or a suggestion on Tours, has Select photos** as a saved tour has: tick its photos
+  to put them in an album, date them, tag them or add someone to them, without keeping it as a tour first.
+
+### Fixed
+
+- **Cleanup → Similar shots:** the card counted groups whose photos were all kept but the suggested keep, so it showed
+  groups that its page, rightly, didn't list: there was nothing left in them to clear. The card now counts the groups
+  the page lists.
+
 ## 1.15.4 (2026-12-07)
 
 ### New

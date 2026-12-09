@@ -241,6 +241,16 @@ def test_kept_photos_are_not_suggested_again(lib, cfg):
     cleanup.keep_group(con, a)
     assert cleanup.similar_groups(con)[1] == 0
 
+    # every photo kept but the suggested keep: nothing left to clear, so neither the page nor its card has the group
+    cleanup.keep_images(con, [a, b], keep=False)
+    con.execute("UPDATE image SET width = 200, height = 200 WHERE id = ?", (b,))  # b: the larger, the suggested keep
+    con.commit()
+    card = lambda: TestClient(webapp.create_app(cfg), client=LAN).get("/cleanup/counts/similar").text  # noqa: E731
+    assert '<span class="num">1</span>' in card()
+    cleanup.keep_images(con, [a])
+    assert cleanup.similar_groups(con)[1] == 0 and cleanup.summary(con, 1e9, {"similar_groups"})["similar_groups"] == 0
+    assert '<span class="num">0</span>' in card()  # a new app each time: the card's number is kept a minute
+
     pair = cleanup.copy_pairs(con)[0][0]
     cleanup.keep_copies(con, pair["b"], pair["a"])  # either order
     assert cleanup.copy_pairs(con)[1] == 0 and cleanup.kept(con)[1][0]["a"] == pair["a"]

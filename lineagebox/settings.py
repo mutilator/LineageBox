@@ -19,8 +19,8 @@ from lineagebox.config import Config
 EDITABLE = ("folders", "ignore_dirs", "ingest_threads", "worker_interval_minutes", "describe_schedule", "describe_from",
             "describe_until", "describe_days", "ollama_url", "ollama_model", "llm_workers", "blurry_below",
             "turn_suggest", "whisper_url", "library_about", "southern_hemisphere", "day_first", "describe_enabled",
-            "transcribe_enabled", "faces_enabled", "faces_again_every",
-            "places_lookup", "network_paths", "allowed_hosts", "trusted_proxies", "tls_cert", "tls_key",
+            "transcribe_enabled", "faces_enabled", "faces_again_every", "places_lookup", "places_search",
+            "network_paths", "allowed_hosts", "trusted_proxies", "tls_cert", "tls_key",
             "accounts_enabled", "google_client_id", "google_client_secret", "public_url", "session_days",
             "uploads_folder", "uploads_into", "upload_max_gb", "update_check", "hover_preview_ms",
             "backup_enabled", "backup_folder", "backup_keep_daily", "backup_keep_weekly")
@@ -33,6 +33,7 @@ EDITABLE += ("partners_share",)  # Settings → Family accounts: couples share w
 EDITABLE += ("memories_keep", "memories_unit")  # Settings → Browsing: how long Home's memories are kept (home.py)
 EDITABLE += ("google_relay",)  # Family accounts: Sign in with Google through ourplace.here (address.py)
 EDITABLE += ("photo_backs",)  # Settings → Folders: the backs of prints scanned front and back (photo_backs.py)
+EDITABLE += ("telemetry_send",)  # Settings → Usage reports: the parts of the daily report (telemetry.py)
 SCHEDULES =("always", "hours", "paused")
 TURN_LEVELS = ("sure", "more", "off")  # Cleanup → Turned photos, see orientation.py
 AGAIN_EVERY = (6, 12, 0)  # Settings → Faces: months between looking again at every photo (faces.py); 0: when asked
@@ -640,7 +641,7 @@ _CHECKS = {
     "blurry_below": _blurry, "turn_suggest": _turn_level, "whisper_url": _whisper_url, "library_about": _about,
     "southern_hemisphere": _switch, "day_first": _switch,
     "describe_enabled": _switch, "transcribe_enabled": _switch, "faces_enabled": _switch,
-    "faces_again_every": _again_every, "places_lookup": _switch,
+    "faces_again_every": _again_every, "places_lookup": _switch, "places_search": _switch,
     "update_check": _switch,
     "network_paths": _network_paths, "allowed_hosts": host_names, "trusted_proxies": _proxies,
     "tls_cert": _file, "tls_key": _file,
@@ -662,6 +663,18 @@ _CHECKS["whisper_language"] = _whisper_language
 _CHECKS.update(memories_keep=_ranged("memories_keep", "How long memories are kept"), memories_unit=_memories_unit)
 _CHECKS["google_relay"] = _switch
 _CHECKS["photo_backs"] = _switch
+
+
+def _telemetry_send(value, cfg: Config) -> tuple[str, ...]:
+    """The parts of the usage report an admin ticked (telemetry.py), in their own order; none sends nothing."""
+    if not isinstance(value, (list, tuple)):
+        raise Invalid("The parts of the usage report come as a list.")
+    if unknown := {str(v) for v in value} - set(config.TELEMETRY_SECTIONS):
+        raise Invalid(f"A usage report has no part called {', '.join(sorted(unknown))}.")
+    return tuple(s for s in config.TELEMETRY_SECTIONS if s in value)
+
+
+_CHECKS["telemetry_send"] = _telemetry_send
 
 
 def check(key: str, value, cfg: Config):

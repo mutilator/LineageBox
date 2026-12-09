@@ -32,6 +32,10 @@ RANGES = {"ingest_threads": (1, 16), "worker_interval_minutes": (5, 1440), "llm_
           "demo_uploads": (0, 1000), "demo_upload_max_mb": (1, 4096), "memories_keep": (1, 999)}
 MEMORY_UNITS = ("minutes", "hours", "days", "weeks")  # what memories_keep counts
 INTRODUCE_EVERY = ("day", "week", "never")  # how often the menu marks a paper waiting to be introduced
+# The parts of a usage report (telemetry.py, docs/telemetry.md), each a box on Settings → Usage reports; all but the
+# country are ticked to begin with
+TELEMETRY_SECTIONS = ("setup", "library", "features", "ai", "computer", "problems", "updates", "country")
+TELEMETRY_SEND = tuple(s for s in TELEMETRY_SECTIONS if s != "country")
 
 
 class ConfigError(ValueError):
@@ -70,6 +74,7 @@ class Config:
     faces_enabled: bool = True                        # finding and recognizing faces
     faces_again_every: int = 6                        # months between looking again at every photo (0: when asked)
     places_lookup: bool = False                       # find place names on the map with OpenStreetMap (sends them)
+    places_search: bool = True                        # look up an address typed on the map, when asked (sends it)
     sidecars_enabled: bool = False                    # XMP sidecars of names and captions beside the photos (sidecars.py)
     import_enabled: bool = True                       # names, tags and dates from other apps' metadata (imports.py)
     photo_backs: bool = False                         # read the backs of prints scanned front and back (photo_backs.py)
@@ -120,6 +125,12 @@ class Config:
     # Updates (updates.py): once a day the newest release's version number is asked of GitHub, for admins to see
     update_check: bool = True
     update_repository: str = "mutilator/LineageBox"   # owner/name on GitHub; a fork's Docker image names its own
+    # Usage reports (telemetry.py): once a day, counts and yes-or-no answers about this LineageBox for its project, the
+    # parts an admin ticks (telemetry_send, Settings → Usage reports); nothing until an admin has saved them once.
+    # enabled false, or url "", sends nothing at all.
+    telemetry_enabled: bool = True
+    telemetry_url: str = "https://telemetry.lineagebox.com"
+    telemetry_send: tuple[str, ...] = TELEMETRY_SEND
     # Free addresses (address.py): the service that gives a home server a name like maple-river.ourplace.here,
     # keeps it pointed at the house and publishes its certificate's DNS check; "" for none. Let's Encrypt signs the
     # certificate (acme.py): its staging directory, for trying it out, gives certificates browsers don't trust.
@@ -226,7 +237,7 @@ KEYS = {
     ("ingest", "thumb_size"): "thumb_size", ("ingest", "preview_size"): "preview_size",
     ("ollama", "enabled"): "describe_enabled", ("whisper", "enabled"): "transcribe_enabled",
     ("faces", "enabled"): "faces_enabled", ("faces", "again_every"): "faces_again_every",
-    ("places", "lookup"): "places_lookup",
+    ("places", "lookup"): "places_lookup", ("places", "search"): "places_search",
     ("places", "url"): "places_url", ("places", "contact"): "places_contact",
     ("map", "tiles"): "map_tiles", ("map", "attribution"): "map_attribution",
     ("xmp", "sidecars"): "sidecars_enabled", ("xmp", "import"): "import_enabled",
@@ -251,6 +262,8 @@ KEYS = {
     ("accounts", "session_days"): "session_days", ("accounts", "uploads_folder"): "uploads_folder",
     ("accounts", "uploads_into"): "uploads_into", ("accounts", "upload_max_gb"): "upload_max_gb",
     ("updates", "check"): "update_check", ("updates", "repository"): "update_repository",
+    ("telemetry", "enabled"): "telemetry_enabled", ("telemetry", "url"): "telemetry_url",
+    ("telemetry", "send"): "telemetry_send",
     ("address", "service"): "address_service", ("address", "acme_directory"): "acme_directory",
     ("backups", "enabled"): "backup_enabled", ("backups", "folder"): "backup_folder",
     ("backups", "keep_daily"): "backup_keep_daily", ("backups", "keep_weekly"): "backup_keep_weekly",
@@ -303,6 +316,9 @@ def load(path: str | os.PathLike | None = None) -> Config:
         raise ConfigError(f"memories_unit is {values['memories_unit']!r}: it can be {', '.join(MEMORY_UNITS)}")
     if bool(values.get("tls_cert")) != bool(values.get("tls_key")):
         raise ConfigError("HTTPS needs both tls_cert and tls_key")
+    if unknown := set(values.get("telemetry_send", ())) - set(TELEMETRY_SECTIONS):
+        raise ConfigError(f"[telemetry] send has {', '.join(sorted(unknown))}: its parts are "
+                          f"{', '.join(TELEMETRY_SECTIONS)}")
     return Config(**values)
 
 
@@ -382,7 +398,7 @@ def _convert(field: str, value):
         return kind(value)
     if kind is str:
         value = str(value)
-        return value.rstrip("/") if field in ("ollama_url", "whisper_url") else value
+        return value.rstrip("/") if field in ("ollama_url", "whisper_url", "telemetry_url") else value
     if kind == tuple[str, ...]:
         items = [str(v).strip() for v in (value.split(",") if isinstance(value, str) else value)]
         items = [v for v in items if v]

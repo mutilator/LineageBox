@@ -1,5 +1,5 @@
-{#- The menu at the side of Settings, Family accounts, Codes for signing in at home and Reorganize folders, so they read
-    as one place.
+{#- The menu at the side of Settings, Family accounts, Codes for signing in at home, Reorganize folders and Usage
+    reports, so they read as one place.
     Each Settings link names the first panel of its part: on the Settings page app.js shows only the part that the
     address's # is in (#https, #add, as other pages link to them), and marks its link. Without the script every part
     shows, one under another, and the links jump to them. The other pages are marked here. #}
@@ -16,6 +16,7 @@
     <li><a href="/settings#browsing">{% trans %}Browsing{% endtrans %}</a></li>
     <li><a href="/settings#address">{% trans %}Address and HTTPS{% endtrans %}</a></li>
     <li><a href="/settings#updates">{% trans %}Updates{% endtrans %}</a></li>
+    <li><a href="/settings/usage-reports"{% if request.url.path == "/settings/usage-reports" %} aria-current="page"{% endif %}>{% trans %}Usage reports{% endtrans %}</a></li>
     <li><a href="/settings#backup">{% trans %}Backup{% endtrans %}</a></li>
     <li><a href="/settings#devices">{% trans %}Photo frames{% endtrans %}</a></li>
   </ul>

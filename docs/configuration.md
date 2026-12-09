@@ -83,6 +83,7 @@ it differs.
 | `[faces] models_dir` | `~/.insightface` (Docker: `/data/insightface`) | | Where the face models are downloaded. |
 | `[library] about` | none | Page | Whose photos these are ("a family in Oregon, USA"). Helps the AI read places in folder names. |
 | `[places] lookup` | false | Page | Find place names on the map with OpenStreetMap's Nominatim. This sends the names (nothing else) to `[places] url`, at most 4 a minute from the worker. |
+| `[places] search` | true | Page | Look up an address typed while putting photos on the map, with Nominatim: only when someone presses **Look it up on OpenStreetMap** (or Enter), and only what they typed, at most one a second. Off, the box above the map still finds towns from the list that comes with LineageBox, and coordinates or a map's link. |
 | `[places] url` | `https://nominatim.openstreetmap.org/search` | | The Nominatim search address. Point it at your own Nominatim, or another provider that answers the same way, if OpenStreetMap asks or you look up a lot. |
 | `[places] contact` | none | | An email address sent with each lookup (Nominatim's `email` parameter), so OpenStreetMap can reach you about this install's lookups rather than block it. |
 | `[map] tiles` | `https://tile.openstreetmap.org/{z}/{x}/{y}.png` | | The map's background tiles. The visitor's browser loads them from this server. |
@@ -130,6 +131,9 @@ is then 5 June, and a folder named "Party 5.6.98" is from 5 June 1998 (unticked,
 | `[accounts] upload_max_gb` | 4 | Page | The largest single uploaded file. |
 | `[updates] check` | true | Page | Ask GitHub once a day for the newest release's version, to show admins that an update is out. |
 | `[updates] repository` | `mutilator/LineageBox` | | Where releases are published (`owner/name` on GitHub), and where the help panel's About links for the source code. A fork's images name their own. |
+| `[telemetry] enabled` | true | | Usage reports may be sent, with the parts an admin ticks on Settings → Usage reports ([usage reports](telemetry.md)). `false` sends nothing, whatever the page says. |
+| `[telemetry] send` | every part but `country` | Page | The parts of the usage report ticked to begin with: `setup`, `library`, `features`, `ai`, `computer`, `problems`, `updates`, `country`. Nothing is sent until an admin has saved the page once. |
+| `[telemetry] url` | `https://telemetry.lineagebox.com` | | The usage report service. `""` sends nothing; a fork or anyone can run their own (`lineagebox telemetry serve`). |
 | `[address] service` | `https://ourplace.here` | | The [free-address service](remote-access.md#a-free-address-and-its-certificate) that Settings → Address and HTTPS gets a name from. `""` stops it being offered. |
 | `[address] acme_directory` | Let's Encrypt's | | Where the free address's certificate comes from (ACME). Let's Encrypt's staging, `https://acme-staging-v02.api.letsencrypt.org/directory`, is for trying it out: browsers don't trust its certificates. |
 

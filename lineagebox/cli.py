@@ -439,6 +439,13 @@ def main(argv=None):
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=8090)
     p.add_argument("--data", default="/data", help="the folder that keeps names.db")
+    p = sub.add_parser("telemetry", help="the usage report service (telemetry.lineagebox.com) that LineageBox's project "
+                                         "runs: serve its API and public page, or print what the reports add up to "
+                                         "(docs/telemetry.md)")
+    p.add_argument("action", choices=["serve", "stats"])
+    p.add_argument("--host", default="0.0.0.0")
+    p.add_argument("--port", type=int, default=8091)
+    p.add_argument("--data", default="/data", help="the folder that keeps reports.db")
     args = parser.parse_args(argv)
     if args.command in ("worker", "copies", "updater") and not getattr(args, "once", False):
         _stop_on_sigterm()
@@ -450,6 +457,9 @@ def main(argv=None):
     if args.command == "names":  # a service of its own, with no catalog: see names/server.py
         from lineagebox.names import server as names
         return names.main(args.action, args.host, args.port, args.data, args.name, args.why)
+    if args.command == "telemetry":  # nor this: see telemetry_service/server.py
+        from lineagebox.telemetry_service import server as reports
+        return reports.main(args.action, args.host, args.port, args.data)
     if args.command == "setup":  # nor this: it comes before there is any
         from lineagebox.setup import server
         return server.serve(args.hosted, args.host, args.port, args.root, args.install,

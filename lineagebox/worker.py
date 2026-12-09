@@ -34,6 +34,7 @@ from lineagebox import paper_reading  # the words of historical papers, copied o
 from lineagebox import paper_cards  # what each historical paper is and whom it names, read from its words
 from lineagebox import photo_backs  # the backs of prints scanned front and back: their dates, read by the AI
 from lineagebox import progress  # what is left of each kind of work, noted for the Status page's time left
+from lineagebox import telemetry  # usage reports, once a day, with the parts an admin ticked
 from lineagebox.activity import log, note_problem
 from lineagebox.config import Config
 from lineagebox.describe import describe
@@ -131,10 +132,14 @@ def run_once(con: sqlite3.Connection, cfg: Config, stop: Stopper | None = None) 
         set_state(con, stage=name, stage_since=clock.now())
         try:
             return fn()
-        except Exception:  # one broken stage must not stop the others, or the next pass
+        except Exception as e:  # one broken stage must not stop the others, or the next pass
             con.rollback()
             print(traceback.format_exc(), flush=True)
             log(con, f"{name} failed: {traceback.format_exc().strip().splitlines()[-1]}")
+            try:
+                telemetry.note_error(con, cfg, name, e)  # its kind and line of code only, if problems are reported
+            except sqlite3.Error:
+                con.rollback()
             return None
 
     if s := stage("scan", lambda: scan(con, cfg)):
@@ -172,6 +177,8 @@ def run_once(con: sqlite3.Connection, cfg: Config, stop: Stopper | None = None) 
             log(con, f"stories: deleted {n} recordings taken away or no longer used")
     if cfg.update_check:  # GitHub's newest release, once a day, for the Status page (updates.py)
         stage("check for updates", lambda: updates.check(con, cfg))
+    if telemetry.due(con, cfg):  # the usage report, once a day, if an admin let it (telemetry.py)
+        stage("usage report", lambda: telemetry.send(con, cfg))
     # tours and albums someone asked to have as a video (slideshow.py): before the long stages, so that whoever asked
     # waits minutes, not hours; asking starts a pass, as Check now does. Videos are finished once started, and between
     # them the stage gives way after VIDEO_MINUTES.

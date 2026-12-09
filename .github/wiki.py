@@ -36,6 +36,7 @@ PAGES = {
     "docs/remote-access.md": "Remote-access-and-HTTPS",
     "docs/family-accounts.md": "Family-accounts",
     "docs/demo.md": "Public-demo",
+    "docs/telemetry.md": "Telemetry",
     "docs/troubleshooting.md": "Troubleshooting",
     "docs/user-guide.md": "User-guide",  # and a page for each of its sections, below
     "docs/configuration.md": "Configuration-reference",
@@ -53,7 +54,7 @@ PAGES = {
     "THIRD_PARTY_NOTICES.md": "Third-party-notices",
     "CHANGELOG.md": "Changelog",
 }
-TITLES = {"Third-party-notices": "Third-party notices"}
+TITLES = {"Third-party-notices": "Third-party notices", "Telemetry": "Usage reports (telemetry)"}
 # Said at the top of a page, before the document's own words: what it is a copy of, or the words a section of the user
 # guide that starts with a list needs in place of its heading.
 NOTES = {
@@ -109,6 +110,7 @@ SIDEBAR = """\
 - [Remote access and HTTPS](Remote-access-and-HTTPS)
 - [Family accounts](Family-accounts)
 - [A public demo](Public-demo)
+- [Usage reports (telemetry)](Telemetry)
 - [Troubleshooting](Troubleshooting)
 
 **User guide**

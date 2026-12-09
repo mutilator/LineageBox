@@ -14,9 +14,9 @@ it is how a copy is run, not something its visitors could switch off. With it on
   member uploads is seen by them alone among members (access.images_for, `alone`), however its faces are named.
 - Link previews (chat apps, social sites) get the sign-in page's preview tags and [demo] preview, one photo of the
   library, at /demo-preview.jpg.
-- The AI (Ollama), transcripts (Whisper), looking places up, imports from other programs' metadata, sidecars, backups
-  and asking GitHub for updates are off, whatever the catalog's settings say (FORCED): the demo's photos are
-  described and transcribed before it opens, and it reaches nothing on the network it runs in.
+- The AI (Ollama), transcripts (Whisper), looking places up, imports from other programs' metadata, sidecars, backups,
+  asking GitHub for updates and usage reports are off, whatever the catalog's settings say (FORCED): the demo's photos
+  are described and transcribed before it opens, and it reaches nothing on the network it runs in.
 - `lineagebox demo save` keeps the catalog, the data folder and the watched folders as they are now (the seed, in
   <data>/demo-seed), and `lineagebox demo reset`, with the web app and the worker stopped, puts them back: every
   change, account and upload made since is gone (docs/demo.md).
@@ -41,8 +41,8 @@ OFF = "That is switched off in this demo."
 # whatever the catalog's settings say: what would reach other machines, or write outside the catalog
 FORCED = {"accounts_enabled": True, "google_client_id": "", "google_client_secret": "",
           "describe_enabled": False, "ollama_embed_model": "", "transcribe_enabled": False, "whisper_url": "",
-          "places_lookup": False, "import_enabled": False, "sidecars_enabled": False, "backup_enabled": False,
-          "update_check": False}
+          "places_lookup": False, "places_search": False, "import_enabled": False, "sidecars_enabled": False,
+          "backup_enabled": False, "update_check": False, "telemetry_send": ()}
 # routes a visitor is told are off (app.route_gate): other ways in, sharing, and recordings of their own
 CLOSED = frozenset({
     "/auth/google", "/auth/google/callback", "/auth/google/relay", "/auth/local",
@@ -72,6 +72,7 @@ LOCKED = frozenset({
     "/api/folders/watch", "/api/folders/unwatch", "/api/ollama/pull", "/api/ollama/check", "/api/whisper/check",
     "/api/family/read", "/api/faces/look-again-all",
     "/api/reorganize/start", "/api/reorganize/stop", "/api/reorganize/undo",  # it moves the demo's photos for everyone
+    "/api/usage-reports", "/api/usage-reports/forget",
 })
 HIDDEN = "(hidden in the demo)"
 _ADDRESS = re.compile(r"\bhttps?://[^\s;,)<>\"']+|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b")

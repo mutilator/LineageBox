@@ -59,6 +59,9 @@ class _Towns:
                     rows.append(part)
         self.towns = [Town(r[0], float(r[1]), float(r[2]), regions.get(f"{r[3]}.{r[4]}", ""),
                            countries.get(r[3], r[3]), int(r[5] or 0)) for r in rows]
+        # what may follow a town's name after a comma: its region and country, by name or code ("IL", "US")
+        self.within = [(t.region.casefold(), r[4].casefold(), t.country.casefold(), r[3].casefold())
+                       for t, r in zip(self.towns, rows)]
         self.lat = np.radians(np.array([t.lat for t in self.towns]))
         self.lon = np.radians(np.array([t.lon for t in self.towns]))
         self.cells: dict[tuple[int, int], np.ndarray] = {}
@@ -84,14 +87,34 @@ class _Towns:
                     return self.towns[int(idx[best])], float(km[best])
         return None
 
-    def named(self, text: str, limit: int) -> list[Town]:
-        """Towns whose name starts as typed, the most people first."""
-        text = " ".join(text.split()).casefold()
-        if not text:
-            return []
-        hits = [i for i, n in enumerate(self.names) if n.startswith(text)]
-        hits.sort(key=lambda i: (self.names[i] != text, -self.towns[i].people))
-        return [self.towns[i] for i in hits[:limit]]
+    def named(self, text: str, limit: int) -> tuple[list[Town], bool]:
+        """Towns named as typed, the most people first: the start of a name ("Spring"), with its region and country
+        after commas, by name or code ("Springfield, IL", "Springfield, Illinois, USA"), or the town of an address
+        ("12 Elm St, Springfield, IL 62704": the first part that is a town's whole name, with what follows it). The
+        second value is True for the town of an address, which is found from a part after the first."""
+        parts = [p for p in (" ".join(x.split()).casefold() for x in text.split(",")) if p]
+        for at, name in enumerate(parts):
+            within = [w for w in map(_region_words, parts[at + 1:]) if w]
+            hits = [i for i, n in enumerate(self.names) if (n.startswith(name) if at == 0 else n == name)
+                    and all(self._in(i, w) for w in within)]
+            if hits:
+                hits.sort(key=lambda i: (self.names[i] != name, -self.towns[i].people))
+                return [self.towns[i] for i in hits[:limit]], at > 0
+        return [], False
+
+    def _in(self, i: int, words: str) -> bool:
+        region, region_code, country, country_code = self.within[i]
+        return (region.startswith(words) or country.startswith(words) or words in (region_code, country_code)
+                or COUNTRY_NAMES.get(words) == country_code)
+
+
+COUNTRY_NAMES = {"usa": "us", "u.s.": "us", "u.s.a.": "us", "america": "us", "united states of america": "us",
+                 "uk": "gb", "u.k.": "gb", "england": "gb", "scotland": "gb", "wales": "gb"}  # as people write them
+
+
+def _region_words(part: str) -> str:
+    """What names a region or country in one part of an address: "IL 62704" is "il", a postcode alone nothing."""
+    return " ".join(w for w in part.split() if not any(ch.isdigit() for ch in w))
 
 
 def _cell(lat: float, lon: float) -> tuple[int, int]:
@@ -162,8 +185,10 @@ def regions_of(name: str, country: str = "United States") -> dict[str, int]:
 
 
 def search(text: str, limit: int = 8) -> list[dict]:
-    """Towns to jump to on the map while placing a photo by hand."""
+    """Towns to jump to on the map while placing a photo by hand (Town.named): in_address is True for the town of an
+    address, a start to put the pin near rather than what was asked for."""
     towns = _towns()
     if towns is None:
         return []
-    return [{"name": t.full, "lat": t.lat, "lon": t.lon} for t in towns.named(text, limit)]
+    found, in_address = towns.named(text, limit)
+    return [{"name": t.full, "lat": t.lat, "lon": t.lon, "in_address": in_address} for t in found]

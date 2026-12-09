@@ -342,10 +342,11 @@ translation is a catalog added under `lineagebox/locale/<language>/LC_MESSAGES/`
 | Other photo programs | `xmp.py` (XMP written and read, IPTC read), `sidecars.py` (XMP sidecars beside the photos, in zips and the export), `imports.py` (names, tags and dates from other apps, Picasa and Google Takeout) |
 | Keeping the family's work | `backup.py` (the nightly copy of the catalog), `export.py` (the portable export: GEDCOM plus `photos.json`, [export](export.md)) |
 | Accounts | `accounts.py`, `passkeys.py`, `access.py`, `changes.py`, `uploads.py`, `downloads.py`, `https.py` (certificates), `serving.py` (the web server following them) |
-| Status | `progress.py`, `downloads.py`, `activity.py` (activity lines, services' problems), `retry.py`, `updates.py` (new releases), `first_run.py` (the first steps on a new LineageBox) |
+| Status | `progress.py`, `downloads.py`, `activity.py` (activity lines, services' problems), `retry.py`, `updates.py` (new releases), `first_run.py` (the first steps on a new LineageBox), `telemetry.py` (the daily usage report, [usage reports](telemetry.md)) |
 | Telling the family | `outbox.py` (New for you: events, who may see each, admins' alerts), `devices.py` (photo frames' device links), `web/frames.py` |
 | Shared | `errors.py` (`Problem`: what can't be done, in words for the person), `i18n.py` (other languages: the request's language, the templates' and help's gettext, the formats of dates and numbers; `web/routes/language.py` keeps a browser's choice), `tools.py` (running ffmpeg and ExifTool), `power.py` (keeps Windows awake through a long stage) |
 | Whisper service | `whisper_service/` (FastAPI in front of whisper.cpp; its own image) |
+| The project's services | `names/` (the free-address service, ourplace.here: `lineagebox names serve`), `telemetry_service/` (the usage report service, telemetry.lineagebox.com: `lineagebox telemetry serve`); each its own small app, with no catalog |
 
 ## Family
 

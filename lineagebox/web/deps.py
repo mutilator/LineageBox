@@ -99,6 +99,7 @@ def page(request: Request, name: str, **context) -> HTMLResponse:
         context.setdefault("demo_url", (s.cfg.public_url or "").rstrip("/"))
     if context["viewer"].admin:
         context.setdefault("update_ready", s.update_ready())
+        context.setdefault("usage_waiting", s.usage_waiting())  # a link to Settings → Usage reports until chosen
     if not context["signed_out"] and context["viewer"].device is None:  # the count by New for you, at the top
         context.setdefault("news_count", lambda: news_count(s, context["viewer"]))
         # whether the menu has Historical for them: papers they see (historical.py); admins always have it

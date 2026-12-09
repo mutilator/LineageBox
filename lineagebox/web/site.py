@@ -22,7 +22,7 @@ from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
 from lineagebox import (__version__, access, accounts, activity, apps, cleanup, dates, db, events, i18n, settings,
-                        speech, tours, updates)
+                        speech, telemetry, tours, updates)
 from lineagebox.config import Config
 from lineagebox.web import help as page_help
 from lineagebox.web import tiles
@@ -118,6 +118,7 @@ class Site:
         self.kept = Kept()
         self.slow = collections.deque(maxlen=SLOW_KEPT)  # {"at", "method", "path", "seconds", "status", "who"}
         self.release = {"at": -1e9, "found": None}
+        self.usage_asked = {"at": -1e9, "waiting": False}
         self.whisper_seen = {"at": -1e9, "url": None, "health": None}
         self.asked_worker = {"at": -1e9}
         self.pulling = threading.Lock()  # one Ollama model download at a time
@@ -235,6 +236,14 @@ class Site:
                 self.release.update(at=time.monotonic(),
                                     found=updates.available(c) if self.shared_cfg().update_check else None)
         return self.release["found"]
+
+    def usage_waiting(self) -> bool:
+        """Whether admins are asked to choose what usage reports send (a link in the menu: nothing is sent until
+        one has, telemetry.py); looked up again every few minutes, and at once after they choose."""
+        if time.monotonic() - self.usage_asked["at"] > 300:
+            with self.own_con() as c:
+                self.usage_asked.update(at=time.monotonic(), waiting=telemetry.waiting_choice(c, self.cfg))
+        return self.usage_asked["waiting"]
 
     def whisper_health(self, now: Config) -> dict | None:
         """What the speech-to-text service says about itself (what it downloads), asked at most every 20 seconds: the

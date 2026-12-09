@@ -56,11 +56,13 @@ def nav_of(html):
 # ---- the menu --------------------------------------------------------------------------------------------------
 
 def sections_of(nav):
-    """The menu's sections, each its heading ("" for none) and its links, in order."""
+    """The menu's sections, each its heading ("" for none) and its links, in order; not the notices for admins at
+    its foot (Update available, Usage reports until they are chosen), which aren't pages of it."""
     out = []
     for group in nav.split('<div class="side-group"')[1:]:
         heading = re.search(r'<span class="side-heading"[^>]*>([^<]+)</span>', group)
-        out.append((heading.group(1) if heading else "", re.findall(r'<a href="([^"]+)"', group)))
+        out.append((heading.group(1) if heading else "",
+                    re.findall(r'<a href="([^"]+)"(?! class="update-ready")', group)))
     return out
 
 

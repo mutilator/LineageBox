@@ -12,6 +12,10 @@ until switched on. Its usage policy (https://operations.osmfoundation.org/polici
 
 Photos with GPS are named after the nearest town without going online (towns.py, a list that comes with LineageBox).
 
+While putting photos on the map by hand, the box above the map finds a town from that list, the spot of coordinates or
+a map link typed or pasted in (spot_in), and, only when someone presses its button (places_search, on by default; the
+policy has no searching as one types), an address on OpenStreetMap (find_address): what was typed and nothing else.
+
 A photo or a folder can also be put on the map by hand, on the map page: a photo by anyone who can see it (tracked, so
 it can be undone), a folder by an admin. Where a photo is, the first of:
 1. its own place by hand (image_place): a phone's GPS can be wrong, and a person's word wins;
@@ -22,6 +26,7 @@ A place by hand is "confirmed GPS": it goes into the photo's XMP sidecar (sideca
 file only when an admin asks (writeback.py). A place from a folder's name is a town's or landmark's center, so it stays
 in the catalog.
 """
+import re
 import sqlite3
 import threading
 import time
@@ -54,11 +59,9 @@ def names_to_find(con: sqlite3.Connection) -> list[str]:
                                          WHERE name != '' AND name NOT IN (SELECT name FROM place) ORDER BY name""")]
 
 
-def look_up(query: str, cfg: Config, http: httpx.Client | None = None,
-            gap: float = ASKED_GAP) -> tuple[float, float, str] | None:
-    """(latitude, longitude, what OpenStreetMap calls it), or None if it knows no such place. Waits until `gap`
-    seconds have passed since this process last asked."""
-    params = {"q": query, "format": "jsonv2", "limit": 1}
+def _ask(query: str, cfg: Config, http: httpx.Client | None, gap: float, limit: int) -> list[dict]:
+    """Nominatim's answer to one search, after waiting until `gap` seconds have passed since this process last asked."""
+    params = {"q": query, "format": "jsonv2", "limit": limit}
     if cfg.places_contact:
         params["email"] = cfg.places_contact
     with _turn:
@@ -68,6 +71,16 @@ def look_up(query: str, cfg: Config, http: httpx.Client | None = None,
     r = http.get(cfg.places_url, params=params, headers={"User-Agent": AGENT, "Accept-Language": "en"})
     r.raise_for_status()
     found = r.json()
+    if not isinstance(found, list):
+        raise ValueError("not a list of places")
+    return found
+
+
+def look_up(query: str, cfg: Config, http: httpx.Client | None = None,
+            gap: float = ASKED_GAP) -> tuple[float, float, str] | None:
+    """(latitude, longitude, what OpenStreetMap calls it), or None if it knows no such place. Waits until `gap`
+    seconds have passed since this process last asked."""
+    found = _ask(query, cfg, http, gap, 1)
     if not found:
         return None
     return float(found[0]["lat"]), float(found[0]["lon"]), found[0].get("display_name", "")[:300]
@@ -90,26 +103,132 @@ def find_new(con: sqlite3.Connection, cfg: Config, stop=None, limit: int = PER_P
             break
         try:
             hit = look_up(name, cfg, http, gap=WORKER_GAP)
-        except (httpx.HTTPError, ValueError, KeyError) as e:
-            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (403, 429):
-                after = e.response.headers.get("retry-after", "")
-                wait = int(after) if after.isdecimal() else REFUSED_WAIT
-                settings.put(con, WAIT_KEY, time.time() + wait)
-                why = (f"OpenStreetMap refused the lookups ({e.response.status_code}), so none are made for "
-                       f"{'a day' if wait == REFUSED_WAIT else f'{wait // 60} minutes'}")
-            elif isinstance(e, httpx.HTTPStatusError):
-                why = f"OpenStreetMap answered {e.response.status_code}"
-            elif isinstance(e, httpx.HTTPError):
-                why = f"OpenStreetMap could not be reached ({type(e).__name__})"
-            else:
-                why = "OpenStreetMap's answer could not be read"
-            activity.note_problem(con, "places", f"{why}. Place names wait to be put on the map.")
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+            activity.note_problem(con, "places", f"{_why(con, e)}. Place names wait to be put on the map.")
             break
         _store(con, name, hit, "osm")
         con.commit()
         activity.note_problem(con, "places", None)
         found += hit is not None
     return found
+
+
+def _why(con: sqlite3.Connection, e: Exception) -> str:
+    """What went wrong asking OpenStreetMap, in words. After a refusal (the usage policy's rate limit, or a block) no
+    lookups are made for as long as it says, else a day: the worker's and those asked for on the map alike."""
+    if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (403, 429):
+        after = e.response.headers.get("retry-after", "")
+        wait = int(after) if after.isdecimal() else REFUSED_WAIT
+        settings.put(con, WAIT_KEY, time.time() + wait)
+        return (f"OpenStreetMap refused the lookups ({e.response.status_code}), so none are made for "
+                f"{'a day' if wait == REFUSED_WAIT else f'{wait // 60} minutes'}")
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"OpenStreetMap answered {e.response.status_code}"
+    if isinstance(e, httpx.HTTPError):
+        return f"OpenStreetMap could not be reached ({type(e).__name__})"
+    return "OpenStreetMap's answer could not be read"
+
+
+# Coordinates as people type them: 44.2619, -88.4154 / 44.2619 N 88.4154 W / 44°15'43"N 88°24'55"W
+_ONE = (r"([-+\u2212]?)\s*(\d{1,3}(?:\.\d+)?)\s*(°|º|deg\b)?\s*"
+        r"(?:(\d{1,2}(?:\.\d+)?)\s*['\u2032\u2019]\s*)?(?:(\d{1,2}(?:\.\d+)?)\s*(?:\"|\u2033|\u201d|'')\s*)?([NSEW])?")
+_COORDINATES = re.compile(rf"\s*{_ONE}\s*(?:[,;/]\s*|\s+){_ONE}\s*", re.I)
+_NUMBER = r"(-?\d{1,3}(?:\.\d+)?)"
+_MAP_LINKS = (  # the spot in a map's link, the place's own pin before the middle of the view
+    re.compile(rf"!3d{_NUMBER}!4d{_NUMBER}"),                                       # Google Maps: the place's pin
+    re.compile(rf"[?&](?:q|query|ll|sll|center|daddr|destination)={_NUMBER}(?:,|%2C)(?:\+|%20)?{_NUMBER}", re.I),
+    re.compile(rf"[?&]mlat={_NUMBER}&mlon={_NUMBER}"),                              # OpenStreetMap's marker
+    re.compile(rf"[?&]cp={_NUMBER}~{_NUMBER}"),                                     # Bing Maps
+    re.compile(rf"@{_NUMBER},{_NUMBER}"),                                           # Google Maps: the view's middle
+    re.compile(rf"#map=\d+(?:\.\d+)?/{_NUMBER}/{_NUMBER}"))                          # OpenStreetMap's view
+
+
+def spot_in(text: str) -> tuple[float, float] | None:
+    """The spot of coordinates typed in, or of a map's link pasted in (Google Maps, OpenStreetMap, Apple Maps, Bing),
+    as (latitude, longitude): None when the text is neither. Worked out here: nothing is asked online."""
+    text = text.strip()
+    if re.search(r"https?://|maps\.|openstreetmap\.|google\.", text, re.I):
+        for link in _MAP_LINKS:
+            if m := link.search(text):
+                lat, lon = float(m[1]), float(m[2])
+                return (lat, lon) if -90 <= lat <= 90 and -180 <= lon <= 180 else None
+        return None
+    m = _COORDINATES.fullmatch(text)
+    if m is None:
+        return None
+    sides = []
+    for sign, degrees, mark, minutes, seconds, side in (m.groups()[:6], m.groups()[6:]):
+        # a number alone ("12 34") is more likely the start of an address: a coordinate shows it is one
+        if "." not in degrees and not (mark or minutes or side):
+            return None
+        if float(minutes or 0) >= 60 or float(seconds or 0) >= 60:
+            return None
+        value = float(degrees) + float(minutes or 0) / 60 + float(seconds or 0) / 3600
+        side = (side or "").upper()
+        sides.append((-value if sign in ("-", "\u2212") or side in ("S", "W") else value, side))
+    (a, side_a), (b, side_b) = sides
+    if side_a and side_b and (side_a in "NS") == (side_b in "NS"):  # two latitudes, or two longitudes
+        return None
+    if side_a in ("E", "W") or side_b in ("N", "S"):  # the longitude first
+        a, b = b, a
+    if not (-90 <= a <= 90 and -180 <= b <= 180):
+        return None
+    return round(a, 6), round(b, 6)
+
+
+ADDRESS_MOST = 300    # characters of an address sent to OpenStreetMap
+ADDRESS_PLACES = 5    # places it offers for one address
+ADDRESSES_KEPT = 200  # answers kept in memory, so the same address is asked once (the policy asks to keep answers)
+HOUSE = re.compile(r"^[a-z]?\d+[a-z]?(?:[-/]\d+[a-z]?)?\s+(?=\D)", re.I)  # "123 ", "N1234 ", "12-14 ", "7b "
+_addresses: dict[str, dict] = {}
+
+
+def find_address(con: sqlite3.Connection, cfg: Config, text: str, http: httpx.Client | None = None) -> dict:
+    """Places OpenStreetMap finds for an address, or a village too small for the town list, typed while putting photos
+    on the map by hand: {"places": [{"name", "lat", "lon", "box"}...], "street": True when it knew the street but not
+    the house number, so the pin is on the street}. Only when someone presses the button, never as they type (the
+    usage policy forbids that), under the same gap as other lookups asked for; misses are kept too."""
+    if not cfg.places_search:
+        raise Problem("Looking up addresses is turned off in Settings → Map. Type the coordinates, or click the map.")
+    text = " ".join(text.split())[:ADDRESS_MOST]
+    if len(text) < 2:
+        raise Problem("Type an address or a place first.")
+    key = text.casefold()
+    if key in _addresses:
+        return _addresses[key]
+    if time.time() < (settings.get(con, WAIT_KEY) or 0):
+        raise Problem("OpenStreetMap asked for a pause in lookups. Meanwhile, type the coordinates or click the map.")
+    http = http or httpx.Client(timeout=20)
+    try:
+        found, street = _places(text, cfg, http), False
+        if not found and (bare := HOUSE.sub("", text, count=1)) != text:
+            # OpenStreetMap hasn't every house number, but nearly every street
+            found, street = _places(bare, cfg, http), True
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        why = _why(con, e)
+        raise Problem(f"{why}. Type the coordinates, or click the map, instead.") from None
+    answer = {"places": found, "street": street and bool(found)}
+    while len(_addresses) >= ADDRESSES_KEPT:
+        _addresses.pop(next(iter(_addresses)))
+    _addresses[key] = answer
+    return answer
+
+
+def _places(text: str, cfg: Config, http: httpx.Client) -> list[dict]:
+    out, names = [], set()
+    for f in _ask(text, cfg, http, ASKED_GAP, ADDRESS_PLACES):
+        lat, lon = float(f["lat"]), float(f["lon"])
+        name = str(f.get("display_name") or f"{lat:.5f}, {lon:.5f}")[:200]
+        if name in names or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            continue
+        names.add(name)
+        try:  # south, north, west, east: what the map shows of it, a house close up and a town whole
+            south, north, west, east = (float(x) for x in f.get("boundingbox") or ())
+            box = [south, west, north, east]
+        except (TypeError, ValueError):
+            box = None
+        out.append({"name": name, "lat": lat, "lon": lon, "box": box})
+    return out
 
 
 def fix(con: sqlite3.Connection, cfg: Config, name: str, query: str = "") -> bool:

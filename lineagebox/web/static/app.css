@@ -930,6 +930,9 @@ kbd { display: inline-block; min-width: 1.4em; margin-right: 3px; padding: 0 5px
 .demo-note { background: var(--surface); border-bottom: 1px solid var(--line); border-top: 3px solid var(--ours);
   padding: 6px 16px; text-align: center; font-size: .9rem; }
 fieldset.demo-locked { border: 0; margin: 0; padding: 0; min-width: 0; }  /* a demo's Settings: drawn, not changed */
+/* Settings → Usage reports: a report as it is sent, word for word */
+.usage-report { overflow: auto; max-height: 28rem; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px;
+  font-size: .85rem; white-space: pre; }
 .signin .demo-admin { margin-top: 28px; }
 .see-as button { margin-left: 8px; }
 .signin { max-width: 460px; margin: 48px auto; text-align: center; }
@@ -1343,6 +1346,9 @@ fieldset.demo-locked { border: 0; margin: 0; padding: 0; min-width: 0; }  /* a d
 .map-placing img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; flex: none; }
 .map-placing p { margin: 6px 0; }
 .placing-find { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.placing-find label { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; flex: 1 1 22rem; max-width: 34rem; }
+.placing-find input { flex: 1 1 14rem; min-width: 0; }  /* a whole address, or a map's link, fits */
+.map-placing > div { flex: 1; min-width: 0; }
 .placing-towns { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 8px; }
 .placing-towns button { text-align: left; }
 .leaflet-marker-icon.map-pin { cursor: grab; }

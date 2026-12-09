@@ -241,6 +241,8 @@ def _urls(app, con, site):
     queries += [memories.try_href({"spec": {"title": "Everything", "media": "both"}})]
     queries += [memories.try_href({"spec": {"title": "{person}", "who": {"mode": "person", "person_ids": [i]}}})
                 for i in site["people"].values()]
+    queries += [memories.try_href({"spec": {"title": "Everything", "media": "both"}}) + extra
+                for extra in ("&select=1", "&select=1&skip=0&upto=9&piece=1")]
     queries += ["/api/map?year=2014", "/tours/new?type=1", "/family/export", "/family/export?photos=true",
                 "/cleanup/faces?show=finish", "/cleanup/faces?show=groups", "/cleanup/faces?show=together",
                 "/cleanup/faces?show=ages", "/cleanup/faces?show=missed", "/cleanup/camera-clock?camera=x",

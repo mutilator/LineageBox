@@ -25,6 +25,8 @@ photos and home videos they appear in, and shared with relatives who sign in wit
   photo frames' device links.
 - [A public demo](demo.md): a made-up family's photos for anyone to try, signed in with one click and put back as
   they were every day.
+- [Usage reports (telemetry)](telemetry.md): what LineageBox may tell its project once a day, part by part, what is
+  never sent, and choosing what to send.
 - [Troubleshooting](troubleshooting.md).
 
 ## Using LineageBox

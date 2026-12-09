@@ -400,7 +400,8 @@ def summary(con: sqlite3.Connection, blurry_below: float, only: set[str] | None 
     counts = {
         "redundant_copies": lambda: one("""SELECT coalesce(sum(n - 1), 0) FROM (SELECT count(*) n FROM file
                                            WHERE NOT missing AND image_id IS NOT NULL GROUP BY image_id HAVING n > 1)"""),
-        "similar_groups": lambda: len(_similar_group_ids(con)),
+        # as the page lists them: a group whose every photo but the suggested keep was kept has nothing to clear
+        "similar_groups": lambda: similar_groups(con, "all", limit=0)[1],
         "blurry": lambda: one(f"""SELECT count(*) FROM image i WHERE i.sharpness >= 0 AND i.sharpness < ?
                                   AND i.kept_at IS NULL AND i.media = 'photo' AND {VISIBLE}""", blurry_below),
         "unmeasured": lambda: one(f"""SELECT count(*) FROM image i WHERE i.sharpness IS NULL AND i.media = 'photo'
@@ -435,13 +436,6 @@ def copy_pairs(con: sqlite3.Connection, offset: int = 0, limit: int = 30) -> tup
                     "a_path": _folder_path(con, p["fa"]), "b_path": _folder_path(con, p["fb"]),
                     "a_size": sizes.get(p["fa"], 0), "b_size": sizes.get(p["fb"], 0)})
     return out, len(pairs)
-
-
-def _similar_group_ids(con: sqlite3.Connection) -> list[int]:
-    return [r[0] for r in con.execute(f"""SELECT i.dup_group_id FROM image i WHERE i.dup_group_id IS NOT NULL
-                                          AND {VISIBLE} GROUP BY i.dup_group_id
-                                          HAVING count(*) > 1 AND count(*) > count(i.kept_at)
-                                          ORDER BY min(i.taken_at), i.dup_group_id""")]
 
 
 # Kinds of similar-shot group, as filters on the Similar shots page. Measured on the groups of the library LineageBox

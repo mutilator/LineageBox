@@ -284,6 +284,12 @@ machines and networks are hidden.{% endtrans %}</p>
       <a href="https://operations.osmfoundation.org/policies/nominatim/" target="_blank" rel="noopener">usage
       policy</a> asks. Each name is looked up once. Photos with GPS are on the <a href="/map">map</a> either way, and the
       map's background comes from OpenStreetMap's tile servers.{% endtrans %}</span></p>
+    <p><label class="choice"><input type="checkbox" name="places_search"{% if cfg.places_search %} checked{% endif %}>
+      {% trans %}Look up addresses typed while putting photos on the map, with OpenStreetMap{% endtrans %}</label>
+      <span class="hint">{% trans value=cfg.places_url.split("/")[2] if "//" in cfg.places_url else cfg.places_url %}Only when someone
+      presses Look it up on OpenStreetMap: the address they typed, and nothing else, goes to {{ value }}. Without it, the
+      box above the map still finds towns from the list that comes with LineageBox, and coordinates or a map's link
+      pasted in.{% endtrans %}</span></p>
     <p><button type="submit" class="primary">{% trans %}Save{% endtrans %}</button> <span class="hint inline" id="map-saved"></span></p>
   </form>
 </section>
@@ -634,6 +640,8 @@ machines and networks are hidden.{% endtrans %}</p>
       ({{ cfg.update_repository }}){% endif %}{% trans %}, and nothing is sent but the question. Admins then see{% endtrans %}
       <em>{% trans %}Update available{% endtrans %}</em> {% trans %}at the top of the page, and update on the{% endtrans %} <a href="/status#updates">{% trans %}Status{% endtrans %}</a>
       {% trans %}page.{% endtrans %}</span></p>
+    <p class="hint">{% trans %}What else LineageBox may tell its project about itself, part by part, is under{% endtrans %}
+      <a href="/settings/usage-reports">{% trans %}Usage reports{% endtrans %}</a>.</p>
     <p><button type="submit" class="primary">{% trans %}Save{% endtrans %}</button> <span class="hint inline" id="updates-saved"></span></p>
   </form>
 </section>

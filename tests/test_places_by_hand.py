@@ -1,9 +1,10 @@
 """Places without going online (D8): GPS photos named after the nearest town from the list that comes with LineageBox,
 photos and folders put on the map by hand (tracked, undoable, members for the photos they see), and which place wins."""
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from lineagebox import accounts, albums, catalog, places, settings, sidecars, towns
+from lineagebox import accounts, albums, catalog, demo, places, settings, sidecars, towns
 from lineagebox.ingest import ingest
 from lineagebox.scan import scan
 from lineagebox.web import app as webapp
@@ -185,3 +186,88 @@ def test_an_album_is_a_target_for_the_map(con, cfg, placed):
     assert target["back"] == f"/album/{album_id}" and target["sha"]
     assert "/map?place=album:" in home.get(f"/album/{album_id}").text
     assert home.get("/api/places/target?kind=album&id=9999").status_code == 404
+
+
+def test_finding_a_place_without_going_online():
+    """The box above the map: towns told apart by state or country, the town of an address, coordinates as map apps
+    show them and the spot in a map's link."""
+    assert [t["name"] for t in towns.search("Springfield, IL")] == ["Springfield, Illinois, United States"]
+    assert [t["name"] for t in towns.search("springfield, illinois, usa")] == ["Springfield, Illinois, United States"]
+    assert towns.search("Paris, TX")[0]["name"] == "Paris, Texas, United States"
+    assert towns.search("Springfield")[0]["in_address"] is False
+    of_address = towns.search("12 Elm St, Springfield, IL 62704")
+    assert [t["name"] for t in of_address] == ["Springfield, Illinois, United States"] and of_address[0]["in_address"]
+    assert towns.search("123 Main St Springfield IL") == [] and towns.search("Springfield, Qqqq") == []
+    for typed in ("40.7128, -74.006", "40.7128 -74.006", "40.7128 N, 74.006 W", "74.006 W 40.7128 N",
+                  "https://www.google.com/maps/@40.7128,-74.006,15z", "https://maps.apple.com/?ll=40.7128,-74.006",
+                  "https://www.openstreetmap.org/?mlat=40.7128&mlon=-74.006#map=17/40.7/-74.0"):
+        assert places.spot_in(typed) == (40.7128, -74.006), typed
+    assert places.spot_in("40°42'46\"N 74°0'22\"W") == (40.712778, -74.006111)
+    # Google's link of a place: its own pin (!3d!4d), not the middle of the view (@)
+    assert places.spot_in("https://www.google.com/maps/place/X/@40.7,-74.0,17z/data=!4m5!3d40.7128!4d-74.006") == (
+        40.7128, -74.006)
+    for not_a_spot in ("12 34", "123 Main St", "Springfield", "91.0, 10.0", "40.7 N 74.0 N", "40°75' N 74° W",
+                       "https://maps.app.goo.gl/abc"):
+        assert places.spot_in(not_a_spot) is None, not_a_spot
+
+
+@pytest.fixture
+def nominatim(monkeypatch):
+    """OpenStreetMap's Nominatim, faked: answers[q] for each search, and every request kept in asked."""
+    answers, asked = {}, []
+    real = httpx.Client
+
+    def answer(r):
+        asked.append(r)
+        got = answers.get(r.url.params["q"], [])
+        return got if isinstance(got, httpx.Response) else httpx.Response(200, json=got)
+    monkeypatch.setattr(places.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(answer)))
+    monkeypatch.setattr(places.time, "sleep", lambda s: None)
+    monkeypatch.setattr(places, "_addresses", {})
+    return answers, asked
+
+
+def test_an_address_is_looked_up_only_when_asked(con, cfg, nominatim):
+    answers, asked = nominatim
+    home = TestClient(webapp.create_app(cfg), client=LAN)
+    assert "data-address" in home.get("/map?place=image:1").text
+    # as one types: the town list, coordinates and links, and nothing asked online
+    near = home.get("/api/towns", params={"q": "40.7128, -74.006"}).json()["towns"]
+    assert near[0]["exact"] and (near[0]["lat"], near[0]["lon"]) == (40.7128, -74.006) and "New York" in near[0]["name"]
+    assert home.get("/api/towns", params={"q": "https://maps.app.goo.gl/abc"}).json() == {"towns": [], "link": True}
+    assert home.get("/api/towns", params={"q": "12 Elm St, Springfield, IL"}).json()["towns"][0]["in_address"]
+    assert asked == []
+    # pressed: what was typed goes, and only from the app's own script
+    assert home.get("/api/places/address", params={"q": "12 Elm St, Springfield, IL"}).status_code == 403
+    answers["Elm St, Springfield, IL"] = [{"lat": "39.79", "lon": "-89.65", "display_name": "Elm Street, Springfield",
+                                           "boundingbox": ["39.78", "39.80", "-89.66", "-89.64"]}]
+    r = home.get("/api/places/address", params={"q": " 12 Elm St,  Springfield, IL "}, headers=APP)
+    assert r.status_code == 200, r.text
+    # it hadn't the house number: the street, and the pin there to drag to the house
+    assert r.json() == {"street": True, "places": [{"name": "Elm Street, Springfield", "lat": 39.79, "lon": -89.65,
+                                                    "box": [39.78, -89.66, 39.80, -89.64]}]}
+    assert [q.url.params["q"] for q in asked] == ["12 Elm St, Springfield, IL", "Elm St, Springfield, IL"]
+    assert set(asked[0].url.params) == {"q", "format", "limit"} and "LineageBox" in asked[0].headers["user-agent"]
+    home.get("/api/places/address", params={"q": "12 elm st, springfield, il"}, headers=APP)
+    assert len(asked) == 2  # each answer kept: the same address isn't asked again
+    nothing = home.get("/api/places/address", params={"q": "Nowhere Lane"}, headers=APP).json()
+    assert nothing == {"places": [], "street": False}
+    # a refusal pauses every lookup, the worker's too, for as long as it says
+    answers["Atlantis"] = httpx.Response(429, headers={"Retry-After": "600"})
+    refused = home.get("/api/places/address", params={"q": "Atlantis"}, headers=APP)
+    assert refused.status_code == 400 and "refused the lookups (429)" in refused.json()["detail"]
+    assert settings.get(con, places.WAIT_KEY) > 0
+    before = len(asked)
+    paused = home.get("/api/places/address", params={"q": "Lemuria"}, headers=APP)
+    assert paused.status_code == 400 and "pause" in paused.json()["detail"] and len(asked) == before
+
+
+def test_looking_up_addresses_can_be_turned_off(con, cfg, nominatim):
+    answers, asked = nominatim
+    settings.save(con, cfg, {"places_search": False})
+    home = TestClient(webapp.create_app(cfg), client=LAN)
+    assert "data-address" not in home.get("/map?place=image:1").text
+    off = home.get("/api/places/address", params={"q": "12 Elm St, Springfield, IL"}, headers=APP)
+    assert off.status_code == 400 and "turned off" in off.json()["detail"] and asked == []
+    assert home.get("/api/towns", params={"q": "Springfield, IL"}).json()["towns"]  # the town list still answers
+    assert demo.FORCED["places_search"] is False  # a public demo never asks for its visitors

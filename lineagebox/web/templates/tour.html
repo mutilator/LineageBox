@@ -25,9 +25,10 @@
 {% include "_slideshow_video.html" %}
 </div>
 {% endif %}
-{#- Its photos, a piece at a time (_pieces.html); a saved tour's can be ticked to work on together #}
-{% if images and tour.id %}
-<p class="meta">{% if select %}<a href="/tour/{{ tour.id }}" data-key="s">{% trans %}Done selecting{% endtrans %}</a>{% else %}<a href="/tour/{{ tour.id }}?select=1" data-key="s" title="{{ _('Tick photos to date them, tag them, add someone to them or put them in an album') }}">{% trans %}Select photos{% endtrans %}</a>{% endif %}</p>
+{#- Its photos, a piece at a time (_pieces.html), which can be ticked to work on together: a saved tour's, and one not
+    saved yet (here is the page's own address, /tour/<id> or /tours/try?body=...) #}
+{% if images %}
+<p class="meta">{% if select %}<a href="{{ here }}" data-key="s">{% trans %}Done selecting{% endtrans %}</a>{% else %}<a href="{{ here }}{{ '&' if '?' in here else '?' }}select=1" data-key="s" title="{{ _('Tick photos to date them, tag them, add someone to them or put them in an album') }}">{% trans %}Select photos{% endtrans %}</a>{% endif %}</p>
 {% endif %}
 {% if images and select %}
 <form class="select-form" data-select-api="/api/images/remove" data-reason="tour: {{ tour.name }}">

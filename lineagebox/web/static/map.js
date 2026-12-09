@@ -288,7 +288,8 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("placing-title").textContent = target.ids
       ? t("Where were {what} taken?", { what: target.title }) : t("Where was {what} taken?", { what: target.title });
     if (target.ids) {
-      where.textContent = t("Click the map where they were taken, or find a town, then drag the pin to the spot.");
+      where.textContent = t("Click the map where they were taken, or type a town, an address or coordinates, then drag "
+                            + "the pin to the spot.");
     }
     document.getElementById("placing-back").href = target.back;
     const backs = { image: t("Back to the photo"), folder: t("Back to the folder"), album: t("Back to the album") };
@@ -317,6 +318,12 @@ document.addEventListener("DOMContentLoaded", () => {
       } else pin.setLatLng(latlng);
       save.disabled = false;
       if (go) map.setView(latlng, Math.max(map.getZoom(), 12));
+    };
+    // a spot found by coordinates or an address: shown close up, or whole when OpenStreetMap says how big it is
+    const putAt = (f, zoom) => {
+      put([f.lat, f.lon], false);
+      if (f.box) map.fitBounds([[f.box[0], f.box[1]], [f.box[2], f.box[3]]], { maxZoom: zoom });
+      else map.setView([f.lat, f.lon], Math.max(map.getZoom(), zoom));
     };
     if (target.lat != null) { put([target.lat, target.lon], true); save.disabled = true; fitted = true; }
     map.on("click", (e) => put(e.latlng, false));
@@ -351,21 +358,91 @@ document.addEventListener("DOMContentLoaded", () => {
         where.textContent = t("Taken off the map. Click the map to put it somewhere else.");
       }
     };
+    // The box finds a town from the list that comes with LineageBox ("Springfield, IL"), the spot of coordinates or a
+    // map's link, or the town of an address, as one types: nothing goes online. With data-address (places_search), an
+    // address is looked up on OpenStreetMap too, but only by its button or Enter: its policy has no searching as one
+    // types, and what is typed goes to it then and only then.
+    const address = "address" in town.dataset;
+    const answers = {};  // the town list's answer for each text typed, so Enter waits for the same one
+    const townsFor = (q) => answers[q] ||= fetch(`/api/towns?q=${encodeURIComponent(q)}`)
+      .then((r) => (r.ok ? r.json() : { towns: [] })).catch(() => ({ towns: [] }));
+    const hint = (text) => el("li", { className: "hint", textContent: text });
+    const pick = (f) => {
+      if (f.exact) putAt(f, 17); else put([f.lat, f.lon], true);
+      list.replaceChildren();
+    };
+    const lookUp = async (q) => {
+      list.replaceChildren(hint(t("Asking OpenStreetMap…")));
+      let d;
+      try {
+        const r = await fetch(`/api/places/address?q=${encodeURIComponent(q)}`,
+                              { headers: { "X-Requested-With": "lineagebox" } });
+        d = await r.json();
+        if (!r.ok) { list.replaceChildren(hint(d.detail || t("That didn't work."))); return; }
+      } catch {
+        list.replaceChildren(hint(t("OpenStreetMap could not be reached. Type the coordinates, or click the map, instead.")));
+        return;
+      }
+      if (!d.places.length) {
+        list.replaceChildren(hint(t("OpenStreetMap doesn't know that address. Try the street and town alone, or the "
+                                    + "coordinates, or click the map.")));
+        return;
+      }
+      const go = (f) => {
+        putAt(f, 18);
+        list.replaceChildren();
+        where.textContent = d.street
+          ? t("OpenStreetMap knows the street but not the house number: drag the pin to the house, then save.")
+          : t("Drag the pin to the very spot if it is off, then save.");
+      };
+      if (d.places.length === 1) { go(d.places[0]); return; }
+      list.replaceChildren(hint(t("Which one?")), ...d.places.map((f) => {
+        const b = el("button", { type: "button", className: "quiet", textContent: f.name });
+        b.onclick = () => go(f);
+        return el("li", {}, b);
+      }));
+    };
+    const offer = (q, d) => {
+      const items = [], ofAddress = d.towns.length && d.towns[0].in_address;
+      if (address && !d.link && !d.towns.some((f) => f.exact)) {
+        const b = el("button", { type: "button", textContent: t("Look up “{what}” on OpenStreetMap", { what: q }) });
+        b.onclick = () => lookUp(q);
+        items.push(el("li", {}, b));
+      }
+      if (ofAddress) items.push(hint(address ? t("Or start from its town:") : t("Its town, to start from:")));
+      for (const f of d.towns) {
+        const b = el("button", { type: "button", className: "quiet", textContent: f.name });
+        b.onclick = () => pick(f);
+        items.push(el("li", {}, b));
+      }
+      if (d.link) items.push(hint(t("That link doesn't say where. Open it, then copy the link from the address bar, or "
+                                    + "the coordinates.")));
+      else if (!d.towns.length) items.push(hint(address ? t("No town of that name in the list.")
+        : t("No town of that name in the list: type its coordinates (like 40.7128, -74.006), or zoom in and click.")));
+      list.replaceChildren(...items);
+    };
     let asking;
     town.addEventListener("input", () => {
       clearTimeout(asking);
       asking = setTimeout(async () => {
         const q = town.value.trim();
         if (q.length < 2) { list.replaceChildren(); return; }
-        const answer = await fetch(`/api/towns?q=${encodeURIComponent(q)}`);
-        if (!answer.ok) return;
-        const found = (await answer.json()).towns;
-        list.replaceChildren(...(found.length ? found.map((f) => {
-          const b = el("button", { type: "button", className: "quiet", textContent: f.name });
-          b.onclick = () => { put([f.lat, f.lon], true); list.replaceChildren(); };
-          return el("li", {}, b);
-        }) : [el("li", { className: "hint", textContent: t("No town of that name in the list: zoom in and click instead.") })]));
+        const d = await townsFor(q);
+        if (town.value.trim() === q) offer(q, d);  // an answer to older typing isn't shown over a newer one
       }, 200);
+    });
+    // Enter: the spot of coordinates, or the one town found; else the address on OpenStreetMap, when that is on
+    town.addEventListener("keydown", async (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      clearTimeout(asking);
+      const q = town.value.trim();
+      if (q.length < 2) return;
+      const d = await townsFor(q);
+      const towns = d.towns.filter((f) => !f.in_address);
+      if (towns.length === 1) pick(towns[0]);
+      else if (!towns.length && address && !d.link) lookUp(q);
+      else offer(q, d);
     });
   }
   const asked = new URLSearchParams(location.search).get("place") || "";

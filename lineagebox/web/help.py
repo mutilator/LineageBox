@@ -307,9 +307,15 @@ PAGES = {
            "open an album of your own and press Put them on the map. The map then asks for one place for all of "
            "them, and Undo in the message takes the lot back."),
         N_("To put a photo on the map yourself, open it and pick Put it on the map in its Details (admins: a folder, "
-           "from the folder's page). Click where it was taken, or find a town by name, drag the pin to the spot and "
+           "from the folder's page). Click where it was taken, or find it in the box, drag the pin to the spot and "
            "press Save; Undo in the message puts it back. A place given this way wins over the photo's GPS and its "
-           "folder's."))),
+           "folder's."),
+        N_("The box finds a town from the list that comes with LineageBox (Springfield, or Springfield, IL), "
+           "coordinates (40.7128, -74.006, or 40°42′46″N 74°0′22″W) and a map's link pasted in (Google Maps, "
+           "OpenStreetMap, Apple Maps), without going online. An exact address, or a village too small for the list, "
+           "is looked up on OpenStreetMap when you press Look it up on OpenStreetMap (or Enter): only then, and only "
+           "what you typed. If it knows the street but not the house number, the pin goes on the street: drag it to "
+           "the house."))),
     "people": Page(N_("People"), (
         N_("Everyone named, the people in the most photos first; Show more shows the next ones. Type in the find box "
            "to look among all of them by name, other name, relationship or group."),
@@ -537,7 +543,8 @@ PAGES = {
            "They see the photos it picks, also those of your family they couldn't see before, and the tour keeps "
            "picking new ones for them. Photos others shared with you are not passed on."),
         N_("Its photos load as you scroll down. The years and months at the side (along the top on a phone) jump to "
-           "them: the one you are in is marked. Select photos, on a saved tour, ticks them to work on together."),
+           "them: the one you are in is marked. Select photos ticks them to work on together (put them in an "
+           "album, date them, tag them), on a tour from Home's memories too, without keeping it as a tour first."),
         SELECTING), (
         ("Space", N_("pause or go on (in the slideshow)")), ("← →", N_("previous or next photo (in the slideshow)")),
         ("m", N_("music on or off (in the slideshow)")), ("Esc", N_("leave the slideshow")))),
@@ -752,7 +759,7 @@ PAGES = {
            "how they are read and their paths on your network; when the worker runs; the AI (Ollama), speech (Whisper) "
            "and faces; the map's place lookups; kinds of tour; the cleanup lists; how long pointing at a photo takes "
            "to show it larger, and how long each person's memories on Home are kept; the address and HTTPS; updates; "
-           "backups; and family accounts with the codes for signing in at home."),
+           "usage reports; backups; and family accounts with the codes for signing in at home."),
         N_("Address and HTTPS: the host names LineageBox answers to, a reverse proxy in front of it, and its HTTPS "
            "certificate (files it can read, or uploaded). Switching HTTPS restarts the web server and moves the page "
            "to its new address. Passkeys there says whether passkeys can be set up, and what is missing if not."),
@@ -785,6 +792,16 @@ PAGES = {
         N_("It takes a few minutes, and the page shows how far it is; you can leave it. Put back moves the files of "
            "the latest reorganization that moved any back where they were, but for those moved or removed since. Other "
            "programs and backups that know the photos by where they are will find them moved."))),
+    "settings_usage": Page(N_("Usage reports"), (
+        N_("Once a day LineageBox can send its project a short report about itself: counts, ranges and yes-or-no "
+           "answers, never anything about your family (no names, faces, photos, descriptions, places, dates, folder "
+           "names or addresses). Each box is one part of the report: untick it to leave that part out. With every box "
+           "unticked, nothing is sent."),
+        N_("Nothing is sent until an admin presses Save here once; until then the menu has a Usage reports link for "
+           "admins. What each part sends, field by field, is in the documentation the page links to."),
+        N_("See exactly what the next report holds shows it word for word, and the last report sent is kept to look "
+           "at too. Delete what was sent asks the service to delete every report from this LineageBox, which then "
+           "counts as a new one."))),
     "empty": Page(N_("No photos yet"), (
         N_("Getting started lists what makes a new LineageBox worth opening, first of all a folder to watch (Settings "
            "→ Folders): LineageBox then finds and reads the photos in it, and Status shows how far it is."),)),
