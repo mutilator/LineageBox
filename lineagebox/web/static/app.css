@@ -827,9 +827,32 @@ div#map { height: 65vh; min-height: 320px; border-radius: 8px; border: 1px solid
 .map-years button i { display: block; width: 100%; }
 .map-years .dated { background: var(--accent); }
 .map-years .undated { background: var(--line); }
-.map-years button.on { outline: 2px solid var(--text); }
+/* the years picked stand out, the others fade (map.js painted()) */
+.map-years.picked button:not(.on) { opacity: .3; }
 .year-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.year-pick input[type=range] { width: min(28rem, 100%); }
+/* The years shown: one slider with two ends, two range inputs laid over each other, of which only the round ends take
+   the pointer. The track between them is drawn once, behind both, colored from --first to --last (0 to 1, map.js). */
+.year-range { --thumb: 18px; --first: 0; --last: 1; position: relative; display: inline-block; flex: none;
+              width: min(28rem, 100%); height: calc(var(--thumb) + 8px); }
+.year-range::before { content: ""; position: absolute; left: 0; right: 0; top: calc(50% - 2px); height: 4px;
+  border-radius: 2px; background: linear-gradient(to right,
+    var(--edge) calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--first)), var(--accent) 0,
+    var(--accent) calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--last)), var(--edge) 0); }
+.year-range input[type=range] { position: absolute; left: 0; top: 4px; width: 100%; height: var(--thumb); margin: 0;
+  padding: 0; background: none; -webkit-appearance: none; appearance: none; pointer-events: none; }
+.year-range input[type=range]::-webkit-slider-runnable-track { height: var(--thumb); background: none; border: 0; }
+.year-range input[type=range]::-moz-range-track { height: var(--thumb); background: none; border: 0; }
+.year-range input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; pointer-events: auto;
+  width: var(--thumb); height: var(--thumb); border-radius: 50%; background: var(--accent);
+  border: 2px solid var(--surface);
+  box-shadow: 0 0 0 1px var(--edge); cursor: grab; }
+.year-range input[type=range]::-moz-range-thumb { pointer-events: auto; width: var(--thumb); height: var(--thumb);
+  box-sizing: border-box; border-radius: 50%; background: var(--accent); border: 2px solid var(--surface);
+  box-shadow: 0 0 0 1px var(--edge); cursor: grab; }
+.year-range input[type=range]:focus-visible { outline: none; }  /* the end being moved is ringed instead */
+.year-range input[type=range]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--text); }
+.year-range input[type=range]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 3px var(--text); }
+@media (pointer: coarse) { .year-range { --thumb: 28px; } }
 .map-popup .thumbs { display: grid; grid-template-columns: repeat(4, 52px); gap: 2px; margin: 6px 0; }
 .map-popup .thumbs img { width: 52px; height: 52px; object-fit: cover; display: block; }
 .map-popup ul { margin: 4px 0; padding-left: 16px; }
@@ -1351,6 +1374,7 @@ fieldset.demo-locked { border: 0; margin: 0; padding: 0; min-width: 0; }  /* a d
 .map-placing > div { flex: 1; min-width: 0; }
 .placing-towns { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 8px; }
 .placing-towns button { text-align: left; }
+.placing-end { margin: 6px 0; }  /* a journey's start or end: its name, places used before, ended here too */
 .leaflet-marker-icon.map-pin { cursor: grab; }
 .map-pin > span { display: block; width: 100%; height: 100%; box-sizing: border-box; border-radius: 50% 50% 50% 0;
                   background: #b35c00; border: 3px solid #fff; box-shadow: 0 1px 4px rgb(0 0 0 / .5); rotate: -45deg; }
@@ -1574,6 +1598,28 @@ body.album-dragging, body.album-dragging * { cursor: grabbing; }
   .album-caption input { min-height: 44px; }
 }
 @media (max-width: 760px) { .album-photos { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); } }
+/* Show places and dates (album.html): where and when each photo was taken, along the foot of its tile on a dark
+   shade, the same in light and dark; what is missing, or a date before the photo ahead of it (.early, marked again
+   by app.js as photos are moved), in amber. A video's ▶ goes up out of its way. */
+.photo-facts { position: absolute; left: 0; right: 0; bottom: 0; display: grid; padding: 16px 6px 4px;
+  background: linear-gradient(transparent, rgb(0 0 0 / .78) 45%); color: #fff; font-size: .75rem; line-height: 1.3;
+  pointer-events: none; text-align: left; }
+.photo-facts > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.photo-facts .when:not(.missing)::before { content: "📅 "; }
+.early .photo-facts .when::before { content: "⚠ "; }
+.photo-facts .missing, .early .photo-facts .when { color: #ffd166; font-weight: 600; }
+.tile:has(.photo-facts) .badge { top: 32px; bottom: auto; }
+.album-photo .tile:has(.photo-facts) .badge { top: 4px; }
+.album-facts > span { margin-right: .6em; }
+.album-facts button { margin-left: .3em; padding: 0 8px; }
+/* the Albums page: the kinds of album, and the order (albums.html) */
+.album-filters { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 16px;
+  margin: 18px 0 0; }
+.album-filters .chip { display: inline-block; border: 1px solid var(--edge); color: var(--text); margin: 0 4px 6px 0; }
+.album-filters .chip:hover { text-decoration: none; border-color: var(--accent); }
+.album-filters .chip.on { border-color: var(--accent); color: var(--on-accent); }
+.album-filters .chip small { color: inherit; opacity: .75; }
+.album-sort { color: var(--muted); white-space: nowrap; }
 
 /* ---- Person pages as a life story, and a deeper tree (person.html, _life_photos.html, _portraits.html): the portrait,
    the life story and notes, adopted and foster links, written sources, and the life by age ---- */
@@ -1838,6 +1884,8 @@ dialog.player::backdrop { background: #000; }
 /* ---- A journey: an album read as a trip on the map (journeys.py, journey.html, journey.js) ---------------------- */
 .journey-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 10px 0; }
 .journey-near { color: var(--muted); font-size: .9rem; }
+.journey-ends { margin: 6px 0; }  /* where its maker said it started and ended, with links to say so */
+.journey-ends .sep { margin: 0 .4em; color: var(--muted); }
 .journey-near .chip { font-size: .9rem; }
 .journey-near .chip.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 /* the way traveled: a dashed arc from each place to the next, drawn when the page opens (journey.js), with dots

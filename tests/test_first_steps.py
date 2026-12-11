@@ -1,12 +1,13 @@
 """What a new LineageBox and a family member see first: the shorter menu (More), the first steps on an admin's Home,
 plain words on members' pages, one word for each answer about a face, and light or dark (base.html, first_run.py)."""
+import dataclasses
 import re
 from pathlib import Path
 
 import numpy as np
 from fastapi.testclient import TestClient
 
-from lineagebox import accounts, first_run, people, settings
+from lineagebox import accounts, first_run, people, settings, telemetry
 from lineagebox.config import Config
 from lineagebox.ingest import ingest
 from lineagebox.scan import scan
@@ -127,7 +128,8 @@ def test_a_new_lineagebox_opens_on_its_first_steps(tmp_path, library):
     client = TestClient(webapp.create_app(cfg), client=LAN)
     html = client.get("/").text
     assert "No photos yet" in html and 'id="first-run"' in html and "Pick a folder to watch" in html
-    assert "0 of 5 done" in html  # accounts off: turning them on is for when the family is ready
+    assert "0 of 6 done" in html  # accounts off: turning them on is for when the family is ready
+    assert '<a class="step-title" href="/settings/usage-reports">Choose what usage reports send</a>' in html
     assert '<a class="step-title" href="/settings#folders">Watch your photos folder</a>' in html
     assert "Turn on family accounts when you" in html and "when you like" in html
     assert "python -m" not in html
@@ -144,7 +146,11 @@ def test_each_step_ticks_itself_off_from_the_catalog(cfg, con):
     ids = read_library(con, cfg)
     now = settings.current(con, cfg)
     done = {s.key: s.done for s in first_run.steps(con, now)}
-    assert done == {"folder": True, "ai": False, "me": False, "groups": False, "tree": False, "invite": False}
+    assert done == {"folder": True, "ai": False, "usage": False, "me": False, "groups": False, "tree": False,
+                    "invite": False}
+    # usage reports: ticked off by saving their page, whatever is ticked there (nothing is sent before)
+    telemetry.choose(con, cfg, [])
+    assert next(s for s in first_run.steps(con, now) if s.key == "usage").done
 
     settings.set_problem(con, "ollama", "the model can't look at pictures")
     ai = next(s for s in first_run.steps(con, now) if s.key == "ai")
@@ -193,13 +199,21 @@ def test_with_family_accounts_inviting_someone_is_a_step_and_only_admins_see_the
     me = next(s for s in first_run.steps(con, settings.current(con, cfg)) if s.key == "me")
     assert me.href == "/accounts"
     html = signed_in(cfg, con, admin).get("/home").text
-    assert 'id="first-run"' in html and "of 6 done" in html
+    assert 'id="first-run"' in html and "of 7 done" in html
 
     member = signed_in(cfg, con, accounts.add(con, "emma@example.com", emma))
     con.commit()
     assert next(s for s in first_run.steps(con, settings.current(con, cfg)) if s.key == "invite").done
     assert 'id="first-run"' not in member.get("/home").text
     assert member.post("/api/first-run/hide", headers=APP).status_code == 404  # admins only: not there for others
+
+
+def test_usage_reports_are_no_step_where_none_is_ever_sent(cfg, con):
+    keys = lambda now: [s.key for s in first_run.steps(con, now)]  # noqa: E731
+    assert "usage" in keys(cfg)
+    assert "usage" not in keys(dataclasses.replace(cfg, telemetry_enabled=False))
+    assert "usage" not in keys(dataclasses.replace(cfg, telemetry_url=""))
+    assert "usage" not in keys(dataclasses.replace(cfg, demo_enabled=True))
 
 
 # ---- plain words, and one word for each answer about a face ------------------------------------------------------

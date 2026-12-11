@@ -2,13 +2,21 @@
 {% import "_macros.html" as m %}
 {#- An album (albums.py, routes/albums.py): its photos in its order, each with the album's caption (or the photo's own),
     its slideshow and video. Its maker, or an admin, puts the photos in order (dragged, held a moment first on a touch
-    screen, or ↑ ↓), picks the cover, writes the captions and shares it (app.js, data-album). #}
+    screen, or ↑ ↓), picks the cover, writes the captions and shares it (app.js, data-album). Select photos (select)
+    shows them to tick instead, with the tick-photos bar: some of an album's photos dated, placed, tagged or taken out
+    together, by anyone who sees it (taking them out: its maker, or an admin). Show places and dates (facts, kept by
+    the browser) writes where and when each photo was taken along its foot, marking those with no place or date and
+    those dated before the photo ahead of them: a trip's photos to put on the map, date or move. #}
 {% block title %}{{ album.name }}{% endblock %}
 {% block main %}
 {%- set cover_id = album.cover_id if album.cover_id in photos|map(attribute="id")|list else (photos[0].id if photos else none) %}
 <nav class="crumbs"><a href="/albums">{% trans %}Albums{% endtrans %}</a><span class="sep">/</span><h1>{{ album.name }}</h1></nav>
 {% if album.about %}<p class="album-about">{{ album.about }}</p>{% endif %}
-<p class="meta">{% trans count=photos|length, photos=photos|length|number %}{{ photos }} photo{% pluralize %}{{ photos }} photos{% endtrans %}{% if slides and slides[0].span %} · {{ slides[0].span }}{% endif %}</p>
+<p class="meta">{% trans count=photos|length, photos=photos|length|number %}{{ photos }} photo{% pluralize %}{{ photos }} photos{% endtrans %}{% if slides and slides[0].span %} · {{ slides[0].span }}{% endif %}
+  {%- if album.category %} · <a href="/albums?category={{ album.category|urlencode }}" title="{{ _('The albums in this category') }}">{{ album.category }}</a>{% endif %}
+  {%- if photos %} · {% if select %}<a href="/album/{{ album.id }}" data-key="s">{% trans %}Done selecting{% endtrans %}</a>{% else %}<a href="/album/{{ album.id }}?select=1" data-key="s" title="{{ _('Tick some of its photos to date them, put them on the map, tag them, add someone to them or take them out of the album') if mine else _('Tick some of its photos to date them, put them on the map, tag them or add someone to them') }}">{% trans %}Select photos{% endtrans %}</a>{% endif %}
+  · <a href="/album/{{ album.id }}?{% if select %}select=1&amp;{% endif %}facts={{ 0 if facts_on else 1 }}" aria-pressed="{{ 'true' if facts_on else 'false' }}" title="{{ _('Write where and when each photo was taken on it, to find those with no place or date, or out of order') }}">
+    {%- if facts_on %}{% trans %}Hide places and dates{% endtrans %}{% else %}{% trans %}Show places and dates{% endtrans %}{% endif %}</a>{% endif %}</p>
 {% if from_whom %}<p class="note">{% trans %}{{ from_whom }} shared this album with you.{% endtrans %}</p>{% endif %}
 <p class="tour-actions">
   {%- if slides %}<button type="button" class="primary" data-play="#slides" data-seconds="{{ seconds }}" data-key="p" data-key-label="{{ _('Play the slideshow') }}">{% trans %}▶ Play{% endtrans %}</button>
@@ -29,6 +37,9 @@
 <form id="album-edit" class="panel album-edit" data-api="/api/albums/{{ album.id }}" hidden>
   <label>{% trans %}Name{% endtrans %} <input name="name" value="{{ album.name }}" required maxlength="120" class="wide"></label>
   <label>{% trans %}A few words about it{% endtrans %} <textarea name="about" rows="2" maxlength="500" placeholder="{{ _('What it is: who, where, when') }}">{{ album.about }}</textarea></label>
+  <label>{% trans %}Category{% endtrans %} <input name="category" value="{{ album.category }}" maxlength="40" list="album-categories" placeholder="{{ _('Vacations, Holidays, School…') }}"
+    title="{{ _('The Albums page has a button for each category, to show only those albums. Leave it empty for none.') }}"></label>
+  <datalist id="album-categories">{% for k in categories %}<option value="{{ k }}">{% endfor %}</datalist>
   <button type="submit">{% trans %}Save{% endtrans %}</button>
 </form>
 {% endif %}
@@ -38,28 +49,57 @@
 </div>
 {% endif %}
 
-{% if photos|length > 1 and stops < least %}
+{% if photos and stops < least %}
 {#- the journey is worth knowing about before an album has places: this says what it takes #}
 <p class="hint">{% trans id=album.id %}An album can draw <b>its journey</b> on the map: each place in turn, in the
   album's own order, with the way from one to the next. This one needs photos in two or more places first — open one
   and pick <b>Put it on the map</b> in its Details, or let a camera's own GPS do it, and the button comes up here.
-  <a href="/album/{{ id }}/journey">What it would look like</a>.{% endtrans %}</p>
+  <a href="/album/{{ id }}/journey">What it would look like</a>.{% endtrans %}
+  {%- if mine %} {% trans id=album.id %}A trip from home and back can also say <a href="/map?place=start:{{ id }}">where
+  it started and ended</a>, though no photo was taken there.{% endtrans %}{% endif %}</p>
 {% endif %}
+
+{%- if facts %}
+{#- what Show places and dates found to look at; while selecting, a button ticks each kind of them #}
+{%- set found_facts %}
+<p class="hint album-facts">
+  {%- set flagged = facts.no_place or facts.no_date or facts.early %}
+  <span data-all-well{% if flagged %} hidden{% endif %}>{% trans %}Every photo has a place and a date, and none is dated before the photo ahead of it.{% endtrans %}</span>
+  {%- if facts.no_place %} <span data-flag>{% trans count=facts.no_place, n=facts.no_place|number %}{{ n }} photo has no place.{% pluralize %}{{ n }} photos have no place.{% endtrans %}
+    {%- if select %} <button type="button" data-select=".no-place">{% trans %}Tick them{% endtrans %}</button>{% endif %}</span>{% endif %}
+  {%- if facts.no_date %} <span data-flag>{% trans count=facts.no_date, n=facts.no_date|number %}{{ n }} photo has no date.{% pluralize %}{{ n }} photos have no date.{% endtrans %}
+    {%- if select %} <button type="button" data-select=".no-date">{% trans %}Tick them{% endtrans %}</button>{% endif %}</span>{% endif %}
+  {#- said again by app.js as the photos are put in order (albumOrder) #}
+  <span data-early-count{% if not facts.early %} hidden{% endif %}><span data-early-text>{% trans count=facts.early|length, n=facts.early|length|number %}⚠ {{ n }} photo is dated before the photo ahead of it: out of order, or its date is wrong.{% pluralize %}⚠ {{ n }} photos are dated before the photo ahead of them: out of order, or their dates are wrong.{% endtrans %}</span>
+    {%- if select %} <button type="button" data-select=".early">{% trans %}Tick them{% endtrans %}</button>{% endif %}</span>
+  {%- if not select and flagged %} <span><a href="/album/{{ album.id }}?select=1">{% trans %}Select photos{% endtrans %}</a> {% trans %}to put some on the map or date them together.{% endtrans %}</span>{% endif %}
+</p>
+{%- endset %}
+{%- endif %}
 
 {% if not photos %}
 <p class="note">{% trans %}No photos in it yet.{% endtrans %}{% if mine %} {% trans name=album.name %}Tick photos on any page of photos (a folder, a year, a search, a person) and type “{{ name }}” under Add to an album at the bottom; or open a photo and add it under Albums.{% endtrans %}{% endif %}</p>
+{% elif select %}
+{#- in the album's order; a member is offered Suggest for removal in place of Move to Removed, as on a tour #}
+<form class="select-form" data-select-api="/api/images/remove" data-reason="album: {{ album.name }}">
+  {{ found_facts if facts }}
+  {{ m.select_grid(photos, ctx, facts=facts) }}
+  {{ m.bulk_bar(models=viewer.admin, suggest=viewer.limited, album=album if mine else none) }}
+</form>
 {% elif mine %}
 <p class="hint">{% trans %}Drag the photos into the order you want (on a phone or tablet, rest a finger on a photo a moment,
   then drag it), or use ↑ and ↓. ★ makes a photo the album's cover. Type a
   caption under a photo for this album, then Enter (with none, the photo's own caption shows, in gray). × takes a photo
   out of the album; it stays in your photos.{% endtrans %}</p>
 {%- set shapes = tile_shapes(photos) %}{# each square aimed at the faces in it (tiles.py) #}
+{{ found_facts if facts }}
 <ol class="album-photos" data-album="{{ album.id }}">
   {%- for p in photos %}
   {%- set aim = (shapes.get(p.id) or {}).focus %}
-  <li class="album-photo" data-image="{{ p.id }}" id="ap{{ p.id }}">
+  <li class="album-photo{% if facts %}{{ m.fact_marks(p, facts) }}{% endif %}" data-image="{{ p.id }}" id="ap{{ p.id }}"{% if facts %}{{ m.fact_span(p, facts) }}{% endif %}>
     <a class="tile" href="/image/{{ p.id }}?ctx={{ ctx|urlencode }}" draggable="false"><img src="/t/{{ p.sha256 }}" loading="lazy" draggable="false"{% if aim %} style="object-position: {{ aim }}"{% endif %} alt="{{ p.caption or p.own or (_('Video from %(taken_at)s', taken_at=p.taken_at|date(false)) if p.media == 'video' else _('Photo from %(taken_at)s', taken_at=p.taken_at|date(false))) }}">
-      {%- if p.media == "video" %}<span class="badge video" title="{{ _('Video') }}">▶ {{ p.duration|duration }}</span>{% endif %}</a>
+      {%- if p.media == "video" %}<span class="badge video" title="{{ _('Video') }}">▶ {{ p.duration|duration }}</span>{% endif %}
+      {%- if facts %}{{ m.photo_facts(p, facts) }}{% endif %}</a>
     <div class="album-controls">
       <button type="button" class="quiet" data-move="-1" title="{{ _('Earlier in the album') }}" aria-label="{{ _('Move earlier') }}">↑</button>
       <button type="button" class="quiet" data-move="1" title="{{ _('Later in the album') }}" aria-label="{{ _('Move later') }}">↓</button>
@@ -75,13 +115,15 @@
 </ol>
 {% else %}
 {%- set shapes = tile_shapes(photos) %}
+{{ found_facts if facts }}
 <ol class="album-photos view">
   {%- for p in photos %}
   {%- set said = p.caption or p.own %}
   {%- set aim = (shapes.get(p.id) or {}).focus %}
-  <li class="album-photo">
+  <li class="album-photo{% if facts %}{{ m.fact_marks(p, facts) }}{% endif %}">
     <a class="tile" href="/image/{{ p.id }}?ctx={{ ctx|urlencode }}"><img src="/t/{{ p.sha256 }}" loading="lazy"{% if aim %} style="object-position: {{ aim }}"{% endif %} alt="{{ said or (_('Video from %(taken_at)s', taken_at=p.taken_at|date(false)) if p.media == 'video' else _('Photo from %(taken_at)s', taken_at=p.taken_at|date(false))) }}">
-      {%- if p.media == "video" %}<span class="badge video" title="{{ _('Video') }}">▶ {{ p.duration|duration }}</span>{% endif %}</a>
+      {%- if p.media == "video" %}<span class="badge video" title="{{ _('Video') }}">▶ {{ p.duration|duration }}</span>{% endif %}
+      {%- if facts %}{{ m.photo_facts(p, facts) }}{% endif %}</a>
     {%- if said %}<p class="said">{{ said }}</p>{% endif %}
   </li>
   {%- endfor %}

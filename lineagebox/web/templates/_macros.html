@@ -43,17 +43,21 @@
 
 {# A grid to pick photos from: clicking a photo ticks it (Shift and a click ticks every photo from the last one ticked),
    ↗ opens it. Wrap it in select_form. part: as for grid. #}
-{% macro select_grid(images, ctx, part=none) %}
+{#- facts: where and when each photo was taken, shown on it (an album's, photo_facts below); its tile is marked
+    no-place, no-date or early, for the buttons that tick those (app.js data-select) #}
+{% macro select_grid(images, ctx, part=none, facts=none) %}
 {%- set alts = tile_alts(images) %}
 {%- set shapes = tile_shapes(images) %}
 <div class="grid selectable"{% if part %} data-grid-part="{{ part }}"{% endif %}>
 {%- for im in images %}
   {%- set shape = shapes.get(im.id) %}
-  <label class="tile pick" title="{{ im.caption or (im.taken_at|date) }}"{% if part %} id="t{{ im.id }}" data-ym="{{ (im.taken_at or '')[:7] }}"{% endif %}{% if shape %} style="--r: {{ shape.ratio }}"{% endif %}>
+  <label class="tile pick{% if facts %}{{ fact_marks(im, facts) }}{% endif %}" title="{{ im.caption or (im.taken_at|date) }}"{% if part %} id="t{{ im.id }}" data-ym="{{ (im.taken_at or '')[:7] }}"{% endif %}{% if shape %} style="--r: {{ shape.ratio }}"{% endif %}>
     <input type="checkbox" name="image" value="{{ im.id }}" aria-label="{{ alts[im.id] }}">
     {{ tile_img(im, alts, shape) }}
+    {%- if facts %}{{ photo_facts(im, facts) }}{% endif %}
     <a class="open" href="/image/{{ im.id }}?ctx={{ ctx|urlencode }}" target="_blank" title="{{ _('Open in a new tab') }}" aria-label="{{ _('Open in a new tab') }}">↗</a>
-    {%- if im.matched %}<span class="badge wide">{{ im.matched }}</span>{% endif %}
+    {%- if im.matched %}<span class="badge wide">{{ im.matched }}</span>
+    {%- elif im.media == "video" %}<span class="badge video" title="{{ _('Video') }}">▶ {{ im.duration|duration }}</span>{% elif im.media == "audio" %}<span class="badge video sound" title="{{ _('Sound recording') }}">🎙 {{ im.duration|duration }}</span>{% endif %}
   </label>
 {%- endfor %}
 </div>
@@ -111,8 +115,9 @@
    (remove: the title of that button, or none for a folder someone else shared). suggest: a family member's page of
    photos that aren't theirs to remove, which they suggest for removal instead (routes/removal.py). Ticks are kept in
    this tab for the list (app.js), as more of it loads and on its other pages; everything: the ids of the whole list,
-   which Select all ticks (a list loaded in pieces), else Select all ticks those on the page. #}
-{% macro bulk_bar(tag=none, remove=_("Move the ticked photos' files to the Removed folder; an admin can put them back from there"), models=false, everything=none, suggest=false) %}
+   which Select all ticks (a list loaded in pieces), else Select all ticks those on the page. album: an album of the
+   viewer's whose page this is, which the ticked photos can be taken out of. #}
+{% macro bulk_bar(tag=none, remove=_("Move the ticked photos' files to the Removed folder; an admin can put them back from there"), models=false, everything=none, suggest=false, album=none) %}
 <div class="select-bar bulk">
   <button type="button" data-select="all" data-key="a" data-key-label="{{ _('Select all') }}">{% trans %}Select all{% endtrans %}{% if everything %} {{ everything|length|number }}{% endif %}</button>
   <button type="button" data-select="none" data-key="n" data-key-label="{{ _('Clear the ticks') }}" title="{{ _('Untick every photo, also those ticked further down or on other pages') }}">{% trans %}Clear{% endtrans %}</button>
@@ -141,6 +146,9 @@
   <button type="submit" data-api="/api/selection/untag?{{ {'tag': tag}|urlencode }}" data-label="{{ _('Take “%(tag)s” off {n}', tag=tag) }}" disabled title="{{ _("Take this tag off the ticked photos; describing them again won't bring it back") }}">{% trans %}Take “{{ tag }}” off 0{% endtrans %}</button>
   {%- endif %}
   {{- describe_again_field(models) }}
+  {%- if album %}
+  <button type="submit" data-api="/api/albums/{{ album.id }}/remove" data-label="{{ _('Take {n} out of the album') }}" disabled title="{{ _('Take the ticked photos out of this album; they stay in your photos, and Undo puts them back') }}">{% trans %}Take 0 out of the album{% endtrans %}</button>
+  {%- endif %}
   {%- if suggest %}
   <button type="submit" data-api="/api/images/suggest-removal" data-label="{{ _('Suggest {n} for removal') }}" disabled title="{{ _('Ask an admin to move the ticked photos to the Removed folder; they remove them or keep them') }}">{% trans %}Suggest 0 for removal{% endtrans %}</button>
   {%- elif remove %}
@@ -264,6 +272,30 @@
 {% endmacro %}
 
 {# Albums (albums.py) as cards with their covers: on Albums and on the Tours page. #}
+{#- Where and when a photo of an album was taken, along the foot of its tile, when the album's page shows them
+    (routes/albums.py, facts: {places, early, spans}): a place or date missing is marked, and a date before the photo
+    ahead of it by the class `early` on the tile (fact_marks), which app.js moves as the photos are put in order. #}
+{% macro photo_facts(p, facts) %}
+{%- set where = facts.places.get(p.id) %}
+<span class="photo-facts">
+  {%- if where %}<span class="where" title="{{ where.full }}">📍 {{ where.place }}</span>
+  {%- else %}<span class="where missing">{% trans %}📍 No place{% endtrans %}</span>{% endif %}
+  {%- if not p.taken_at %}<span class="when missing">{% trans %}📅 No date{% endtrans %}</span>
+  {%- else %}<span class="when" data-early-title="{{ _('Taken before the photo ahead of it') }}"{% if p.id in facts.early %} title="{{ _('Taken before the photo ahead of it') }}"{% endif %}>{{ p.date_text if p.taken_at_source == "user" and p.date_text else p.taken_at|date }}</span>{% endif %}
+</span>
+{%- endmacro %}
+
+{#- the classes that mark what photo_facts marks, for the buttons that tick those photos (data-select) #}
+{% macro fact_marks(p, facts) -%}
+{%- if p.id not in facts.places %} no-place{% endif %}{% if not p.taken_at %} no-date{% endif %}{% if p.id in facts.early %} early{% endif %}
+{%- endmacro %}
+
+{#- when it could have been taken, earliest and latest (albums.date_span), for app.js to mark again what is out of
+    order as the photos are moved #}
+{% macro fact_span(p, facts) -%}
+{%- set span = facts.spans.get(p.id) %}{% if span %} data-first="{{ span[0] }}" data-last="{{ span[1] }}"{% endif %}
+{%- endmacro %}
+
 {% macro album_cards(albums, least=2) %}
 <div class="folders albums">
 {%- for a in albums %}

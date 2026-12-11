@@ -87,9 +87,10 @@ PAGES = {
            "without family accounts the person marked with This is me): theirs, then one for each of their closest "
            "family. An admin's Home doesn't put their family's photos first, but their memories start with their "
            "family's too."),
-        N_("For admins of a new LineageBox, Getting started at the top: watch your photos folder, check the AI, name "
-           "yourself and press This is me, name the largest groups of faces, start the family tree, and invite someone "
-           "(or turn on family accounts when you're ready). Each step ticks itself off once it is done, and the list "
+        N_("For admins of a new LineageBox, Getting started at the top: watch your photos folder, check the AI, choose "
+           "what usage reports send (nothing is sent until you do), name yourself and press This is me, name the "
+           "largest groups of faces, start the family tree, and invite someone (or turn on family accounts when "
+           "you're ready). Each step ticks itself off once it is done, and the list "
            "goes when they all are; Put this list away hides it for good."),
         N_("For admins, Storage at the top shows how full the disk is; it opens the Status page, which says what takes "
            "the room."))),
@@ -292,7 +293,9 @@ PAGES = {
     "map": Page(N_("Map"), (
         N_("Where photos were taken (by their GPS, or the place in their folder's name) and where family events "
            "happened. The bars show photos per year: dark for those with a place, light for those without."),
-        N_("Pick a year with the slider, or a bar, to see only that year. Click a dot for its photos and events."),
+        N_("Pick the years to see: drag either end of the slider, or click a year's bar to see that year alone and "
+           "shift-click another to take in the years between. All years shows every one again. Click a dot for its "
+           "photos and events."),
         N_("Places from folder names and events are looked up on OpenStreetMap when that is on in Settings; one put in "
            "the wrong spot can be moved by typing where it really is."),
         N_("Places from folder names start as not checked. Press Right place on one that is where it belongs, and it "
@@ -563,6 +566,11 @@ PAGES = {
            "wedding, a reunion, a trip. Tours pick their photos by rules; an album holds just what you put in it."),
         N_("Make one here by its name, or tick photos on any page of photos and type an album's name in the bar at the "
            "bottom (a new name makes a new album). A photo's page adds it too, under Albums."),
+        N_("Order: Latest changed puts the album you worked on last first; By name puts them in order of their "
+           "names. This browser keeps the one you pick."),
+        N_("Give an album a category (Vacations, Holidays, School…) under Rename on its page, and a button for each "
+           "category comes up here: press one to see only those albums, No category for those not given one, and All "
+           "for every album again. A new album made while one category shows is in it."),
         N_("Shared with you: albums others in the family made and shared with you."),
         N_("Your partner's albums are here too while an admin has couples sharing, with no sharing needed."),
         N_("An album whose photos were taken in two or more places is marked as a journey: open it and press See "
@@ -578,8 +586,18 @@ PAGES = {
         N_("While you drag a photo, hold it near the top or bottom of the window to scroll the page."),
         N_("Put in date order, in your own album, puts its photos in the order they were taken, earliest first: the "
            "order a trip was traveled, without dragging every photo. Undo in the message puts the order back."),
+        N_("Show places and dates writes on each photo where (📍) and when (📅) it was taken, and this browser keeps "
+           "showing them until Hide places and dates. A photo with no place or no date is marked in amber, and so is "
+           "a date before the photo ahead of it (⚠): out of order, or a wrong date. The line above the photos counts "
+           "them; while selecting photos, Tick them ticks those, to put them on the map or date them together. In "
+           "your own album the ⚠ marks follow the photos as you move them."),
+        N_("Select photos shows the album's photos to tick, in its order, to work on some of them together: "
+           "date them, put them on the map, tag them, add someone to them, put them in another album, or, in your own "
+           "album, take them out of it (Undo puts them back). Done selecting goes back to arranging them."),
+        SELECTING,
         N_("See the journey, once its photos were taken in two or more places, follows the album on the map: each "
-           "place in turn, in the album's own order, with the way from one to the next."),
+           "place in turn, in the album's own order, with the way from one to the next. A trip from home and back "
+           "can say where it started and ended there too, though no photo was taken at home."),
         N_("Sharing, at the bottom of your own album: share it with one family account or with everyone who has one. "
            "They see its photos in its order, also those of your family they couldn't see before. Photos others shared "
            "with you are not passed on.")), (
@@ -593,11 +611,16 @@ PAGES = {
         N_("Follow the journey runs a light along the line, waiting at each place; press it again to stop. Click a "
            "numbered pin, or a stop's name below the map, for its photos."),
         N_("Places this close are one stop: 5 km keeps neighboring towns apart, 100 km makes a day's drive one stop."),
+        N_("Starts at and Ends at, above the map of your own album: a trip from home and back seldom has photos of "
+           "home, so say where it started and where it ended, and the journey goes out from there and comes back. "
+           "Find the place or click the map, call it what you like (Home), and tick It ended here too for a round "
+           "trip. The places your other journeys started or ended at are offered too, those of the nearest years "
+           "first, as home may have been somewhere else then."),
         N_("The order is the album's own, so put its photos in the order you traveled (drag them on the album's "
            "page, or press Put in date order there). A photo with no place yet is left off the line: open it and "
            "pick Put it on the map in its Details."),
-        N_("Nothing here is kept: the journey is read from the album every time it is shown, so putting its photos "
-           "in another order, or on the map, changes it at once."))),
+        N_("Only where it started and ended is kept: the journey is read from the album every time it is shown, so "
+           "putting its photos in another order, or on the map, changes it at once."))),
     "favorites": Page(N_("Your favorites"), (
         N_("The photos you gave a heart (♡ on a photo's page), the latest first. Tours pick a favorite before other "
            "photos like it, and memories on Home use one as their cover."),

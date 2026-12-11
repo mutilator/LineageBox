@@ -31,9 +31,10 @@ Numbers that could tell one library from another, such as how many photos it has
 
 ## Choosing what to send
 
-**Settings → Usage reports** (admins) has a box for each part below. All but **Country** are ticked to begin with. On
-a new LineageBox, or one that was updated to a version with usage reports, the menu shows **Usage reports** to admins
-until one of them presses **Save** on that page: until then nothing is sent, whatever is ticked.
+**Settings → Usage reports** (admins) has a box for each part below. All but **Country** are ticked to begin with.
+Nothing is sent until an admin presses **Save** on that page, whatever is ticked. Until then a new LineageBox lists
+**Choose what usage reports send** in its [first steps](user-guide.md#the-first-steps), and the menu shows **Usage
+reports** to admins, also on one updated to a version with usage reports.
 
 The page also shows:
 

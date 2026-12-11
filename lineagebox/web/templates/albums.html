@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m %}
-{#- Albums (albums.py): their own (an admin's: every album), those shared with them, and their favorites. #}
+{#- Albums (albums.py): their own (an admin's: every album), those shared with them, and their favorites; by name or
+    the latest changed first (sort, kept by the browser), and of one category (given under Rename) when its button
+    is pressed: a new album made then is of that category. #}
 {% block title %}{% trans %}Albums{% endtrans %}{% endblock %}
 {% block main %}
 <nav class="crumbs"><a href="/tours">{% trans %}Tours{% endtrans %}</a><span class="sep">/</span><h1>{% trans %}Albums{% endtrans %}</h1></nav>
@@ -9,14 +11,42 @@
 
 <form class="panel album-new" data-api="/api/albums">
   <label>{% trans %}A new album{% endtrans %} <input name="name" required maxlength="120" placeholder="{{ _("The reunion, Grandma's 80th…") }}" class="wide"></label>
+  {%- if category %}<input type="hidden" name="category" value="{{ category }}">{% endif %}
   <button type="submit">{% trans %}Make the album{% endtrans %}</button>
 </form>
 <p class="hint">{% trans %}Or tick photos on any page of photos (a folder, a year, a search, a person) and type an album's name
   under Add to an album at the bottom: a name you have no album of makes a new one.{% endtrans %}</p>
 
+{%- set picked = category or uncategorized %}
+{%- set keep = ("&category=" ~ category|urlencode) if category else ("&uncategorized=1" if uncategorized else "") %}
+{%- if kinds or albums|length + others|length > 1 or picked %}
+<div class="album-filters">
+  {%- if kinds %}
+  <nav class="chips" aria-label="{{ _('Album categories') }}">
+    <a class="chip{% if not picked %} on{% endif %}" href="/albums?category="{% if not picked %} aria-current="true"{% endif %}>{% trans %}All{% endtrans %}</a>
+    {%- for k in kinds %}
+    {%- set on = k.name|lower == category|lower %}
+    <a class="chip{% if on %} on{% endif %}" href="/albums?category={{ k.name|urlencode }}"{% if on %} aria-current="true"{% endif %}>{{ k.name }} <small>{{ k.count|number }}</small></a>
+    {%- endfor %}
+    {%- if unsorted %}
+    <a class="chip{% if uncategorized %} on{% endif %}" href="/albums?uncategorized=1"{% if uncategorized %} aria-current="true"{% endif %}
+       title="{{ _('The albums not given a category yet: Rename on an album gives it one') }}">{% trans %}No category{% endtrans %} <small>{{ unsorted|number }}</small></a>
+    {%- endif %}
+  </nav>
+  {%- else %}<span class="hint inline">{% trans %}Give an album a category (Vacations, Holidays…) under Rename on its page, and
+    a button here shows the albums of each category.{% endtrans %}</span>
+  {%- endif %}
+  <span class="album-sort">{% trans %}Order:{% endtrans %}
+    <a class="chip{% if sort == 'changed' %} on{% endif %}" href="/albums?sort=changed{{ keep }}"{% if sort == 'changed' %} aria-current="true"{% endif %}>{% trans %}Latest changed{% endtrans %}</a>
+    <a class="chip{% if sort == 'name' %} on{% endif %}" href="/albums?sort=name{{ keep }}"{% if sort == 'name' %} aria-current="true"{% endif %}>{% trans %}By name{% endtrans %}</a></span>
+</div>
+{%- endif %}
+
 <h2>{{ _("Every album") if viewer.admin else _("Your albums") }} <small>{{ albums|length }}</small></h2>
 {%- if albums %}
 {{ m.album_cards(albums, least) }}
+{%- elif picked %}
+<p class="note">{% trans %}None in this category.{% endtrans %} <a href="/albums?category=">{% trans %}Every album{% endtrans %}</a></p>
 {%- else %}
 <p class="note">{% trans %}No albums yet.{% endtrans %}</p>
 {%- endif %}
@@ -35,6 +65,6 @@
 </div>
 <p class="hint">{% trans %}♡ on a photo's page makes it one of your favorites: tours and memories show favorites first.{% endtrans %}</p>
 <p class="hint">{% trans %}An album whose photos were taken in two or more places draws <b>a journey</b>: its stops in the
-  album's own order on the map, with the way from each to the next. Open the album and press <b>🗺 See the
-  journey</b>.{% endtrans %}</p>
+  album's own order on the map, with the way from each to the next, and from home and back if you say where it
+  started and ended. Open the album and press <b>🗺 See the journey</b>.{% endtrans %}</p>
 {% endblock %}

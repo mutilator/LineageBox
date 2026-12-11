@@ -14,12 +14,14 @@ watched): the steps that make it worth opening, each a link to where it is done.
    changes them.
 2. **Check the AI**: Settings → AI, speech and faces says whether the computer with Ollama answers; the step is done
    once a photo has been described, or when the AI is turned off on purpose.
-3. **Name yourself and press This is me** (with family accounts: pick yourself as your account's person), so that
+3. **Choose what usage reports send** (Settings → Usage reports): nothing is sent until you press **Save** there,
+   with the parts you want ticked, or none ([usage reports](telemetry.md)). The step is done once you have.
+4. **Name yourself and press This is me** (with family accounts: pick yourself as your account's person), so that
    relationships and Home are worked out from you.
-4. **Name the largest groups of faces** (Name faces, the groups): done once five people are named and no unnamed
+5. **Name the largest groups of faces** (Name faces, the groups): done once five people are named and no unnamed
    group is larger than the fifth one's faces.
-5. **Start the family tree** on your own page, or bring one in from another program.
-6. **Invite someone in the family** (with family accounts on). With them off, this is **Turn on family accounts when
+6. **Start the family tree** on your own page, or bring one in from another program.
+7. **Invite someone in the family** (with family accounts on). With them off, this is **Turn on family accounts when
    you're ready**: optional, so the list doesn't wait for it.
 
 Each step ticks itself off from what is in the catalog, however it was done (the config file, a tree brought in), and
@@ -472,9 +474,10 @@ else, finds only the photos they can see, and suggests only the people, places a
   point at another, or press **Events** beside it, to see its events, and click one to see its photos. Its bars show January to December, so busy
   and quiet months stand out.
 - **Map** shows where photos were taken, from their GPS or from a place in their folder's name, along with family
-  events that have a place. A slider picks the year. Photos with GPS are named after the nearest town (Springfield,
-  near Springfield, or 60 km from it), from a list of towns that comes with LineageBox, so nothing is looked up online
-  for them. See [Putting photos on the map](#putting-photos-on-the-map) for photos with no place.
+  events that have a place. A slider with two ends picks the years shown, from one to the other; a year's bar picks
+  that year alone, and shift-clicking another takes in the years between. Photos with GPS are named after the nearest
+  town (Springfield, near Springfield, or 60 km from it), from a list of towns that comes with LineageBox, so nothing
+  is looked up online for them. See [Putting photos on the map](#putting-photos-on-the-map) for photos with no place.
 - **Tags** lists every keyword the AI or you have given, with photo counts and a filter box. A tag's page shows its
   photos and the tags most often given with it. For admins, **Rename, merge or remove this tag** on a tag's page
   changes it across the whole library:
@@ -600,13 +603,13 @@ middle of the map**.
 A trip from place to place is a **journey**: put its photos in an album, in the order you traveled, and the album
 draws the way you went on a map of its own, stop by stop ([journeys](#journeys)). **Journeys**, in the box at the
 map's top right, draws them on this map as well, each leg with an arrow showing which way it went; click a line for
-its stops and a way into it. Picking a year leaves the journeys with a photo from that year.
+its stops and a way into it. Picking years leaves the journeys with a photo from those years.
 
 **Many photos at once.** Most photos have no GPS, so places are usually given by hand. Tick photos on any page of
 photos — a folder, a year, a search, a tag, a person — and press **Put N on the map** in the bar at the foot:
 the map opens and asks for one place for all of them. **Select all** first places a whole folder's or a whole
 search's photos in one go. An album of your own has **Put them on the map** at the top, which does the same for every
-photo in it. One **Undo** in the message takes the lot back. A place given this way wins over the photos' own GPS and
+photo in it; its **Select photos** places some of them. One **Undo** in the message takes the lot back. A place given this way wins over the photos' own GPS and
 over a place one of them was given before, so it is also the way to put a batch right.
 
 Which place a photo shows: one put there by hand wins (a phone's GPS can be wrong), then the camera's GPS, then the
@@ -853,16 +856,20 @@ when photos named `_a` and `_b` in your folders aren't fronts and backs. Of the 
 
 ## Working on many photos at once
 
-**Select photos**, on a folder, a year, a tag, a search, a tour (also one from Home's memories, not kept yet), a
-person's page (above their life by age) or a Status list, ticks photos: click a photo, or Tab to it and press Space.
-Hold **Shift** and click another photo to tick every photo between the two. Ticks stay as more of the list loads and on
-its other pages, until the photos are moved away or you press **Clear**; the bar says how many are ticked, and how many
-of them aren't on the screen. **Select all** ticks the whole list, also the photos further down. Then, all at once:
+**Select photos**, on a folder, a year, a tag, a search, a tour (also one from Home's memories, not kept yet), an
+album, a person's page (above their life by age) or a Status list, ticks photos: click a photo, or Tab to it and press
+Space. Hold **Shift** and click another photo to tick every photo between the two. Ticks stay as more of the list
+loads and on its other pages, until the photos are moved away or you press **Clear**; the bar says how many are
+ticked, and how many of them aren't on the screen. **Select all** ticks the whole list, also the photos further down.
+Then, all at once:
 
 - tag them, or take a tag off;
 - add someone to them;
 - date them;
-- add them to an album (type its name; a new name makes a new album);
+- put them all on the map, at one place (**Put N on the map**: see
+  [putting photos on the map](#putting-photos-on-the-map));
+- add them to an album (type its name; a new name makes a new album), or, on an album of your own, take them out of
+  it;
 - have the AI describe them again (an admin may name the model in the box beside it);
 - move them to Removed. On a folder's page that takes only their files in that folder; copies elsewhere stay;
 - download their originals as one zip (**Download**).
@@ -916,7 +923,7 @@ it. They are listed on **Albums** (under Tours).
   it; or use ↑ and ↓, also with the keyboard). Held near the top or bottom of the window, a photo scrolls the page,
   and Esc puts it back. Press ★ on the one to be its cover, type a caption under a photo and press Enter, and press ×
   to take a photo out (it stays in your photos; **Undo** puts it back). **Rename** also takes a few words about the
-  album.
+  album, and its **Category**.
 
   ![An album: a photo dragged to the front, made the cover with the star, and given a caption, then Enter](screenshots/album-arrange.webp)
 
@@ -927,6 +934,22 @@ it. They are listed on **Albums** (under Tours).
   **Undo** in the message puts the order back.
 - **Play** shows it as a slideshow in its order, after a title card; **Save as a video** and **Download all** work as
   for a tour. Opening a photo from an album, **← →** go through the album in its order.
+- **Select photos**, on an album, shows its photos to tick, in its order, to work on some of them together: date the
+  ones from one day, put those from one place on the map, tag them, add someone to them, put them in another album
+  or (in your own album) take them out of it, with the bar at the foot, as on any page of photos (see [working on
+  many photos at once](#working-on-many-photos-at-once)). **Done selecting** goes back to arranging them.
+- **Show places and dates**, at the top of an album, writes on each photo where (📍) and when (📅) it was taken, to
+  check a trip's album at a glance. A photo with no place or no date is marked in amber, and so is one dated before
+  the photo ahead of it (⚠): out of order, or its date is wrong. The line above the photos counts them, and while you
+  select photos, **Tick them** beside each count ticks just those, ready for **Put N on the map** or a date in the
+  bar at the foot. In your own album the ⚠ marks follow the photos as you drag them into place. Your browser keeps
+  showing places and dates on every album until **Hide places and dates**.
+- **Categories.** Give an album a **Category** under **Rename** (Vacations, Holidays, School: your own words), and
+  **Albums** gets a button for each category: press one to see only its albums, **No category** for those not given
+  one yet, and **All** for every album again. Typing a category another album has offers it, so they stay one. A new
+  album made while one category is showing is in it, and those you share an album with see its category too.
+- **Order**, on Albums: **Latest changed** puts the album you worked on last first; **By name** lists them by their
+  names (*Trip 2* before *Trip 10*). Your browser keeps the one you pick.
 - **🗺 See the journey**, on an album whose photos were taken in two or more places, follows the album on the
   map, stop by stop: see [journeys](#journeys).
 - With family accounts, each member has their own albums, and shares one as a tour is shared: they see its photos
@@ -965,7 +988,29 @@ its photos in another order, or on the map, changes it at once.
    folder's page, which covers every photo in it without a place of its own. The journey says how many of the album's
    photos still have none.
 4. **Press 🗺 See the journey.** It comes up on the album's page as soon as its photos were taken in two or
-   more places, and **Albums** marks such an album *a journey of N stops*.
+   more places (or in one, once you say where the trip started and ended: below), and **Albums** marks such an album
+   *a journey of N stops*.
+
+### Where it started and ended
+
+Most trips start and end at home, and nobody takes photos of the morning they leave or the evening they get back. On
+your own album's journey, the line above the map says where it starts and ends: at its first and last photos, until
+you say otherwise.
+
+- **Say where it started** opens the map to put the start on it, as you put a photo there: find a town, an address or
+  coordinates, or click the map, then drag the pin to the spot. **Call it** gives it a name, such as *Home* or
+  *Grandma's*; left empty, it goes by its town. **It ended here too** is ticked for a trip there and back, so one
+  **Save** sets both. **Say where it ended**, beside it, puts an end of its own somewhere else (a move, say).
+- Home was one place in some years and another in others, so each album keeps its own. The places your other
+  journeys started or ended at are offered as buttons, those of the years nearest this album's first, so the home
+  of that time is a click away.
+- The start and the end are stops of their own, with no photos needed. Photos at that end of the album that were
+  taken near it are put with it, so the photos you took at home before leaving belong to *Home*.
+- An album whose photos were all taken in one place (a week at the lake) draws a journey once it has a start: out
+  from home, the lake, and home again.
+- **Change** puts it somewhere else; on the map, **Start at its first photos instead** (or **End at its last photos
+  instead**) takes it away. **Undo** in the message puts it back as it was. Those you share the album with see the
+  start and the end on its journey too.
 
 ### Reading it
 
@@ -990,8 +1035,10 @@ its photos in another order, or on the map, changes it at once.
   place came from its folder rather than from itself. Open it and **Put it on the map** to say where it really was.
 - **A stop that should be two** (or two that should be one): try another **Places this close are one stop**.
 - **Stops in the wrong order**: the album's order is the journey's order. Press **Put in date order** on the album's
-  page, or drag the photos into place.
-- **Photos with no place yet** are counted under the map and left off the line. They stay in the album.
+  page, or drag the photos into place. **Show places and dates** on the album marks with ⚠ each photo dated before the
+  one ahead of it.
+- **Photos with no place yet** are counted under the map and left off the line. They stay in the album. **Show places
+  and dates** on the album shows which they are, and while you select photos, **Tick them** ticks them all.
 
 ## Cleanup
 

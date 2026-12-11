@@ -319,8 +319,17 @@ def test_world_map(fam, cfg, monkeypatch):
     [e] = d["events"]
     assert (e["who"], e["label"], e["date"]) == ("Daniel Miller", "born", "1974")
     assert places.map_data(con, 2011)["places"] == [] and places.map_data(con, 1974)["events"]
+    # a span of years (the slider's two ends), either end open; the bars are every year's all the same
+    span = places.map_data(con, first=1970, last=2011)
+    assert span["places"] == [] and len(span["events"]) == 1 and span["years"] == d["years"]
+    assert places.map_data(con, first=1975)["events"] == [] and len(places.map_data(con, first=1975)["places"]) == 1
+    assert places.map_data(con, last=1974)["places"] == [] and places.map_data(con, last=1974)["events"]
     c = TestClient(webapp.create_app(cfg), client=LAN)
     assert "leaflet" in c.get("/map").text and c.get("/api/map?year=2012").json()["places"][0]["count"] == 1
+    both = c.get("/api/map?from=1970&to=2012").json()
+    assert both["places"][0]["count"] == 1 and len(both["events"]) == 1
+    assert c.get("/api/map?from=2013&to=2020").json()["places"] == []
+    assert 'id="year-from"' in c.get("/map").text and 'id="year-to"' in c.get("/map").text
     # the pages send no Referer to other sites, but OpenStreetMap's tiles need one (osm.wiki/Blocked)
     assert c.get("/map").headers["referrer-policy"] == "same-origin"
     assert 'referrerPolicy: "strict-origin-when-cross-origin"' in c.get("/static/map.js").text

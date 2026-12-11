@@ -155,18 +155,20 @@ def nearest(lat: float | None, lon: float | None) -> tuple[Town, float] | None:
     return towns.nearest(lat, lon) if towns else None
 
 
-def label(lat: float | None, lon: float | None) -> str | None:
+def label(lat: float | None, lon: float | None, short: bool = False) -> str | None:
     """Where a GPS position is, in words: "Springfield, Illinois, United States", "near Springfield, ..." or
-    "60 km from Springfield, ..."; None when it can't be said."""
+    "60 km from Springfield, ..."; None when it can't be said. short: without the country, where the town's region
+    is known ("Springfield, Illinois"), for a label under a photo."""
     found = nearest(lat, lon)
     if found is None:
         return None
     town, km = found
+    words = town.full if not short or not town.region else ", ".join(dict.fromkeys((town.name, town.region)))
     if km < NEAR_KM:
-        return town.full
+        return words
     if km < AROUND_KM:
-        return f"near {town.full}"
-    return f"{km:,.0f} km from {town.full}"
+        return f"near {words}"
+    return f"{km:,.0f} km from {words}"
 
 
 def regions_of(name: str, country: str = "United States") -> dict[str, int]:

@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {#- A journey (journeys.py, routes/albums.py): an album's photos in its own order, read as a trip from place to place,
     drawn on the map with the way from each stop to the next. journey.js draws it from the JSON at the foot and
-    follows it stop by stop when Follow the journey is pressed. #}
+    follows it stop by stop when Follow the journey is pressed. Its maker (ends) sees where it starts and ends, and
+    says where on the map page (/map?place=start:<id>, map.js), with no photos needed there: home, mostly. #}
 {% block title %}{% trans name=album.name %}{{ name }}: the journey{% endtrans %}{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="/static/vendor/leaflet-1.9.4/leaflet.css">
@@ -16,6 +17,19 @@
   {%- if journey.km %} · {% trans km=journey.km|number %}{{ km }} km in all, as the crow flies{% endtrans %}{% endif %}
   {%- if journey.days %} · {% trans count=journey.days, days=journey.days|number %}{{ days }} day{% pluralize %}{{ days }} days{% endtrans %}{% endif %}
   {%- if journey.placed %} · {% trans count=journey.placed, photos=journey.placed|number %}{{ photos }} photo on the map{% pluralize %}{{ photos }} photos on the map{% endtrans %}{% endif %}</p>
+{% if ends %}
+<p class="journey-ends">
+  {%- if ends.start %}{% trans place=ends.start.called %}Starts at <b>{{ place }}</b>{% endtrans %}
+  <a href="/map?place=start:{{ album.id }}" title="{{ _('Where the journey started, though no photo was taken there') }}">{% trans %}change{% endtrans %}</a>
+  {%- else %}{% trans %}Starts at its first photos{% endtrans %}
+  <a href="/map?place=start:{{ album.id }}" title="{{ _('Where the journey started, though no photo was taken there') }}">{% trans %}say where it started{% endtrans %}</a>{% endif %}
+  <span class="sep">·</span>
+  {%- if ends.end %} {% trans place=ends.end.called %}Ends at <b>{{ place }}</b>{% endtrans %}
+  <a href="/map?place=end:{{ album.id }}" title="{{ _('Where the journey ended, though no photo was taken there') }}">{% trans %}change{% endtrans %}</a>
+  {%- else %} {% trans %}Ends at its last photos{% endtrans %}
+  <a href="/map?place=end:{{ album.id }}" title="{{ _('Where the journey ended, though no photo was taken there') }}">{% trans %}say where it ended{% endtrans %}</a>{% endif %}
+</p>
+{% endif %}
 
 {% if stops|length < least %}
 <p class="note">{% trans %}This album doesn't draw a journey yet.{% endtrans %}
@@ -24,6 +38,10 @@
 <p>{% trans %}A journey is drawn from two or more places. Open a photo from the album and pick <b>Put it on the map</b>
   in its Details to say where it was taken; a photo whose camera recorded where it was is already on the map. Then come
   back here.{% endtrans %}</p>
+{%- if mine %}
+<p>{% trans id=album.id %}A trip from home and back? Say <a href="/map?place=start:{{ id }}">where it started</a> and
+  where it ended: no photo has to be taken there, and the journey goes out from there and back.{% endtrans %}</p>
+{%- endif %}
 <p class="hint">{% trans id=album.id %}The order matters: the album's own order is the order traveled, so put its photos
   in the order the trip was made (<a href="/album/{{ id }}">the album</a> drags them into place, or puts them in the
   order they were taken).{% endtrans %}</p>
@@ -53,9 +71,14 @@
       <h2><button type="button" class="journey-go" data-stop="{{ s.n }}"
           title="{{ _('Show this stop on the map') }}">{{ s.name }}</button></h2>
       <p class="hint">{% if s.km %}{% trans km=s.km|number %}{{ km }} km from the stop before{% endtrans %} · {% endif %}
-        {%- trans count=s.count, photos=s.count|number %}{{ photos }} photo{% pluralize %}{{ photos }} photos{% endtrans %}
+        {#- a start or end its maker put on the map may have no photos: it says what it is instead, and its town #}
+        {%- if s.start and s.end %}{% trans %}Where it started and ended{% endtrans %}
+        {%- elif s.start %}{% trans %}Where it started{% endtrans %}{% elif s.end %}{% trans %}Where it ended{% endtrans %}{% endif %}
+        {%- if s.town %} · {{ s.town }}{% endif %}
+        {%- if s.count %}{% if s.start or s.end %} · {% endif %}{% trans count=s.count, photos=s.count|number %}{{ photos }} photo{% pluralize %}{{ photos }} photos{% endtrans %}{% endif %}
         {%- if s.from %} · {{ s.from|date(false) }}{% if s.to and s.to != s.from %}–{{ s.to|date(false) }}{% endif %}{% endif %}</p>
       {%- if s.words %}<p class="said">{{ s.words }}</p>{% endif %}
+      {%- if s.photos %}
       <div class="journey-photos">
         {%- for p in s.photos %}
         <a class="journey-photo" href="/image/{{ p.id }}?ctx={{ ctx|urlencode }}"><img src="/t/{{ p.sha }}" loading="lazy"
@@ -63,6 +86,7 @@
         {%- endfor %}
         {%- if s.count > s.photos|length %}<a class="more" href="/album/{{ album.id }}">{% trans more=(s.count - s.photos|length)|number %}{{ more }} more{% endtrans %}</a>{% endif %}
       </div>
+      {%- endif %}
     </div>
   </li>
   {%- endfor %}
@@ -71,7 +95,7 @@
 {% endif %}
 
 <p class="hint">{% trans %}A journey is read from the album every time it is shown: put its photos in another order, or
-  on the map, and it changes at once. Nothing here is kept in the catalog.{% endtrans %}</p>
+  on the map, and it changes at once. Only where it started and ended is kept, with the album.{% endtrans %}</p>
 <p class="hint">{% trans %}Town names: <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a>,
   <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>. The list comes
   with LineageBox, so naming places sends nothing anywhere.{% endtrans %}</p>

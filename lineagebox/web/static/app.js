@@ -422,9 +422,14 @@ document.addEventListener("submit", (e) => {
 document.addEventListener("click", (e) => {
   const pick = e.target.closest("button[data-select]");
   if (pick) {
-    const form = pick.closest("form");
-    form.querySelectorAll('input[name="image"]').forEach((i) => (i.checked = pick.dataset.select === "all"));
-    if (ticksKept(form)) tickEverything(form, pick.dataset.select === "all");  // the whole list, loaded or not
+    // "all", "none", or which photos to tick and no others (a selector: an album's ".no-place", album.html)
+    const form = pick.closest("form"), which = pick.dataset.select;
+    const only = which === "all" || which === "none" ? null : which;
+    form.querySelectorAll('input[name="image"]')
+      .forEach((i) => (i.checked = only ? !!i.closest(only) : which === "all"));
+    if (only && ticksKept(form)) {
+      keepTicks(new Set([...form.querySelectorAll('input[name="image"]:checked')].map((b) => Number(b.value))));
+    } else if (ticksKept(form)) tickEverything(form, which === "all");  // the whole list, loaded or not
     updateSelection(form);
     return;
   }
@@ -3127,11 +3132,35 @@ document.addEventListener("click", async (e) => {
 // puts it back. Each new order is sent at once; the page stays as it is.
 async function albumOrder(list) {
   const ids = [...list.querySelectorAll("li[data-image]")].map((li) => Number(li.dataset.image));
+  markEarly(list);
   try {
     await post(`/api/albums/${list.dataset.album}/order`, { image_ids: ids });
   } catch (err) {
     notice(t("The new order wasn't kept: {why}", { why: err.message }), { error: true });
   }
+}
+// With Show places and dates (album.html), the photos dated before the photo ahead of them, marked ⚠ (class early),
+// as albums.out_of_order marks them: worked out again in the new order, and their count above the photos said again.
+// data-first and data-last are the earliest and latest each could have been taken; a photo with no date has none.
+function markEarly(list) {
+  let ahead = null, n = 0;
+  list.querySelectorAll("li[data-image]").forEach((li) => {
+    if (!li.dataset.first) return;
+    const early = ahead !== null && li.dataset.last < ahead;
+    li.classList.toggle("early", early);
+    const when = li.querySelector(".photo-facts .when");
+    if (when) when.title = early ? when.dataset.earlyTitle : "";
+    n += early;
+    ahead = li.dataset.first;
+  });
+  const count = document.querySelector("[data-early-count]");
+  if (!count) return;  // not shown
+  count.hidden = n === 0;
+  count.querySelector("[data-early-text]").textContent = tn(
+    "⚠ {n} photo is dated before the photo ahead of it: out of order, or its date is wrong.",
+    "⚠ {n} photos are dated before the photo ahead of them: out of order, or their dates are wrong.", n);
+  const well = document.querySelector("[data-all-well]");
+  if (well) well.hidden = n > 0 || !!document.querySelector(".album-facts [data-flag]");
 }
 const HOLD_TO_PICK_UP = 350;  // ms a finger rests on a photo to pick it up (phones open their own menu at about 500)
 const STILL = 8;  // px a press may wander and still be one: further, a mouse drags and a finger scrolls the page

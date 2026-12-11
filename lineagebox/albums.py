@@ -14,17 +14,24 @@ An album is shared like a tour (sharing.py): those it is shared with see it, wit
 (album_passed: those of the maker's own part of the family and uploads, never what others shared with the maker),
 worked out again whenever it is changed, shared or opened (routes/albums.py). A member's connection has only the
 albums that are theirs or shared with them, and of each only the photos they see (access.SCOPED).
+
+Its maker may also say what kind of album it is (its category: "Vacations", "Holidays"), one for each album, so that
+the Albums page can show one kind at a time; those it is shared with see it as its maker wrote it.
 """
 import json
+import re
 import sqlite3
 
-from lineagebox import clock, errors
+from lineagebox import clock, errors, places
 from lineagebox.catalog import VISIBLE
 
 MOST = 2000      # photos in one album: a slideshow and a page that still open quickly
 NAME = 120       # characters in an album's name
 ABOUT = 500      # in the words under its name
 CAPTION = 500    # in its caption for one photo
+PLACE_NAME = 60  # in the name of where its journey started or ended ("Home", "Grandma's")
+CATEGORY = 40    # in the kind of album it is ("Vacations")
+SORTS = ("changed", "name")  # the Albums page's orders: the latest changed first (as always), or by name
 
 
 class Problem(errors.Problem):
@@ -41,14 +48,15 @@ def theirs(viewer, album) -> bool:
                             and album["account_id"] == viewer.account_id)
 
 
-def create(con: sqlite3.Connection, name: str, account_id: int | None, about: str = "") -> int:
+def create(con: sqlite3.Connection, name: str, account_id: int | None, about: str = "", category: str = "") -> int:
     """A new, empty album; account_id None: the admins' (or, at home, everyone's). Returns its id."""
     name = _words(name, NAME)
     if not name:
         raise Problem("Give the album a name.")
     now = clock.now()
-    return con.execute("""INSERT INTO main.album(name, about, account_id, created_at, changed_at)
-                          VALUES (?, ?, ?, ?, ?)""", (name, _words(about, ABOUT), account_id, now, now)).lastrowid
+    return con.execute("""INSERT INTO main.album(name, about, account_id, created_at, changed_at, category)
+                          VALUES (?, ?, ?, ?, ?, ?)""",
+                       (name, _words(about, ABOUT), account_id, now, now, _words(category, CATEGORY))).lastrowid
 
 
 def get(con: sqlite3.Connection, album_id: int) -> dict | None:
@@ -206,12 +214,91 @@ def set_caption(con: sqlite3.Connection, album_id: int, image_id: int, text: str
     return text
 
 
-def rename(con: sqlite3.Connection, album_id: int, name: str, about: str) -> None:
+def rename(con: sqlite3.Connection, album_id: int, name: str, about: str, category: str | None = None,
+           known=()) -> None:
+    """A new name and words about it, and, unless None, the kind of album it is ("" for none). A category written as
+    one already in `known` (those the one changing it sees), whatever the case of its letters, is spelled as that one
+    is, so that "vacations" joins "Vacations" on the Albums page."""
     name = _words(name, NAME)
     if not name:
         raise Problem("Give the album a name.")
     con.execute("UPDATE main.album SET name = ?, about = ?, changed_at = ? WHERE id = ?",
                 (name, _words(about, ABOUT), clock.now(), album_id))
+    if category is not None:
+        category = _words(category, CATEGORY)
+        category = next((k for k in known if k.casefold() == category.casefold()), category)
+        con.execute("UPDATE main.album SET category = ? WHERE id = ?", (category, album_id))
+
+
+def known_categories(con: sqlite3.Connection) -> list[str]:
+    """The kinds of album the connection sees albums of, by name: offered when one is given its kind."""
+    return sorted((r[0] for r in con.execute("SELECT DISTINCT category FROM album WHERE category != ''")),
+                  key=name_order)
+
+
+def categories(albums: list[dict]) -> list[dict]:
+    """The kinds of these albums, as the Albums page's buttons show them: [{name, count}] by name, those with no
+    category left out."""
+    counts: dict[str, int] = {}
+    for a in albums:
+        if a.get("category"):
+            counts[a["category"]] = counts.get(a["category"], 0) + 1
+    return [{"name": k, "count": n} for k, n in sorted(counts.items(), key=lambda kv: name_order(kv[0]))]
+
+
+def name_order(name: str) -> tuple:
+    """What sorts names as people read them: whatever the case of the letters, and "Trip 2" before "Trip 10"."""
+    return tuple((0, int(part), "") if part.isdigit() else (1, 0, part)
+                 for part in re.split(r"(\d+)", (name or "").casefold().strip()) if part)
+
+
+def in_order(albums: list[dict], sort: str) -> list[dict]:
+    """The albums in one of the Albums page's orders (SORTS): by name, or as listing() gives them (latest changed
+    first)."""
+    return sorted(albums, key=lambda a: name_order(a["name"])) if sort == "name" else list(albums)
+
+
+def out_of_order(photos: list[dict]) -> set[int]:
+    """The photos (in the album's order, as photos() gives them) taken before the dated photo ahead of them: those to
+    look at when a trip's album should run in the order it was traveled. A date set by hand counts over its whole span
+    ("summer 1987"), so it is out of order only when all of it comes before the other's; photos with no date are left
+    out of it."""
+    out: set[int] = set()
+    ahead = None  # the earliest the photo ahead of this one could have been taken
+    for p in photos:
+        if (span := date_span(p)) is None:
+            continue
+        if ahead is not None and span[1] < ahead:
+            out.add(p["id"])
+        ahead = span[0]
+    return out
+
+
+def date_span(photo: dict) -> tuple[str, str] | None:
+    """The earliest and latest a photo could have been taken, as text that sorts by time: its date and time, or the
+    first and last day of a date set by hand as a span ("summer 1987"); None when it has no date. The album's page
+    marks the photos out of order again with these as they are moved (app.js)."""
+    if not photo.get("taken_at"):
+        return None
+    if photo.get("taken_at_source") == "user" and photo.get("date_from") and photo.get("date_to"):
+        return photo["date_from"], f"{photo['date_to']}T23:59:59"
+    return photo["taken_at"], photo["taken_at"]
+
+
+def set_end(con: sqlite3.Connection, album_id: int, side: str, lat=None, lon=None, name: str = "") -> None:
+    """Where the album's journey started (side "start") or ended ("end"), with no photos needed there: home, mostly
+    (journeys.py). The name is what the family calls it; "" names it by its town. lat None takes it away: the journey
+    starts (or ends) at its photos again."""
+    if side not in ("start", "end"):
+        raise Problem("A journey has a start and an end.")
+    if lat is None or lon is None:
+        lat = lon = None
+        name = ""
+    else:
+        lat, lon = places.check_spot(lat, lon)
+    con.execute(f"UPDATE main.album SET {side}_lat = ?, {side}_lon = ?, {side}_name = ? WHERE id = ?",
+                (lat, lon, _words(name, PLACE_NAME), album_id))
+    _touched(con, album_id)
 
 
 def delete(con: sqlite3.Connection, album_id: int) -> None:

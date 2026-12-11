@@ -8,8 +8,9 @@
 {% block main %}
 <h1>{% trans %}Map{% endtrans %}</h1>
 <p class="meta">{% trans %}Where the photos were taken (where someone put them, their GPS, else their folder's place), and where family
-events happened (from Life events). Pick a year below to see that year only; the bars are photos per year, darker
-where the camera or the folder says when, lighter where only the file's time does.{% endtrans %}</p>
+events happened (from Life events). Pick the years to see below, by dragging either end of the slider or clicking a
+year's bar (shift-click another to take in the years between); the bars are photos per year, darker where the camera
+or the folder says when, lighter where only the file's time does.{% endtrans %}</p>
 {#- Placing a photo, or for an admin a folder, by hand (/map?place=image:12 or /map?place=folder:3, from its page):
     map.js fills this in and shows it. A pin is put down by clicking the map, by finding a town, coordinates or (with
     data-address, places_search) an address, or (from the keyboard) in the middle of the map, then dragged to the spot. #}
@@ -22,14 +23,28 @@ where the camera or the folder says when, lighter where only the file's time doe
       placeholder="{{ _('town, address or coordinates') }}"{% if cfg.places_search %} data-address{% endif %}></label>
       <button type="button" class="quiet" id="placing-center" title="{{ _('Move the map with the arrow keys and + and −, then put the pin in its middle') }}">{% trans %}Pin the middle of the map{% endtrans %}</button></p>
     <ul class="placing-towns" id="placing-towns" aria-live="polite"></ul>
+    {#- where an album's journey started or ended (/map?place=start:3 or end:3, from the journey's page), with no
+        photos needed there: what the family calls it, the places the maker's journeys started or ended at (the
+        nearest in years first: home moves), and for the start whether it ended there too #}
+    <div class="placing-end" id="placing-end" hidden>
+      <p class="hint" id="placing-used-title" hidden>{% trans %}Where journeys started or ended, the nearest years first:{% endtrans %}</p>
+      <ul class="placing-towns" id="placing-used"></ul>
+      <p class="placing-find"><label>{% trans %}Call it{% endtrans %} <input id="placing-name" maxlength="60" autocomplete="off"
+        placeholder="{{ _('Home, or leave it empty for its town') }}"></label></p>
+      <p id="placing-both-line" hidden><label><input type="checkbox" id="placing-both"> {% trans %}It ended here too{% endtrans %}</label></p>
+    </div>
     <p class="placing-buttons"><button type="button" class="primary" id="placing-save" disabled>{% trans %}Save this place{% endtrans %}</button>
       <button type="button" class="quiet" id="placing-clear" hidden>{% trans %}Take it off the map{% endtrans %}</button>
       <a id="placing-back" href="/map">{% trans %}Back{% endtrans %}</a></p>
   </div>
 </section>
 <div class="map-years" id="years" aria-label="{{ _('Photos per year') }}"></div>
+{#- the years shown: from one end of the slider to the other (map.js), all of them to begin with #}
 <p class="year-pick">
-  <input type="range" id="year" min="1900" max="2030" step="1" aria-label="{{ _('Year') }}" data-key="y" data-key-label="{{ _('Pick a year (then ← →)') }}">
+  <span class="year-range" id="year-range">
+    <input type="range" id="year-from" min="1900" max="2030" step="1" value="1900" aria-label="{{ _('First year') }}" data-key="y" data-key-label="{{ _('Pick the years: ← → move the first, Tab then ← → the last') }}">
+    <input type="range" id="year-to" min="1900" max="2030" step="1" value="2030" aria-label="{{ _('Last year') }}">
+  </span>
   <b id="year-label">{% trans %}All years{% endtrans %}</b>
   <button type="button" id="all-years" class="quiet" data-key="a">{% trans %}All years{% endtrans %}</button>
   <span class="hint inline" id="map-note"></span>

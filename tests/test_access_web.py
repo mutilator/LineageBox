@@ -269,6 +269,7 @@ def _urls(app, con, site):
     # long lists a piece at a time, and with their photos to tick (pieces.py): the pieces app.js loads, of every list
     queries += [f"/folder/{i}?{q}" for i in ids["folder_id"] for q in ("select=1", "skip=0&upto=9&piece=1")]
     queries += [f"/tour/{i}?{q}" for i in ids["tour_id"] for q in ("select=1", "select=1&piece=1")]
+    queries += [f"/album/{i}?select=1" for i in ids["album_id"]]
     queries += [f"/timeline/{y}?select=1&piece=1" for y in ids["year"]] + [f"/tag/{n}?piece=1" for n in ids["name"]]
     queries += [f"/person/{pid}?select=1" for pid in site["people"].values()]
     queries += [f"/person/{pid}/life/{x.key}?select=1" for pid in site["people"].values()

@@ -55,14 +55,22 @@ JOURNEYS_FOR = 60  # seconds the map's journeys are kept for each viewer: they r
 
 
 @router.get("/api/map")
-def map_api(year: int | None = None, v=Depends(viewer), c=Depends(con), s: Site = Depends(site)):
-    data = places.map_data(c, year)
+def map_api(year: int | None = None, first: int | None = Query(None, alias="from"),
+            last: int | None = Query(None, alias="to"), v=Depends(viewer), c=Depends(con), s: Site = Depends(site)):
+    """What the map shows: of every year, of one (year), or of the years from one to another (from and to, the two
+    ends of the page's slider; either may be left open)."""
+    if year is not None:
+        first = last = year
+    data = places.map_data(c, first=first, last=last)
     if v.limited:  # place names still to look up are the admins' business
         data.update(to_find=0, not_found=0)
     # the journeys of the albums the viewer sees (journeys.py), for the map's own layer: worked out for every year
-    # at once and kept a minute, since the year is changed by dragging a slider
+    # at once and kept a minute, since the years are changed by dragging a slider. One with a photo from any of the
+    # years picked is shown.
     every = s.keep(v, ("map journeys",), JOURNEYS_FOR, lambda: journeys.on_map(c))
-    data["journeys"] = [j for j in every if year is None or year in j["years"]]
+    picked = first is not None or last is not None
+    data["journeys"] = [j for j in every if not picked or any(
+        (first is None or y >= first) and (last is None or y <= last) for y in j["years"])]
     return data
 
 
@@ -88,9 +96,24 @@ def confirm_place(body: PlaceConfirmBody, c=Depends(con)):
 
 
 @router.get("/api/places/target")
-def place_target(kind: str = Query(pattern="^(image|folder|album)$"), id: int = Query(), v=Depends(viewer), c=Depends(con)):
-    """What the map is placing by hand (a photo, an album's photos, or for an admin a folder), and where it is
-    now, if anywhere. An album answers with its photos' ids: they are placed together, as ticked photos are."""
+def place_target(kind: str = Query(pattern="^(image|folder|album|start|end)$"), id: int = Query(),
+                 v=Depends(viewer), c=Depends(con)):
+    """What the map is placing by hand (a photo, an album's photos, where an album's journey started or ended, or for
+    an admin a folder), and where it is now, if anywhere. An album answers with its photos' ids: they are placed
+    together, as ticked photos are. A journey's start or end answers with what it is called and the places the
+    maker's other journeys started or ended at (journeys.used), and with the other end, so that the start offers to
+    be the end too."""
+    if kind in journeys.SIDES:
+        album = albums.get(c, id)
+        if album is None or not albums.theirs(v, album):
+            raise HTTPException(404, "No such album of yours")
+        given = journeys.ends(album)
+        now, other = given[kind], given["end" if kind == "start" else "start"]
+        return {"kind": kind, "id": id, "sha": albums.cover(c, album), "title": album["name"],
+                "back": f"/album/{id}/journey", "lat": now["lat"] if now else None, "lon": now["lon"] if now else None,
+                "how": None, "label": (now["name"] or towns.label(now["lat"], now["lon"])) if now else None,
+                "by_hand": now is not None, "name": now["name"] if now else "", "other": other,
+                "used": journeys.used(c, album)}
     if kind == "image":
         img = catalog.image(c, id)
         if img is None:

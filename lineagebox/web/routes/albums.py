@@ -31,6 +31,7 @@ ACCESS = {
     "/api/albums/{album_id}/order": MEMBER,
     "/api/albums/{album_id}/by-date": MEMBER,
     "/api/albums/{album_id}/cover": MEMBER,
+    "/api/albums/{album_id}/journey": MEMBER,
     "/api/albums/{album_id}/caption": MEMBER,
     "/api/albums/{album_id}/remove": MEMBER,
     "/api/albums/{album_id}/delete": MEMBER,
@@ -40,11 +41,18 @@ ACCESS = {
 }
 SECONDS = 5  # each photo's in an album's slideshow
 JOURNEYS_FOR = 60  # seconds the stop counts of every album are kept for (they read every album's photos)
+# this browser's choices, kept in cookies as Home's formers are: the order of the Albums page, and whether an album's
+# photos show where and when they were taken
+SORT = "albums_sort"
+FACTS = "album_facts"
+YEAR = 365 * 86400
 
 
 class AlbumBody(BaseModel):
+    """An album's name and words; category, when sent, the kind of album it is ("" for none)."""
     name: str = Field(min_length=1, max_length=albums.NAME)
     about: str = Field("", max_length=albums.ABOUT)
+    category: str | None = Field(None, max_length=albums.CATEGORY * 2)
     image_ids: list[int] = Field(default=[], max_length=albums.MOST)
 
 
@@ -72,6 +80,17 @@ class CaptionBody(BaseModel):
 
 class HeartBody(BaseModel):
     on: bool
+
+
+class EndBody(BaseModel):
+    """Where an album's journey started or ended (side), and what the family calls it; clear takes it away. both:
+    it ended where it started, so the end is put there too."""
+    side: str = Field(pattern="^(start|end)$")
+    lat: float | None = None
+    lon: float | None = None
+    name: str = Field("", max_length=albums.PLACE_NAME * 2)
+    both: bool = False
+    clear: bool = False
 
 
 def _album_or_404(c, album_id: int) -> dict:
@@ -102,6 +121,20 @@ def _seen(c, v: access.Viewer, image_ids) -> list[int]:
 
 def _json(ids) -> str:
     return json.dumps(list(ids))
+
+
+def _chosen(request: Request, name: str, asked: str | None, allowed, otherwise: str) -> tuple[str, bool]:
+    """A choice this browser keeps: what the page was just asked (when it is one of those allowed), else what was
+    chosen before (the cookie), else `otherwise`; and whether it was just asked, to be kept."""
+    if asked in allowed:
+        return asked, True
+    kept = request.cookies.get(name)
+    return (kept if kept in allowed else otherwise), False
+
+
+def _keep(request: Request, response, name: str, value: str):
+    response.set_cookie(name, value, max_age=YEAR, samesite="lax", secure=request.url.scheme == "https")
+    return response
 
 
 def passed_on(s: Site, album: dict) -> list[int]:
@@ -136,11 +169,23 @@ def _track(w, v: access.Viewer, summary: str, album_ids):
 # ---- pages ---------------------------------------------------------------------------------------------------------
 
 @router.get("/albums", response_class=HTMLResponse)
-def albums_page(request: Request, v=Depends(viewer), c=Depends(con), w=Depends(writer),
-                s: Site = Depends(site)):
-    """Their own albums (an admin's: every album), those others shared with them, and their favorites."""
-    every = albums.listing(c)
-    shared = {r[0] for r in w.execute("SELECT DISTINCT album_id FROM main.share WHERE album_id IS NOT NULL")}
+def albums_page(request: Request, sort: str | None = Query(None, max_length=10),
+                category: str = Query("", max_length=albums.CATEGORY * 2), uncategorized: bool = False,
+                v=Depends(viewer), c=Depends(con), w=Depends(writer), s: Site = Depends(site)):
+    """Their own albums (an admin's: every album), those others shared with them, and their favorites: by name or the
+    latest changed first (this browser's choice, kept), and of one category, or none, when asked."""
+    sort, chose = _chosen(request, SORT, sort, albums.SORTS, "changed")
+    seen = albums.listing(c)
+    kinds = albums.categories(seen)  # the buttons: every kind of album they see, whichever is shown
+    unsorted = sum(1 for a in seen if not a["category"])
+    # which of them draw a journey: every album's photos are read for this, so the answer is kept for a minute (for
+    # all of them, whichever kind is shown)
+    stops = s.keep(v, ("album journeys",), JOURNEYS_FOR, lambda: journeys.how_many(c, [a["id"] for a in seen]))
+    category = " ".join(category.split())
+    every = albums.in_order([a for a in seen if (not a["category"] if uncategorized else
+                                                 not category or a["category"].casefold() == category.casefold())],
+                            sort)
+    shared ={r[0] for r in w.execute("SELECT DISTINCT album_id FROM main.share WHERE album_id IS NOT NULL")}
     from_whom = {x["item_id"]: x["by_name"] for x in sharing.with_me(w, v) if x["kind"] == "album"} \
         if v.limited else {}
     for a in every:
@@ -148,14 +193,15 @@ def albums_page(request: Request, v=Depends(viewer), c=Depends(con), w=Depends(w
         a["shared"] = a["id"] in shared or (bool(v.partners) and a["account_id"] == v.account_id)
         a["from"] = from_whom.get(a["id"])
     mine = [a for a in every if albums.theirs(v, a)]
-    # which of them draw a journey: every album's photos are read for this, so the answer is kept for a minute
-    stops = s.keep(v, ("album journeys",), JOURNEYS_FOR, lambda: journeys.how_many(c, [a["id"] for a in every]))
     for a in every:
         a["stops"] = stops.get(a["id"], 0)
     loved = [i for i in favorites.mine(w, v) if v.sees_image(i)]
     cover = catalog.image(c, loved[0]) if loved else None
-    return page(request, "albums.html", nav="tours", albums=mine, others=[a for a in every if a not in mine],
-                favorites=len(loved), favorite_cover=cover["sha256"] if cover else None, least=journeys.LEAST)
+    response = page(request, "albums.html", nav="tours", albums=mine, others=[a for a in every if a not in mine],
+                    favorites=len(loved), favorite_cover=cover["sha256"] if cover else None, least=journeys.LEAST,
+                    sort=sort, kinds=kinds, unsorted=unsorted, category="" if uncategorized else category,
+                    uncategorized=uncategorized)
+    return _keep(request, response, SORT, sort) if chose else response
 
 
 @router.get("/favourites", include_in_schema=False)
@@ -179,8 +225,12 @@ def favorites_page(request: Request, v=Depends(viewer), c=Depends(con), w=Depend
 
 
 @router.get("/album/{album_id}", response_class=HTMLResponse)
-def album_page(request: Request, album_id: int, v=Depends(viewer), c=Depends(con), w=Depends(writer),
-               s: Site = Depends(site)):
+def album_page(request: Request, album_id: int, select: bool = False, facts: str | None = Query(None, max_length=1),
+               v=Depends(viewer), c=Depends(con), w=Depends(writer), s: Site = Depends(site)):
+    """An album, its photos in order to look at (to arrange, for its maker); with select, to tick some of them and
+    change those together (date, place, tag, take out...). facts 1: each photo shows where and when it was taken, and
+    0 not (this browser's choice, kept), to see which photos of a trip have no place or date, or are out of order."""
+    facts, chose = _chosen(request, FACTS, facts, ("0", "1"), "0")
     a = _album_or_404(c, album_id)
     mine = albums.theirs(v, a)
     remember(s, w, a)  # what it passes on follows its maker's part of the family, as a tour's does
@@ -192,11 +242,20 @@ def album_page(request: Request, album_id: int, v=Depends(viewer), c=Depends(con
                       if x["kind"] == "album" and x["item_id"] == album_id), None) if not mine else None
     signed_in = getattr(request.state, "account", None)
     cover = albums.cover(c, a)
-    return page(request, "album.html", nav="tours", album=a, photos=photos, slides=slides, mine=mine,
-                from_whom=from_whom, ctx=f"album:{album_id}", seconds=SECONDS, cover=cover,
-                stops=journeys.how_many(c, [album_id])[album_id], least=journeys.LEAST,
-                sharing=share_panel(w, v, "album", album_id) if mine and signed_in else None,
-                video=video_part("album", album_id, slideshow.latest(w, v.account_id, "album", album_id)))
+    shown = None
+    if facts == "1" and photos:
+        where = journeys.place_words(c, [p["id"] for p in photos])
+        shown = {"places": where, "early": albums.out_of_order(photos),
+                 "spans": {p["id"]: span for p in photos if (span := albums.date_span(p))},
+                 "no_place": sum(1 for p in photos if p["id"] not in where),
+                 "no_date": sum(1 for p in photos if not p["taken_at"])}
+    response = page(request, "album.html", nav="tours", album=a, photos=photos, slides=slides, mine=mine,
+                    select=select, from_whom=from_whom, ctx=f"album:{album_id}", seconds=SECONDS, cover=cover,
+                    stops=journeys.how_many(c, [album_id])[album_id], least=journeys.LEAST, facts=shown,
+                    facts_on=facts == "1", categories=albums.known_categories(c) if mine else [],
+                    sharing=share_panel(w, v, "album", album_id) if mine and signed_in else None,
+                    video=video_part("album", album_id, slideshow.latest(w, v.account_id, "album", album_id)))
+    return _keep(request, response, FACTS, facts) if chose else response
 
 
 @router.get("/album/{album_id}/video", response_class=HTMLResponse)
@@ -214,9 +273,12 @@ def album_journey(request: Request, album_id: int, near: str = Query("", max_len
     a = _album_or_404(c, album_id)
     remember(s, w, a)  # what a shared album passes on follows its maker's part of the family, as on its own page
     near_km = journeys.nearness(near)
+    mine = albums.theirs(v, a)
+    # where its maker said it started and ended, for them to see and change above the map
+    ends = {side: end and {**end, "called": journeys.called(end)} for side, end in journeys.ends(a).items()}
     return page(request, "journey.html", nav="tours", album=a, journey=journeys.of_album(c, album_id, near_km),
-                mine=albums.theirs(v, a), ctx=f"album:{album_id}", near=near_km, nearness=journeys.NEARNESS,
-                least=journeys.LEAST, cfg=s.live(c))
+                mine=mine, ends=ends if mine else None, ctx=f"album:{album_id}", near=near_km,
+                nearness=journeys.NEARNESS, least=journeys.LEAST, cfg=s.live(c))
 
 
 @router.get("/download/album/{album_id}")
@@ -245,9 +307,11 @@ def album_names(v=Depends(viewer), w=Depends(writer)):
 
 @router.post("/api/albums", dependencies=[Depends(from_app)])
 def create_album(body: AlbumBody, v=Depends(viewer), c=Depends(con), w=Depends(writer), s: Site = Depends(site)):
-    """A new album, with the photos given (favorites made into an album), or none yet."""
+    """A new album, with the photos given (favorites made into an album), or none yet; made while the Albums page
+    shows one category, of that category."""
     ids = _seen(c, v, body.image_ids)
-    album_id = albums.create(w, body.name, v.account_id, body.about)  # whoever made it, an admin as well
+    # whoever made it, an admin as well
+    album_id = albums.create(w, body.name, v.account_id, body.about, body.category or "")
     albums.add(w, album_id, ids)
     w.commit()
     remember(s, w, albums.get(w, album_id))  # a partner sees it from the first, without waiting for it to be opened
@@ -282,8 +346,9 @@ def add_to_album(body: AddBody, v=Depends(viewer), c=Depends(con), w=Depends(wri
 
 @router.post("/api/albums/{album_id}", dependencies=[Depends(from_app)])
 def rename_album(album_id: int, body: AlbumBody, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
+    """A new name and words for the album, and the kind of album it is, spelled as one the viewer sees already."""
     _own_album(c, v, album_id)
-    albums.rename(w, album_id, body.name, body.about)
+    albums.rename(w, album_id, body.name, body.about, body.category, albums.known_categories(c))
     w.commit()
     return {"reload": True}
 
@@ -314,6 +379,29 @@ def album_cover(album_id: int, body: PhotoBody, v=Depends(viewer), c=Depends(con
     albums.set_cover(w, album_id, body.image_id)
     w.commit()
     return {"reload": True}
+
+
+@router.post("/api/albums/{album_id}/journey", dependencies=[Depends(from_app)])
+def album_journey_end(album_id: int, body: EndBody, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
+    """Where the album's journey started or ended, though no photo was taken there (home, mostly), or with clear,
+    at its photos again: its maker's, or an admin's, to say. Those who see the album see it on its journey."""
+    a = _own_album(c, v, album_id)
+    if not body.clear and (body.lat is None or body.lon is None):
+        raise HTTPException(400, "Click the map where it started first." if body.side == "start"
+                            else "Click the map where it ended first.")
+    sides = ["start", "end"] if body.both and body.side == "start" and not body.clear else [body.side]
+    did = " and ".join({"start": "started", "end": "ended"}[side] for side in sides)
+    summary = (f"Took the {body.side} of the journey of “{a['name']}” off the map" if body.clear
+               else f"Put where the journey of “{a['name']}” {did} on the map")
+    with _track(w, v, summary, [album_id]) as kept:
+        for side in sides:
+            albums.set_end(w, album_id, side, *((None, None) if body.clear else (body.lat, body.lon)), body.name)
+    if body.clear:
+        message = ("The journey starts at its first photos again." if body.side == "start"
+                   else "The journey ends at its last photos again.")
+    else:
+        message = f"Saved where the journey {did}."
+    return {"go": f"/album/{album_id}/journey", "message": message, "undo": kept.id}
 
 
 @router.post("/api/albums/{album_id}/caption", dependencies=[Depends(from_app)])

@@ -265,19 +265,26 @@ def _store(con, name: str, hit, source: str) -> None:
                 (name, lat, lon, found_as, source, datetime.now().isoformat(timespec="seconds")))
 
 
-def map_data(con: sqlite3.Connection, year: int | None = None) -> dict:
-    """What the map shows for one year (or every year): photo places with how many photos and a few of them, family
-    events with places, the photos per year (with a camera or folder date, or only a file time), and how many photos
-    of the year have no place."""
+def map_data(con: sqlite3.Connection, year: int | None = None, *, first: int | None = None,
+             last: int | None = None) -> dict:
+    """What the map shows for one year, for the years from `first` to `last` (either may be open), or for every year:
+    photo places with how many photos and a few of them, family events with places, the photos per year (with a
+    camera or folder date, or only a file time; always every year, for the bars), and how many photos of those years
+    have no place."""
+    if year is not None:
+        first = last = year
     one_each = "(i.dup_group_id IS NULL OR i.dup_group_id = i.id)"
     years = defaultdict(lambda: {"dated": 0, "undated": 0})
     for y, dated, n in con.execute(f"""SELECT substr(i.taken_at, 1, 4), i.taken_at_source != 'mtime', count(*)
                                        FROM image i WHERE {VISIBLE} AND {NOT_PAPER} AND {one_each} AND i.taken_at IS NOT NULL
                                        GROUP BY 1, 2"""):
         years[int(y)]["dated" if dated else "undated"] += n
-    in_year, args = "", []
-    if year is not None:
-        in_year, args = "AND substr(i.taken_at, 1, 4) = ?", [f"{year:04d}"]
+    in_year, in_event_year, args = "", "", []
+    for bound, side in ((first, ">="), (last, "<=")):
+        if bound is not None:
+            in_year += f" AND substr(i.taken_at, 1, 4) {side} ?"
+            in_event_year += f" AND substr(e.sort_date, 1, 4) {side} ?"
+            args.append(f"{bound:04d}")
 
     places: dict[tuple, dict] = {}
 
@@ -327,8 +334,7 @@ def map_data(con: sqlite3.Connection, year: int | None = None) -> dict:
     for e in con.execute(f"""SELECT e.*, coalesce(p.name, a.name || ' and ' || b.name) AS who FROM event e
                              LEFT JOIN person p ON p.id = e.person_id LEFT JOIN person a ON a.id = e.couple_a
                              LEFT JOIN person b ON b.id = e.couple_b
-                             WHERE e.place IS NOT NULL {"AND substr(e.sort_date, 1, 4) = ?" if year is not None else ""}""",
-                         args):
+                             WHERE e.place IS NOT NULL {in_event_year}""", args):
         if (name := e["place"].strip()) in coords:
             kinds = events.PERSON_EVENTS if e["person_id"] is not None else events.COUPLE_EVENTS
             family_events.append({"place": name, "lat": coords[name][0], "lon": coords[name][1], "who": e["who"],
@@ -424,7 +430,8 @@ class HandPlaces:
         return (*hit[2], "folder") if hit and hit[2] else None
 
 
-def _check_spot(lat, lon) -> tuple[float, float]:
+def check_spot(lat, lon) -> tuple[float, float]:
+    """A spot on the map, to the 10 cm any click means; Problem when it isn't one."""
     try:
         lat, lon = float(lat), float(lon)
     except (TypeError, ValueError):
@@ -436,7 +443,7 @@ def _check_spot(lat, lon) -> tuple[float, float]:
 
 def place_photo(con: sqlite3.Connection, image_id: int, lat, lon, account_id: int | None = None) -> None:
     """Put a photo on the map by hand (or move it there). Doesn't commit."""
-    lat, lon = _check_spot(lat, lon)
+    lat, lon = check_spot(lat, lon)
     con.execute("""INSERT INTO image_place(image_id, lat, lon, account_id, at) VALUES (?, ?, ?, ?, ?)
                    ON CONFLICT(image_id) DO UPDATE SET lat = excluded.lat, lon = excluded.lon,
                    account_id = excluded.account_id, at = excluded.at""",
@@ -445,7 +452,7 @@ def place_photo(con: sqlite3.Connection, image_id: int, lat, lon, account_id: in
 
 def place_folder(con: sqlite3.Connection, folder_id: int, lat, lon, account_id: int | None = None) -> None:
     """Put a folder on the map by hand: its photos, and those of the folders in it, without a place of their own."""
-    lat, lon = _check_spot(lat, lon)
+    lat, lon = check_spot(lat, lon)
     con.execute("""INSERT INTO folder_place(folder_id, lat, lon, account_id, at) VALUES (?, ?, ?, ?, ?)
                    ON CONFLICT(folder_id) DO UPDATE SET lat = excluded.lat, lon = excluded.lon,
                    account_id = excluded.account_id, at = excluded.at""",

@@ -1,5 +1,6 @@
-"""The first steps on a new LineageBox, on an admin's Home until they are done: watch a folder, check the AI, name
-yourself (This is me), name the largest groups of faces, start the family tree, invite someone. Each step is worked
+"""The first steps on a new LineageBox, on an admin's Home until they are done: watch a folder, check the AI, choose
+what usage reports send, name yourself (This is me), name the largest groups of faces, start the family tree, invite
+someone. Each step is worked
 out from the catalog as it is now, so one done another way (the config file, a family tree brought in, the accounts
 command) is ticked too, and nothing is stored but the admin's choice to put the list away for good (HIDDEN).
 
@@ -8,7 +9,7 @@ goes once the rest is done."""
 import sqlite3
 from dataclasses import dataclass
 
-from lineagebox import family, settings
+from lineagebox import family, settings, telemetry
 from lineagebox.config import Config
 
 HIDDEN = "first_run_hidden"  # the settings key: the list put away for good, by an admin
@@ -41,12 +42,13 @@ def steps(con: sqlite3.Connection, now: Config) -> list[Step]:
              "/settings#folders", bool(now.folders),
              note=f"{photos:,} photo{'' if photos == 1 else 's'} read so far." if now.folders else ""),
         _ai(con, now),
+        _usage(con, now),
         _me(con, now),
         _groups(con, now),
         _tree(con),
         _invite(con, now),
     ]
-    return found
+    return [s for s in found if s is not None]
 
 
 def checklist(con: sqlite3.Connection, now: Config) -> dict | None:
@@ -76,6 +78,18 @@ def _ai(con: sqlite3.Connection, now: Config) -> Step:
                 "The AI describes each photo (what is in it, the occasion) so that search finds it. It runs on a "
                 "computer in the house with Ollama: Settings → AI, speech and faces checks that it answers.",
                 "/settings#ollama", described or not now.describe_enabled, note=note)
+
+
+def _usage(con: sqlite3.Connection, now: Config) -> Step | None:
+    """Done once an admin has saved Settings → Usage reports, whatever was ticked (telemetry.py: nothing is sent
+    before). Left out where nothing is ever sent: a demo, or usage reports switched off in the config."""
+    if not telemetry.offered(now):
+        return None
+    chosen = bool(settings.get(con, telemetry.SEEN_KEY) or settings.get(con, telemetry.STOPPED_KEY))
+    return Step("usage", "Choose what usage reports send",
+                "Once a day LineageBox can tell its project how it is set up and which of its parts are used: counts "
+                "and yes-or-no answers, never anything about your family. Nothing is sent until you look at the "
+                "parts and press Save; untick them all to send nothing.", "/settings/usage-reports", chosen)
 
 
 def _me(con: sqlite3.Connection, now: Config) -> Step:

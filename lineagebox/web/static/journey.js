@@ -46,7 +46,11 @@ document.addEventListener("DOMContentLoaded", () => {
       return made;
     };
     const when = s.from ? (s.to && s.to !== s.from ? `${s.from} – ${s.to}` : s.from) : "";
-    const said = [tn("{n} photo", "{n} photos", s.count), when].filter(Boolean).join(" · ");
+    // a start or end its maker put on the map may have no photos: it says what it is instead, and its town
+    const end = s.start && s.end ? t("Where it started and ended") : s.start ? t("Where it started")
+      : s.end ? t("Where it ended") : "";
+    const said = [end, s.town, s.count ? tn("{n} photo", "{n} photos", s.count) : "", when]
+      .filter(Boolean).join(" · ");
     const out = el("div", { className: "map-popup" }, el("b", { textContent: `${s.n}. ${s.name}` }),
                    el("div", { className: "hint", textContent: said }));
     if (s.words) out.append(el("div", { className: "said", textContent: s.words }));

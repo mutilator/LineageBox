@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from lineagebox import __version__, gedcom
+from lineagebox import __version__, gedcom, journeys
 from lineagebox import sidecars
 from lineagebox import stories as recorded  # stories the family recorded (stories.py)
 from lineagebox.config import Config
@@ -188,8 +188,9 @@ _QUERIES = {  # each in image order, for _ByImage
 
 
 def _albums(con: sqlite3.Connection) -> list[dict]:
-    """The albums (albums.py), each with who made it (none: the admins'), its photos by SHA-256 in its order with the
-    album's caption for each, and its cover."""
+    """The albums (albums.py), each with who made it (none: the admins'), its category, its photos by SHA-256 in its
+    order with the album's caption for each, its cover, and where its journey started and ended, when its maker
+    said."""
     out = []
     for a in con.execute("""SELECT al.*, ac.email, ac.person_id AS by_person, c.sha256 AS cover FROM album al
                             LEFT JOIN account ac ON ac.id = al.account_id LEFT JOIN image c ON c.id = al.cover_id
@@ -197,10 +198,13 @@ def _albums(con: sqlite3.Connection) -> list[dict]:
         photos = [_clean({"sha256": r["sha256"], "caption": r["caption"]})
                   for r in con.execute("""SELECT i.sha256, p.caption FROM album_photo p JOIN image i ON i.id = p.image_id
                                           WHERE p.album_id = ? ORDER BY p.position, p.added_at""", (a["id"],))]
-        out.append(_clean({"name": a["name"], "about": a["about"],
+        # where its journey started and ended, when its maker put that on the map (journeys.py)
+        ends = {f"journey_{side}": _clean({"lat": end["lat"], "lon": end["lon"], "name": end["name"]})
+                for side, end in journeys.ends(a).items() if end}
+        out.append(_clean({"name": a["name"], "about": a["about"], "category": a["category"],
                            "made_by": _clean({"email": a["email"], "person": a["by_person"]}) or None,
                            "created_at": a["created_at"], "photos": photos,
-                           "cover": a["cover"] or (photos[0]["sha256"] if photos else None)}))
+                           "cover": a["cover"] or (photos[0]["sha256"] if photos else None), **ends}))
     return out
 
 

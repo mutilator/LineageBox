@@ -154,8 +154,161 @@ def test_the_map_draws_the_journeys_too(con, cfg, trip):
     assert all(s["name"] and s["count"] for s in drawn["stops"])
     assert home.get("/api/map?year=2012").json()["journeys"] == [drawn]
     assert home.get("/api/map?year=2013").json()["journeys"] == []
+    # a span of years takes in a journey with a photo from any of them
+    assert home.get("/api/map?from=2010&to=2012").json()["journeys"] == [drawn]
+    assert home.get("/api/map?from=2012").json()["journeys"] == [drawn]
+    assert home.get("/api/map?from=2013&to=2020").json()["journeys"] == []
+    assert home.get("/api/map?to=2011").json()["journeys"] == []
     # an album whose photos are all in one place draws no journey, so the map has nothing for it
     one = albums.create(con, "At home", None)
     albums.add(con, one, [trip["ids"]["home.jpg"]])
     con.commit()
     assert len(journeys.on_map(con)) == 1
+
+
+HOME = (42.963, -85.668)  # where the trip set out from, and came back to
+
+
+def test_a_journey_starts_and_ends_where_its_maker_says(con, trip):
+    """A trip with no photos of home: the start and the end are stops of their own, at the spot and by the name its
+    maker gave them, with no photos and no dates."""
+    away = albums.create(con, "Out west", None)
+    albums.add(con, away, [trip["ids"]["denver.jpg"], trip["ids"]["yellowstone.jpg"]])
+    con.commit()
+    assert len(journeys.of_album(con, away)["stops"]) == 2  # Denver, then Yellowstone
+    albums.set_end(con, away, "start", *HOME, "  Home ")
+    albums.set_end(con, away, "end", *HOME, "Home")
+    con.commit()
+    found = journeys.of_album(con, away)
+    stops = found["stops"]
+    assert [s["n"] for s in stops] == [1, 2, 3, 4]
+    assert stops[0]["name"] == "Home" and stops[0]["start"] and not stops[0]["end"]
+    assert stops[0]["count"] == 0 and stops[0]["photos"] == [] and stops[0]["from"] is None
+    assert stops[0]["town"].startswith("Grand Rapids") and (stops[0]["lat"], stops[0]["lon"]) == HOME
+    assert stops[1]["name"].startswith("Denver") and stops[1]["km"] > 1500 and not stops[1]["start"]
+    assert stops[3]["name"] == "Home" and stops[3]["end"] and stops[3]["km"] > 1500
+    # the way there and back counts; the days are the photos' (July 3rd to the 6th)
+    assert found["placed"] == 2 and found["km"] > 4000 and found["days"] == 4
+    assert journeys.how_many(con, [away]) == {away: 4}
+    drawn = next(j for j in journeys.on_map(con) if j["album_id"] == away)
+    assert [s["name"] for s in drawn["stops"]][::3] == ["Home", "Home"] and drawn["years"] == [2012]
+    # taken away: it starts at its photos again
+    albums.set_end(con, away, "start")
+    con.commit()
+    assert journeys.of_album(con, away)["stops"][0]["name"].startswith("Denver")
+
+
+def test_photos_near_an_end_join_it(con, trip):
+    """The photos taken at home before leaving, and on getting back, belong to Home: the stop is where its maker put
+    it, by the name they gave it, with those photos."""
+    albums.set_end(con, trip["album"], "start", 42.97, -85.67, "Home")
+    albums.set_end(con, trip["album"], "end", 42.97, -85.67, "")
+    con.commit()
+    stops = journeys.of_album(con, trip["album"])["stops"]
+    assert len(stops) == 6
+    assert stops[0]["name"] == "Home" and stops[0]["start"] and stops[0]["count"] == 1
+    assert stops[0]["photos"][0]["id"] == trip["ids"]["home.jpg"] and stops[0]["lat"] == 42.97
+    assert stops[0]["from"] == "2012-07-01"
+    # with no name, the end goes by its town
+    assert stops[5]["end"] and stops[5]["count"] == 1 and stops[5]["name"].startswith("Grand Rapids")
+    assert stops[5]["town"] is None
+
+
+def test_one_place_and_home_is_a_journey(con, trip):
+    """A week in one place draws no journey by itself; from home and back, it does. Ends with no photos at all draw
+    one too: a move from one house to the next."""
+    lake = albums.create(con, "A week at the lake", None)
+    albums.add(con, lake, [trip["ids"]["yellowstone.jpg"]])
+    con.commit()
+    assert journeys.how_many(con, [lake]) == {lake: 1}
+    albums.set_end(con, lake, "start", *HOME, "Home")
+    con.commit()
+    assert [s["name"] for s in journeys.of_album(con, lake)["stops"]][0] == "Home"
+    assert journeys.how_many(con, [lake]) == {lake: 2}
+    albums.set_end(con, lake, "end", *HOME, "Home")
+    con.commit()
+    assert journeys.how_many(con, [lake]) == {lake: 3}
+    # no photos: the start and the end in one place are one stop, both
+    move = albums.create(con, "The move", None)
+    albums.set_end(con, move, "start", *HOME, "Home")
+    albums.set_end(con, move, "end", *HOME, "Home")
+    con.commit()
+    (stop,) = journeys.of_album(con, move)["stops"]
+    assert stop["start"] and stop["end"] and stop["name"] == "Home"
+    albums.set_end(con, move, "end", 39.739, -104.990, "The new house")
+    con.commit()
+    assert [s["name"] for s in journeys.of_album(con, move)["stops"]] == ["Home", "The new house"]
+
+
+def test_saying_where_it_started_on_the_map(con, cfg, trip):
+    lake = albums.create(con, "At the lake", None)
+    albums.add(con, lake, [trip["ids"]["yellowstone.jpg"]])
+    con.commit()
+    home = TestClient(webapp.create_app(cfg), client=LAN)
+    page = home.get(f"/album/{lake}/journey").text
+    assert "Starts at its first photos" in page and f'href="/map?place=start:{lake}"' in page
+    assert f'href="/map?place=end:{lake}"' in page and "A trip from home and back?" in page
+    assert f'href="/map?place=start:{lake}"' in home.get(f"/album/{lake}").text
+    # the map knows what it is placing, and where to go back to
+    target = home.get(f"/api/places/target?kind=start&id={lake}").json()
+    assert target["title"] == "At the lake" and target["back"] == f"/album/{lake}/journey"
+    assert target["lat"] is None and target["other"] is None and target["used"] == []
+    assert home.get("/api/places/target?kind=start&id=999").status_code == 404
+    r = home.post(f"/api/albums/{lake}/journey", json={"side": "start", "lat": HOME[0], "lon": HOME[1],
+                                                       "name": "Home", "both": True}, headers=APP)
+    assert r.status_code == 200, r.text
+    assert r.json()["go"] == f"/album/{lake}/journey" and r.json()["message"] == (
+        "Saved where the journey started and ended.")
+    a = albums.get(con, lake)
+    assert (a["start_lat"], a["start_lon"], a["start_name"]) == (*HOME, "Home") and a["end_name"] == "Home"
+    page = home.get(f"/album/{lake}/journey").text
+    assert "Starts at <b>Home</b>" in page and "Ends at <b>Home</b>" in page and "Where it started" in page
+    drawn = json.loads(page.split('id="journey">')[1].split("</script>")[0])
+    assert [s["name"] for s in drawn["stops"]][::2] == ["Home", "Home"] and len(drawn["stops"]) == 3
+    assert "a journey of 3 stops" in home.get("/albums").text
+    assert f'<a class="button" href="/album/{lake}/journey">' in home.get(f"/album/{lake}").text
+    target = home.get(f"/api/places/target?kind=end&id={lake}").json()
+    assert target["name"] == "Home" and target["lat"] == HOME[0] and target["other"]["name"] == "Home"
+    # Undo puts it back as it was
+    assert home.post(f"/api/changes/{r.json()['undo']}/undo-own", headers=APP).status_code == 200
+    a = albums.get(con, lake)
+    assert a["start_lat"] is None and a["end_lat"] is None
+    # the end alone, then taken away again
+    home.post(f"/api/albums/{lake}/journey", json={"side": "start", "lat": HOME[0], "lon": HOME[1], "both": True},
+              headers=APP)
+    r = home.post(f"/api/albums/{lake}/journey", json={"side": "end", "clear": True}, headers=APP)
+    assert r.json()["message"] == "The journey ends at its last photos again."
+    a = albums.get(con, lake)
+    assert a["end_lat"] is None and a["start_lat"] == HOME[0] and a["start_name"] == ""
+    # somewhere, and somewhere on the map, are needed
+    for body in ({"side": "start"}, {"side": "start", "lat": 95, "lon": 1}, {"side": "end", "lat": 1},
+                 {"side": "middle", "lat": 1, "lon": 1}):
+        assert home.post(f"/api/albums/{lake}/journey", json=body, headers=APP).status_code == 400, body
+
+
+def test_the_homes_of_other_years_are_offered_nearest_first(con, cfg, library, trip):
+    """Home moves: the places other journeys started or ended at are offered for a new one, those of the years
+    nearest its photos first."""
+    for name, taken in (("1998.jpg", "1998:06:01 10:00:00"), ("1999.jpg", "1999:08:01 10:00:00")):
+        write_jpeg(library / "Old" / name, color="gray", taken=taken)
+    scan(con, cfg)
+    ingest(con, cfg)
+    old = {n: con.execute("SELECT image_id FROM file WHERE path LIKE ?", (f"%/{n}",)).fetchone()[0]
+           for n in ("1998.jpg", "1999.jpg")}
+    then = albums.create(con, "Summer 1998", None)
+    albums.add(con, then, [old["1998.jpg"]])
+    albums.set_end(con, then, "start", 39.739, -104.990, "Home")  # the house before the move
+    albums.set_end(con, then, "end", 39.739, -104.990, "Home")
+    albums.set_end(con, trip["album"], "start", *HOME, "Home")
+    albums.set_end(con, trip["album"], "end", 44.854, -93.242, "Aunt Ruth's")
+    later = albums.create(con, "Summer 2013", None)
+    albums.add(con, later, [trip["ids"]["rushmore.jpg"]])
+    earlier = albums.create(con, "Summer 1999", None)
+    albums.add(con, earlier, [old["1999.jpg"]])
+    con.commit()
+    used = journeys.used(con, albums.get(con, later))
+    assert [(u["name"], u["years"]) for u in used] == [("Home", "2012"), ("Aunt Ruth's", "2012"), ("Home", "1998")]
+    assert used[0]["lat"] == HOME[0] and used[0]["town"].startswith("Grand Rapids")
+    assert [u["years"] for u in journeys.used(con, albums.get(con, earlier))] == ["1998", "2012", "2012"]
+    home = TestClient(webapp.create_app(cfg), client=LAN)
+    assert home.get(f"/api/places/target?kind=start&id={earlier}").json()["used"][0]["lat"] == 39.739

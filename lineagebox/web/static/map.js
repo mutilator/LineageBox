@@ -1,7 +1,7 @@
-// The Map page (map.html): photos and family events on OpenStreetMap, by year. #map carries what the server knows:
+// The Map page (map.html): photos and family events on OpenStreetMap, by years. #map carries what the server knows:
 // data-tiles and data-attribution (the [map] config) and data-admin (folders and places are the admins' to fix).
-// With ?place=image:<id> (or folder:<id>, for an admin) it also puts that photo or folder on the map by hand: see
-// placing() below.
+// With ?place=image:<id> (or folder:<id>, for an admin) it also puts that photo or folder on the map by hand, and with
+// start:<id> or end:<id> where an album's journey started or ended: see placing() below.
 document.addEventListener("DOMContentLoaded", () => {
   const box = document.getElementById("map");
   if (!box || !window.L) return;
@@ -32,9 +32,31 @@ document.addEventListener("DOMContentLoaded", () => {
     if (e.type === "overlayadd") hidden.delete(k); else hidden.add(k);
     try { localStorage.setItem("lineagebox-map-hidden", JSON.stringify([...hidden])); } catch {}
   });
-  const slider = document.getElementById("year"), label = document.getElementById("year-label");
+  // The years shown are those between the slider's two ends (#year-from and #year-to), whichever way round they are:
+  // either may be dragged past the other. current: [first, last] of what is shown, or null for every year.
+  const from = document.getElementById("year-from"), to = document.getElementById("year-to");
+  const range = document.getElementById("year-range"), label = document.getElementById("year-label");
   const note = document.getElementById("map-note"), bars = document.getElementById("years");
   let years = [], current = null, fitted = false, journeysDrawn = false;
+  const picked = () => [Math.min(from.value, to.value), Math.max(from.value, to.value)].map(Number);
+  const wanted = () => {  // what the slider says to show: null when it takes in every year
+    const [first, last] = picked();
+    return first <= Number(from.min) && last >= Number(from.max) ? null : [first, last];
+  };
+  // the stretch between the two ends is colored (CSS, .year-range), the label says which years, and their bars are
+  // marked
+  function painted() {
+    const [first, last] = picked(), low = Number(from.min), span = Math.max(1, Number(from.max) - low);
+    range.style.setProperty("--first", (first - low) / span);
+    range.style.setProperty("--last", (last - low) / span);
+    const all = !wanted();
+    label.textContent = all ? t("All years") : first === last ? String(first) : `${first}–${last}`;
+    bars.classList.toggle("picked", !all);
+    bars.querySelectorAll("button").forEach((b) => {
+      const y = Number(b.dataset.year);
+      b.classList.toggle("on", !all && y >= first && y <= last);
+    });
+  }
 
   const el = (tag, props = {}, ...children) => {
     const e = Object.assign(document.createElement(tag), props);
@@ -194,6 +216,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const fix = (name, query) => change("/api/places/fix", { name, query });
   const confirmPlace = (name, right) => change("/api/places/confirm", { name, right });
 
+  // A bar picks its year alone; shift-click another bar and the years from the first to it are shown together.
+  let anchor = null;
   function drawYears() {
     const peak = Math.max(1, ...years.map((y) => y.dated + y.undated));
     bars.replaceChildren(...years.map((y) => {
@@ -202,25 +226,34 @@ document.addEventListener("DOMContentLoaded", () => {
       b.children[0].style.height = `${(100 * y.dated) / peak}%`;
       b.children[1].style.height = `${(100 * y.undated) / peak}%`;
       b.dataset.year = y.year;
-      b.onclick = () => show(y.year);
+      b.onclick = (e) => {
+        if (e.shiftKey && anchor != null) {
+          show([Math.min(anchor, y.year), Math.max(anchor, y.year)]);
+        } else {
+          anchor = y.year;
+          show([y.year, y.year]);
+        }
+      };
       return b;
     }));
     if (years.length) {
-      slider.min = years[0].year;
-      slider.max = years[years.length - 1].year;
-      slider.value = slider.max;
+      for (const end of [from, to]) {
+        end.min = years[0].year;
+        end.max = years[years.length - 1].year;
+      }
     }
   }
 
-  async function show(year) {
-    current = year;
-    const r = await fetch(year ? `/api/map?year=${year}` : "/api/map");
+  async function show(span) {
+    current = span;
+    const r = await fetch(span ? `/api/map?from=${span[0]}&to=${span[1]}` : "/api/map");
     if (!r.ok) { note.textContent = t("The map's photos didn't load ({status}): try the page again.", { status: r.status }); return; }
     const d = await r.json();
+    if (current !== span) return;  // the slider moved on while this was on its way: its own answer is coming
     if (!years.length) { years = d.years; drawYears(); }
-    label.textContent = year || t("All years");
-    if (year) slider.value = year;
-    bars.querySelectorAll("button").forEach((b) => b.classList.toggle("on", Number(b.dataset.year) === year));
+    if (!span) [from.value, to.value] = [from.min, from.max];
+    else if (picked().join() !== span.join()) [from.value, to.value] = span;  // a bar picked them
+    painted();
     Object.values(layers).forEach((l) => l.clearLayers());
     const points = [];
     for (const p of d.places) {
@@ -243,14 +276,19 @@ document.addEventListener("DOMContentLoaded", () => {
     if (pin) pin.addTo(map);  // above the circles
     const parts = [];
     const unchecked = d.places.filter((p) => p.kind === "folder").length;
+    const one = span && span[0] === span[1];
     if (unchecked) {
-      parts.push(year ? tn("{n} place from folder names to check this year",
-                           "{n} places from folder names to check this year", unchecked)
-                      : tn("{n} place from folder names to check", "{n} places from folder names to check", unchecked));
+      parts.push(one ? tn("{n} place from folder names to check this year",
+                          "{n} places from folder names to check this year", unchecked)
+                 : span ? tn("{n} place from folder names to check in these years",
+                             "{n} places from folder names to check in these years", unchecked)
+                 : tn("{n} place from folder names to check", "{n} places from folder names to check", unchecked));
     }
     if (d.unplaced) {
-      parts.push(year ? tn("{n} photo this year with no place yet", "{n} photos this year with no place yet", d.unplaced)
-                      : tn("{n} photo with no place yet", "{n} photos with no place yet", d.unplaced));
+      parts.push(one ? tn("{n} photo this year with no place yet", "{n} photos this year with no place yet", d.unplaced)
+                 : span ? tn("{n} photo in these years with no place yet", "{n} photos in these years with no place yet",
+                             d.unplaced)
+                 : tn("{n} photo with no place yet", "{n} photos with no place yet", d.unplaced));
     }
     if (d.journeys?.length) parts.push(tn("{n} journey", "{n} journeys", d.journeys.length));
     if (d.to_find) parts.push(tn("{n} place name still to find", "{n} place names still to find", d.to_find));
@@ -285,14 +323,28 @@ document.addEventListener("DOMContentLoaded", () => {
     const where = document.getElementById("placing-where"), save = document.getElementById("placing-save");
     const clear = document.getElementById("placing-clear"), town = document.getElementById("placing-town");
     const list = document.getElementById("placing-towns"), thumb = document.getElementById("placing-thumb");
-    document.getElementById("placing-title").textContent = target.ids
-      ? t("Where were {what} taken?", { what: target.title }) : t("Where was {what} taken?", { what: target.title });
-    if (target.ids) {
+    // where an album's journey started or ended (journeys.py): a place with no photos needed, home mostly
+    const end = kind === "start" || kind === "end";
+    document.getElementById("placing-title").textContent = end
+      ? (kind === "start" ? t("Where did “{name}” start?", { name: target.title })
+        : t("Where did “{name}” end?", { name: target.title }))
+      : target.ids ? t("Where were {what} taken?", { what: target.title })
+        : t("Where was {what} taken?", { what: target.title });
+    if (end) {
+      where.textContent = kind === "start"
+        ? t("Click the map where the journey started, or type a town, an address or coordinates, then drag the pin "
+            + "to the spot. It needs no photos there: home, say.")
+        : t("Click the map where the journey ended, or type a town, an address or coordinates, then drag the pin to "
+            + "the spot. It needs no photos there: home, say.");
+      clear.textContent = kind === "start" ? t("Start at its first photos instead")
+        : t("End at its last photos instead");
+    } else if (target.ids) {
       where.textContent = t("Click the map where they were taken, or type a town, an address or coordinates, then drag "
                             + "the pin to the spot.");
     }
     document.getElementById("placing-back").href = target.back;
-    const backs = { image: t("Back to the photo"), folder: t("Back to the folder"), album: t("Back to the album") };
+    const backs = { image: t("Back to the photo"), folder: t("Back to the folder"), album: t("Back to the album"),
+                    start: t("Back to the journey"), end: t("Back to the journey") };
     document.getElementById("placing-back").textContent = backs[kind] || t("Back to the photos");
     const picture = target.sha ? `/t/${target.sha}` : target.thumb;
     if (picture) { thumb.src = picture; thumb.hidden = false; }
@@ -305,7 +357,7 @@ document.addEventListener("DOMContentLoaded", () => {
     clear.hidden = !target.by_hand;
     if (target.lat != null) {
       const place = target.label || t("here");
-      where.textContent = target.by_hand ? t("Now {place}, placed by hand: drag the pin to move it.", { place })
+      where.textContent = target.by_hand && !end ? t("Now {place}, placed by hand: drag the pin to move it.", { place })
         : t("Now {place}: drag the pin to move it.", { place });
     }
     // The drop is turned inside the marker: turned itself (CSS rotate), the marker's place on the map, which Leaflet
@@ -326,16 +378,47 @@ document.addEventListener("DOMContentLoaded", () => {
       else map.setView([f.lat, f.lon], Math.max(map.getZoom(), zoom));
     };
     if (target.lat != null) { put([target.lat, target.lon], true); save.disabled = true; fitted = true; }
+    // A journey's start or end has a name ("Home"), may be one of the places the maker's journeys started or ended
+    // at before (those of the nearest years first, as home moves), and the start may be the end as well: ticked when
+    // the journey has no end yet, or ends where it starts.
+    const named = document.getElementById("placing-name"), both = document.getElementById("placing-both");
+    if (end) {
+      document.getElementById("placing-end").hidden = false;
+      named.value = target.name || "";
+      named.addEventListener("input", () => { if (pin) save.disabled = false; });
+      if (kind === "start") {
+        document.getElementById("placing-both-line").hidden = false;
+        const other = target.other;
+        both.checked = !other || (target.lat != null && other.lat === target.lat && other.lon === target.lon);
+        both.addEventListener("change", () => { if (pin) save.disabled = false; });
+      }
+      const used = target.used || [];
+      document.getElementById("placing-used-title").hidden = !used.length;
+      document.getElementById("placing-used").replaceChildren(...used.map((u) => {
+        const words = [u.name ? (u.town ? `${u.name} (${u.town})` : u.name) : u.town || `${u.lat}, ${u.lon}`];
+        if (u.years) words.push(u.years);
+        const b = el("button", { type: "button", className: "quiet", textContent: words.join(" · ") });
+        b.onclick = () => { put([u.lat, u.lon], true); named.value = u.name; };
+        return el("li", {}, b);
+      }));
+    }
     map.on("click", (e) => put(e.latlng, false));
     document.getElementById("placing-center").onclick = () => put(map.getCenter(), false);
     const send = async (body) => {
       let d;
       try {
-        d = await post(target.ids ? "/api/selection/place"
+        d = end ? await post(`/api/albums/${id}/journey`,
+                             { ...body, side: kind, name: named.value, both: kind === "start" && both.checked })
+          : await post(target.ids ? "/api/selection/place"
                        : kind === "image" ? `/api/images/${id}/place` : `/api/folders/${id}/place`,
                        target.ids ? { ...body, image_ids: target.ids, reason: "put on the map together" } : body);
       } catch (err) {
         notice(err.message || t("That didn't work."), { error: true });
+        return null;
+      }
+      if (end) {  // back to the journey, to see it drawn from there
+        later(d.message, { undo: d.undo });
+        location.href = d.go;
         return null;
       }
       notice(d.message, { undo: d.undo });
@@ -446,12 +529,21 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
   const asked = new URLSearchParams(location.search).get("place") || "";
-  const target = asked.match(/^(image|folder|album):(\d+)$/);
+  const target = asked.match(/^(image|folder|album|start|end):(\d+)$/);
   if (target) placing(target[1], Number(target[2]));  // with no place yet, the map still fits the family's photos
   else if (asked === "ticked") placing("ticked", 0);
 
+  // Dragging either end shows its years at once in the label and the bars, and on the map once it rests a moment.
+  // Let go with the ends crossed, they are put back the right way round, so the first is the first again.
   let wait;
-  slider.addEventListener("input", () => { clearTimeout(wait); label.textContent = slider.value; wait = setTimeout(() => show(Number(slider.value)), 250); });
-  document.getElementById("all-years").onclick = () => show(null);
+  for (const end of [from, to]) {
+    end.addEventListener("input", () => {
+      painted();
+      clearTimeout(wait);
+      wait = setTimeout(() => show(wanted()), 250);
+    });
+    end.addEventListener("pointerup", () => { [from.value, to.value] = picked(); });
+  }
+  document.getElementById("all-years").onclick = () => { anchor = null; show(null); };
   show(null);
 });
