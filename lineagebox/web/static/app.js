@@ -499,6 +499,39 @@ document.querySelectorAll("details[data-keep-open][id]").forEach((d) => {
   });
 });
 
+// A button with data-open="selector" opens the form it names in its place (a person's page: + Add to …'s page, the
+// questions under their facts, a family's empty box) with every fold around it, and starts in its first box, or in
+// data-focus's. data-word fills in what a relative is (an empty box for a mother), data-tag the kind of life event.
+// Cancel (data-close) folds its form away again. The add menu and a card's ⋯ fold on a click elsewhere, or Esc.
+document.addEventListener("click", (e) => {
+  const opener = e.target.closest("[data-open]");
+  const target = opener && document.querySelector(opener.dataset.open);
+  document.querySelectorAll("details.add-menu[open], details.card-menu[open]").forEach((d) => {
+    if (!d.contains(e.target) && d !== target) d.removeAttribute("open");
+  });
+  if (target) {
+    e.preventDefault();
+    opener.closest("details.add-menu")?.removeAttribute("open");
+    for (let d = target.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;
+    const fill = (selector, value, kind) => {
+      const box = target.querySelector(selector);
+      if (box && value) { box.value = value; box.dispatchEvent(new Event(kind, { bubbles: true })); }
+    };
+    fill("[name=word]", opener.dataset.word, "input");
+    fill("select[name=tag]", opener.dataset.tag, "change");
+    const field = (opener.dataset.focus && target.querySelector(opener.dataset.focus))
+      || target.querySelector("textarea, input:not([type=hidden]), select") || target.querySelector("summary");
+    if (!target.matches(".add-menu")) target.scrollIntoView({ block: "center", behavior: "smooth" });
+    field?.focus({ preventScroll: true });
+    return;
+  }
+  e.target.closest("[data-close]")?.closest("details")?.removeAttribute("open");
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  document.querySelectorAll("details.add-menu[open], details.card-menu[open]").forEach((d) => d.removeAttribute("open"));
+});
+
 // A part with data-on-open="url" in a details element loads the first time it is wanted: when the details opens, or
 // as soon as its heading is pointed at (a Timeline year's events, which show a moment later).
 function loadOnOpen(part) {
@@ -562,7 +595,8 @@ async function loadLater(el) {
       const r = await fetch(el.dataset.later);
       if (r.ok) {
         el.innerHTML = await r.text();
-        return void shownIn(el);
+        shownIn(el);
+        return void placeCards(el);
       }
       if (r.status !== 503 || tries === 4) break;
     } catch {
@@ -575,21 +609,33 @@ async function loadLater(el) {
     x.title = t("Reload the page to try again");
   });
 }
+// A part's cards that say where they go (data-goes="#id": on the Cleanup page, Needs attention or No issues, by their
+// numbers) move there as they come. The parts load one after another in the page's order, so each place keeps it.
+function placeCards(part) {
+  part.querySelectorAll("[data-goes]").forEach((card) => document.querySelector(card.dataset.goes)?.append(card));
+}
 
 // Live filters: typing in an input with data-filter="selector" hides the elements it selects whose data-text (or
 // text) lacks any of the typed words. A button with data-fill="#input" data-value="..." types that into it.
 // data-limit="30": with nothing typed, only that many show; a button with data-more="#input" shows that many more
 // (and an element with data-more-left="#input" says how many are left). Typing finds among all of them.
+// Buttons with data-segment="#input" data-value="kind" are one choice of several (People: All, With photos, No photos):
+// the one pressed shows only the elements whose data-kind is its value, "" all of them. A button with
+// data-clear="#input" is shown while something is typed, and empties it.
 function runFilter(input) {
   const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
   const limit = words.length || !input.dataset.limit ? Infinity : Number(input.dataset.limit);
+  const kind = input.dataset.kind || "";
   let shown = 0, matched = 0;
   document.querySelectorAll(input.dataset.filter).forEach((el) => {
-    const match = words.every((w) => (el.dataset.text || el.textContent).toLowerCase().includes(w));
+    const match = (!kind || el.dataset.kind === kind)
+      && words.every((w) => (el.dataset.text || el.textContent).toLowerCase().includes(w));
     matched += match;
     el.hidden = !match || matched > limit;
     shown += !el.hidden;
   });
+  const clear = document.querySelector(`[data-clear="#${input.id}"]`);
+  if (clear) clear.hidden = !input.value;
   const count = input.dataset.count && document.querySelector(input.dataset.count);
   if (count) count.textContent = words.length ? t("{n} shown", { n: shown }) : "";
   const more = document.querySelector(`[data-more="#${input.id}"]`);
@@ -613,6 +659,20 @@ document.addEventListener("click", (e) => {
   if (!chip) return;
   const input = document.querySelector(chip.dataset.fill);
   input.value = input.value === chip.dataset.value ? "" : chip.dataset.value;
+  runFilter(input);
+});
+document.addEventListener("click", (e) => {
+  const button = e.target.closest("[data-segment], [data-clear]");
+  const input = button && document.querySelector(button.dataset.segment || button.dataset.clear);
+  if (!input) return;
+  if (button.dataset.segment) {
+    input.dataset.kind = button.dataset.value;
+    document.querySelectorAll(`[data-segment="${button.dataset.segment}"]`).forEach((b) =>
+      b.setAttribute("aria-pressed", b === button));
+  } else {
+    input.value = "";
+    input.focus();
+  }
   runFilter(input);
 });
 
@@ -1434,6 +1494,7 @@ document.querySelectorAll("[data-viewer]").forEach((viewer) => {
     const box = e.target.closest("[data-face-box]");
     const row = box && document.getElementById(`f${box.dataset.faceBox}`);
     if (!row) return;
+    for (let d = row.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;  // a crowd's fold
     openSheet(true);
     row.scrollIntoView({ block: "center", behavior: "smooth" });
     row.classList.add("lit");
@@ -3600,9 +3661,9 @@ document.querySelectorAll('[data-later*="/years"]').forEach((part) => {
     .observe(part, { childList: true });
 });
 
-// Printing a person's page or the Family page: the panels folded away print unfolded (the life story, family, life
-// events, sources; the family by relationship), and fold again after. Reading into the tree and family tree
-// programs are left out of the print by the stylesheet.
+// Printing a person's page or the Family page: the panels folded away print unfolded (a person's files another
+// family tree names; the family by relationship), and fold again after. Reading into the tree, family tree programs
+// and the ways to add to a person's page are left out of the print by the stylesheet.
 let printUnfolded = [];
 addEventListener("beforeprint", () => {
   if (!document.body.matches(".person-page, .family-page")) return;

@@ -75,6 +75,33 @@ def test_everyones_own_family_without_me(con, fam):
     assert "step-family" not in theirs("Kyle")
 
 
+def test_a_page_shows_two_generations_each_way_and_the_rest_when_asked(con, cfg, fam):
+    """The family worked out for someone is hundreds in a tree read from a family book: their page lists the
+    grandparents and grandchildren (with the parents and children above, two generations each way), and the rest
+    under a button that loads them, each kind under its own heading."""
+    g = family.load(con)
+    names = lambda groups: {group: [g.name(p) for p, _ in kin] for group, kin in groups}  # noqa: E731
+    near, rest = family.direct_line(family.worked_out(g, fam["Finn"]))
+    assert names(near) == {"grandparents": ["Linda"]}
+    assert set(names(rest)["great-grandparents"]) == {"Grandpa", "Grandma"}
+    near, rest = family.direct_line(family.worked_out(g, fam["Grandpa"]))
+    assert set(names(near)["grandchildren"]) == {"Owen", "Lucas", "Kyle", "Emma"}
+    assert names(rest)["great-grandchildren"] == ["Finn"] and "grandparents" not in names(near)
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    owen = client.get(f"/person/{fam['Owen']}").text
+    assert "Also in the family" in owen and ">Grandpa</a>" in owen and "grandfather" in owen
+    assert ">Mike</a>" not in owen  # his uncle: one of the rest
+    assert "The rest of the family: " in owen and "aunts and uncles, cousins" in owen
+    assert f'data-on-open="/person/{fam["Owen"]}/relatives"' in owen
+    others = client.get(f"/person/{fam['Owen']}/relatives").text
+    assert "<h4>Aunts and uncles <small>4</small></h4>" in others and ">Mike</a>" in others and "uncle" in others
+    assert ">Grandpa</a>" not in others  # shown on the page already
+    assert client.get("/person/99999/relatives").status_code == 404
+    # someone with nobody worked out has neither
+    jake = client.get(f"/person/{fam['Jake']}").text
+    assert "Also in the family" not in jake and "The rest of the family" not in jake
+
+
 def test_one_current_partner_and_no_loops(con, fam):
     with pytest.raises(family.Problem, match="current partner is Rosa"):
         family.link(con, fam["Mike"], "wife", fam["Diane"])
@@ -150,7 +177,7 @@ def test_a_couple_who_never_married(con, cfg, fam):
     known = set(family.word_index(con))
     assert family.search_terms("my girlfriends 2024", known) == [("girlfriend", "girlfriends"), ("2024", "2024")]
     page = TestClient(webapp.create_app(cfg), client=LAN).get(f"/person/{linda}").text
-    assert re.search(r'>Pete</a>\s*<span class="hint inline">boyfriend</span>', page)
+    assert re.search(r'<span class="name">Pete</span><span class="kin">boyfriend</span>', page)
     assert '<option value="girlfriend">' in page and '<option value="ex-girlfriend">' in page
 
 
@@ -332,7 +359,8 @@ def test_family_pages_and_api(con, cfg, fam):
     tree = client.get("/family/tree").text  # the whole line down from one ancestor: a page of its own
     assert 'class="tree"' in tree and "Grandpa &amp; Grandma" in tree
     person = client.get(f"/person/{fam['Kyle']}").text
-    assert "your nephew" in person and f'href="/person/{fam["Diane"]}">Diane</a>' in person
+    assert "your nephew" in person
+    assert re.search(rf'class="fcard[^"]*" href="/person/{fam["Diane"]}">.*?<span class="name">Diane</span>', person)
     for pid in fam.values():  # every kind of link renders
         assert client.get(f"/person/{pid}").status_code == 200
     # a child is added with no other parent unless one is picked, even for someone with partners
@@ -343,16 +371,17 @@ def test_family_pages_and_api(con, cfg, fam):
     for pet in ("Rex", "Biscuit", "Pepper"):
         family.link(con, fam["Daniel"], "pet", people.person_id(con, pet))
     daniel = client.get(f"/person/{fam['Daniel']}").text
-    assert daniel.count("<dt>Pets</dt>") == 1 and "<dt>Pet</dt>" not in daniel
-    pets = daniel.split("<dt>Pets</dt>")[1].split("</dd>")[0]
-    assert [n for n in ("Biscuit", "Pepper", "Rex") if f">{n}</a>" in pets] == ["Biscuit", "Pepper", "Rex"]
+    row = '<span class="kin-row-label">Pets</span>'
+    assert daniel.count(row) == 1 and '<span class="kin-row-label">Pet</span>' not in daniel
+    pets = daniel.split(row)[1].split('class="kin-row-label"')[0].split("family-more")[0].split('id="add-relative"')[0]
+    assert re.findall(r'<span class="name">([^<]+)</span>', pets) == ["Biscuit", "Pepper", "Rex"]
     assert "Daniel&#39;s pets" in client.get("/family").text
     # worked-out words are not taken as other relationships
     for word in ("grandmother", "step-brother", "sister-in-law", "cousin"):
         bad = client.post(f"/api/people/{fam['Daniel']}/link", json={"word": word, "name": "Jake"}, headers=app)
         assert bad.status_code == 400 and "worked out" in bad.json()["detail"]
     owen = client.get(f"/person/{fam['Owen']}").text
-    assert "Worked out from these" in owen and "grandfather" in owen
+    assert "Also in the family" in owen and "grandfather" in owen
     assert 'class="step-tag">step</span>' in tree  # Ava, under Mike and Rosa
     assert 'class="fcard step' not in tree and 'class="fcard direct stepkid"' in tree  # .step is the viewer's arrows
     # the family line has bold frames; partners married in do not
@@ -392,7 +421,9 @@ def test_people_with_no_photos_are_shown_and_can_be_tidied_up(con, cfg, fam):
 
     page = client.get("/people").text
     assert f'href="/person/{stray}"' in page and f'href="/person/{fam["Jake"]}"' in page
-    assert 'data-value="no photos"' in page  # the chip that picks them out of the list
+    # All / With photos / No photos above the list picks them out of it, by each card's kind
+    assert 'data-segment="#people-filter" data-value="none"' in page and 'data-segment="#people-filter" data-value=""' in page
+    assert page.count('data-kind="none"') >= 1 and 'data-clear="#people-filter"' in page
 
     shown = client.get("/family").text
     unplaced = shown.split("Not placed yet")[1]

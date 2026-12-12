@@ -150,6 +150,9 @@ h2 small, .months small { color: var(--muted); font-weight: 400; }
 
 .crumbs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 4px 0; }
 .crumbs .sep { color: var(--muted); }
+/* ✎ beside a name in the crumbs (album.html): its name and words, changed in a panel under it */
+.crumbs .edit-pencil { align-self: center; padding: 2px 6px; font-size: 1.15rem; line-height: 1; }
+@media (pointer: coarse) { .crumbs .edit-pencil { min-width: 44px; min-height: 44px; } }
 .pager { margin-left: auto; display: flex; gap: 18px; }
 
 /* folders */
@@ -211,6 +214,34 @@ h2 small, .months small { color: var(--muted); font-weight: 400; }
   width: min(960px, calc(100vw - 48px)); max-height: min(60vh, 520px); overflow: auto; padding: 12px;
   background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 28px rgb(0 0 0 / .18); }
 .year-glance .year-events .hint { margin: 0; }
+/* the years by decade (timeline.html): a button for each decade to jump to, a heading for each, and the months' names
+   over the bars, kept in view under the top bar; Events is one width, so the names line up with the bars */
+.decade-jump { display: flex; flex-wrap: wrap; gap: 6px; max-width: 760px; margin: 8px 0 12px; }
+.decade-chip { display: inline-flex; align-items: center; gap: 5px; margin: 0; padding: 4px 12px;
+               border: 1px solid var(--edge); background: var(--surface); color: var(--text); font-size: .88rem;
+               font-weight: 600; }
+.decade-chip:hover { text-decoration: none; border-color: var(--accent); color: var(--accent); }
+.decade-chip small { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.month-scale { position: sticky; top: var(--header-h); z-index: 5; display: grid;
+               grid-template-columns: 56px minmax(0, 1fr) 72px; gap: 14px; max-width: 760px; margin-bottom: 4px;
+               padding: 5px 95px 5px 13px; background: var(--bg); border-bottom: 1px solid var(--line);
+               color: var(--muted); font-size: .78rem; }
+.scale-months { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; text-align: center; }
+.scale-months b { font-weight: 400; }
+.scale-months i { display: none; font-style: normal; }
+.scale-n { text-align: right; }
+.decade-group { max-width: 760px; margin: 0 0 18px; scroll-margin-top: calc(var(--header-h) + 34px); }
+.decade-head { display: flex; align-items: baseline; gap: 10px; margin: 0 0 6px; padding-bottom: 4px;
+               border-bottom: 1px solid var(--line); font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+.decade-head small { color: var(--muted); font-size: .82rem; font-weight: 400; }
+.decade-group .events-toggle { width: 76px; min-width: 0; }
+@media (max-width: 760px) {
+  .decade-jump { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }
+  .decade-chip { flex: none; }
+  .scale-months b { display: none; }
+  .scale-months i { display: inline; }
+}
+@media (pointer: coarse) { .decade-chip { min-height: 44px; padding: 6px 14px; } }
 .events-wrap { position: relative; }
 .year-events-list { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: thin;
   padding-bottom: 6px; }
@@ -370,6 +401,46 @@ button:disabled { opacity: .5; cursor: wait; }
 .face-row .face-seek { margin: 0; padding: 0; border: 0; background: none; cursor: pointer; flex: none; }
 .face-row .fix { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
 .face-row .fix button, .face-row .fix:not([hidden]) + button { margin-left: 0; }
+/* the photo's details in the order they are looked for (image.html): when and where, the caption, who, the AI; the
+   date and an empty caption are changed behind a fold (a quiet-trigger summary) */
+.photo-summary { margin: 2px 0 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.photo-summary .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+                     white-space: nowrap; }
+.when-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.when-main { min-width: 0; }
+.when-date { margin: 0; font-size: 1.08rem; font-weight: 600; line-height: 1.3; }
+.when-main .hint { margin: 2px 0 0; }
+.where-line { margin: 2px 0 0; font-size: .95rem; }
+.when-head > .date-edit[open] { flex-basis: 100%; }
+.quiet-trigger { display: inline-block; padding: 2px 0; color: var(--accent); font-size: .88rem; cursor: pointer;
+                 list-style: none; }
+.quiet-trigger::-webkit-details-marker { display: none; }
+.quiet-trigger:hover { text-decoration: underline; }
+.photo-summary .date-hint { margin-top: 8px; }
+.info dl.back-note { margin: 8px 0 0; }
+/* who is in it: the named with their tools at the end of the row; the unnamed counted beside the heading, so it
+   shows at once that some are, and a crowd's past its largest few folded */
+.photo-people h2 .unnamed-count { margin-left: 6px; padding: 1px 8px; border-radius: 999px; font-size: .78rem;
+                                  font-weight: 600; vertical-align: 2px; color: var(--text);
+                                  background: color-mix(in srgb, var(--ours) 22%, transparent); }
+.face-row .face-who { display: flex; flex: 1 1 130px; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; min-width: 0; }
+.face-row .face-who a { font-weight: 600; }
+.face-row .face-tools { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.face-row .face-tools button { margin-left: 0; }
+.face-row.named-row > .fix { flex-basis: 100%; margin-left: 0; padding-left: 50px; }
+.unnamed-faces { margin: 8px 0 6px; padding: 6px 10px; border: 1px dashed var(--ours); border-radius: 8px; }
+.unnamed-faces > summary { cursor: pointer; font-size: .9rem; font-weight: 600; }
+.unnamed-faces > summary .hint { font-weight: 400; }
+.add-person { margin-top: 8px; }
+.ai-foot { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; }
+.ai-foot > .hint { margin: 0; }
+.ai-again[open] { flex-basis: 100%; }
+.ai-again .describe-again { margin-top: 6px; }
+.photo-talk { margin: 10px 0; }
+@media (pointer: coarse) {
+  .quiet-trigger { display: inline-flex; align-items: center; min-height: 44px; }
+  .unnamed-faces > summary { min-height: 44px; }
+}
 /* video page: the frames faces and the description came from, and what was said; both jump the player */
 .frame-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
 .frame-strip .frame { padding: 0; border: 0; background: var(--tile); cursor: pointer; aspect-ratio: 16 / 9;
@@ -388,7 +459,12 @@ button:disabled { opacity: .5; cursor: wait; }
 .card .num.loading { color: var(--muted); font-weight: 400; }
 .cards > [data-later] { display: contents; }  /* a part loaded later (Cleanup's numbers): its cards are in the grid */
 .card span:last-child { color: var(--muted); font-size: .88rem; }
-.private-cards { grid-template-columns: minmax(0, 640px); margin-bottom: 0; }  /* Cleanup → Private papers, by itself */
+/* the Cleanup page's sections (cleanup.html): Loading, Needs attention and No issues, each card moved to its own as its
+   number comes (app.js placeCards); a section with no card in it is not shown */
+.cleanup-part > h2 { margin: 18px 0 0; font-size: 1.1rem; }
+.cleanup-part > .cards { margin-top: 10px; }
+.cleanup-part:not(:has(.card)) { display: none; }
+#cleanup-clear .card .num { color: var(--muted); }
 .private-card.waiting { border: 2px solid var(--danger); }
 .private-card.waiting .num { color: var(--danger); }
 .tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 12px 0 16px; border-bottom: 1px solid var(--line); }
@@ -606,18 +682,21 @@ a.button { display: inline-block; color: var(--text); }
 a.button:hover { text-decoration: none; border-color: var(--accent); }
 .person-card .kin, .kin-badge { color: var(--muted); font-size: .8rem; }
 .kin-badge { margin-left: 4px; padding: 1px 10px; border-radius: 999px; background: var(--tile); }
-.family-panel, .events-panel { margin: 12px 0 8px; max-width: 980px; }
-.family-panel summary, .events-panel > summary, .document-panel > summary, .info-panel > summary { cursor: pointer;
-                                                                                                    padding: 12px 0 2px; }
-.family-panel summary h2, .events-panel > summary h2, .document-panel > summary h2, .info-panel > summary h2 {
-  display: inline; margin: 0; }
-.family-panel input, .family-panel select, .events-panel input, .events-panel select, .document-panel input,
+.family-panel { margin: 12px 0 8px; max-width: 980px; }
+.document-panel > summary, .info-panel > summary { cursor: pointer; padding: 12px 0 2px; }
+.document-panel > summary h2, .info-panel > summary h2 { display: inline; margin: 0; }
+.family-panel input, .family-panel select, .life-story input, .life-story select, .document-panel input,
 .document-panel select, .wizard input, .wizard select {
   font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
 .family-panel input[type=checkbox], .wizard input[type=checkbox], .wizard input[type=radio] { padding: 0; }
 .facts, .links { display: grid; grid-template-columns: 84px 1fr; gap: 8px 14px; align-items: center; margin: 12px 0; }
 .facts .label, .links dt { color: var(--muted); }
 .links dd { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+/* each kind of relative on the line of its first name, not the middle of a long list, and a rule above the next kind,
+   so a list of many ends where the next begins */
+.links { align-items: baseline; }
+.links dt:not(:first-of-type), .links dt:not(:first-of-type) + dd {
+  padding-top: 8px; border-top: 1px solid var(--line); }
 .link { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
 .link.former > a { color: var(--muted); }
 .chip { padding: 2px 12px; border-radius: 999px; margin-right: 4px; }
@@ -661,7 +740,7 @@ a.fcard:hover { text-decoration: none; border-color: var(--accent); }
 .fcard.former, .fcard.ghost { border-style: dashed; }
 .fcard.former { opacity: .75; }
 .fcard.ghost { color: var(--muted); }
-.fcard.late .name::after { content: " †"; color: var(--muted); font-weight: 400; }
+.fcard.late .name::after { content: "\00a0†"; color: var(--muted); font-weight: 400; white-space: nowrap; }  /* kept with the name */
 .fcard { position: relative; }
 .fcard-holder { position: relative; display: block; }
 /* ↗ on a card opens that person's page in one click or tap (the card itself puts them in the middle) */
@@ -688,6 +767,13 @@ a.fcard:hover { text-decoration: none; border-color: var(--accent); }
                    background: var(--tile); color: var(--muted); }
 .worked-out { font-size: .95rem; margin: 16px 0 4px; }
 .worked-out small { color: var(--muted); font-weight: 400; }
+/* the rest of the family worked out (_relatives.html): a heading above each kind, with how many */
+.all-kin { margin: 8px 0 12px; }
+.all-kin > summary { cursor: pointer; padding: 4px 0; color: var(--accent); }
+.kin-group { border-top: 1px solid var(--line); padding: 6px 0 10px; }
+.kin-group h4 { margin: 4px 0 6px; font-size: .9rem; }
+.kin-group h4 small { color: var(--muted); font-weight: 400; }
+.kin-names { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .family-cards { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 /* the family around one person: a row a generation, the one in the middle framed */
 .family-view { max-width: 1100px; }
@@ -707,7 +793,29 @@ a.fcard:hover { text-decoration: none; border-color: var(--accent); }
 .group-head { font-size: .98rem; margin: 18px 0 8px; }
 .group-head small { color: var(--muted); font-weight: 400; }
 .other-head { margin: 10px 0 6px; color: var(--muted); font-size: .88rem; }
-.whole-line { margin: 20px 0 8px; }
+/* the Family page (family.html): the heading with the ways to see the whole line beside it, the tree framed under it,
+   and the folds after it, bringing family in at the foot */
+.family-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 20px;
+                 max-width: 1100px; margin-bottom: 12px; }
+.family-title { flex: 1 1 340px; min-width: 0; }
+.family-title h1 { margin-bottom: 2px; }
+.family-title .meta, .family-title .note { margin: 2px 0 0; }
+.family-top-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0 0; }
+.family-view { margin-bottom: 16px; padding: 10px 16px 12px; background: var(--surface); border: 1px solid var(--line);
+               border-radius: 12px; }
+.family-view-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px;
+                    padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.family-view-head h2 { margin: 0; font-size: 1.05rem; }
+.family-view-head .hint { margin: 0; }
+.family-view .fcard { background: var(--bg); }
+.family-view .fcard.center { background: var(--surface); }
+@media (max-width: 760px) {
+  .family-top-actions { width: 100%; }
+  .family-view { padding: 8px 10px 10px; }
+  .family-view .gen { gap: 6px 12px; padding: 8px 0; }
+  .family-view .fcard { width: 98px; padding: 6px 4px; font-size: .82rem; }
+  .family-view .fcard img, .family-view .fcard .ph { width: 44px; height: 44px; }
+}
 /* folded groups (data-glance): pointed at, the cards float over what follows until the pointer moves off */
 details.glance { position: relative; }
 details.glance > summary { width: fit-content; cursor: pointer; font-weight: 600; }
@@ -766,6 +874,22 @@ details.glance.glancing > .family-cards { position: absolute; z-index: 20; top: 
 .folder-card .from { padding-top: 0; color: var(--muted); font-size: .82rem; }
 .shared-home { margin: 8px 0 28px; padding-left: 14px; border-left: 4px solid var(--accent); }
 .shared-home h2 { margin-top: 0; }
+/* on Home, a shelf of small cards: the picture beside the name and who shared it (home.html) */
+.shared-shelf { margin: 0 0 22px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--line);
+                border-left: 4px solid var(--accent); border-radius: 10px; }
+.shared-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px;
+               margin-bottom: 8px; }
+.shared-head h2 { margin: 0; font-size: 1.05rem; }
+.shared-head a { font-size: .88rem; }
+.shared-shelf .folders { display: flex; flex-wrap: wrap; gap: 10px; margin: 0; }
+.shared-shelf .folder-card { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: center;
+                             gap: 0 10px; width: min(100%, 310px); padding: 6px 10px 6px 6px; background: var(--bg); }
+.shared-shelf .folder-card img, .shared-shelf .folder-card .ph { grid-row: 1 / span 2; width: 64px; height: 64px;
+                                                                 aspect-ratio: 1; border-radius: 6px; }
+.shared-shelf .folder-card .label { align-self: end; padding: 2px 0 0; }
+.shared-shelf .folder-card .from { align-self: start; padding: 0 0 2px; }
+.shared-shelf h3 { margin: 12px 0 6px; font-size: .95rem; }
+@media (max-width: 760px) { .shared-shelf .folder-card { width: 100%; } }
 .folder-tools { margin: 4px 0 18px; }
 .suggestions { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 12px;
                margin: 12px 0 8px; }
@@ -808,19 +932,60 @@ details.glance.glancing > .family-cards { position: absolute; z-index: 20; top: 
                      color: var(--muted); font-size: .9rem; }
 .list-pager .sizes a { padding: 1px 9px; border: 1px solid transparent; border-radius: 999px; }
 .list-pager .sizes a[aria-current] { border-color: var(--accent); color: var(--text); }
-ul.events { list-style: none; margin: 0 0 12px; padding: 0; }
-ul.events > li { border-bottom: 1px solid var(--line); padding: 6px 0; }
-ul.events summary { cursor: pointer; }
 .event-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
 .name-review { list-style: none; margin: 0; padding: 0; }
 .name-review li { margin: 0 0 8px; }
 .name-review .who { display: inline-block; min-width: 14em; }
 .person-card .ph { display: grid; place-items: center; width: 80px; height: 80px; border-radius: 50%; background: var(--tile); font-size: 1.6rem; color: var(--muted); }
+.people-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .people-filter input { width: min(32rem, 100%); }
+/* the box to find someone, with × in it while something is typed (app.js data-clear) */
+.filter-box { position: relative; display: inline-flex; width: min(32rem, 100%); }
+.filter-box input { width: 100%; padding-right: 36px; }
+.filter-box input::-webkit-search-cancel-button { display: none; }  /* the browser's own ×: ours is in every one */
+.filter-clear { position: absolute; top: 50%; right: 4px; transform: translateY(-50%); min-height: 0; padding: 0 8px;
+                border: 0; background: none; color: var(--muted); font-size: 1.2rem; line-height: 1.4; }
+.filter-clear:hover { color: var(--text); }
+/* one choice of several, side by side (People: All, With photos, No photos; app.js data-segment) */
+.segments { display: inline-flex; flex-wrap: wrap; }
+.segments button { border-radius: 0; margin-left: -1px; }
+.segments button:first-child { border-radius: 999px 0 0 999px; margin-left: 0; }
+.segments button:last-child { border-radius: 0 999px 999px 0; }
+.segments button[aria-pressed="true"] { position: relative; background: var(--accent); border-color: var(--accent);
+                                        color: var(--on-accent); }
+.segments small { opacity: .8; }
+@media (pointer: coarse) { .segments button, .filter-clear { min-height: 44px; } }
 .chips .chip { margin: 0 4px 6px 0; }
 ul.documents { list-style: none; margin: 0; padding: 0; }
 div#map { height: 65vh; min-height: 320px; border-radius: 8px; border: 1px solid var(--line);
           isolation: isolate; }  /* Leaflet's layers (z-index 400 to 1000) stay inside it, under the top bar's menus */
+/* the Map page (map.html): the heading with How the map works folded beside it, the years in a card, and the map as
+   tall as the screen leaves room for */
+.map-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px;
+              margin-bottom: 8px; }
+.map-header h1 { margin: 0; }
+.map-help[open] { flex-basis: 100%; }
+.map-help-body { margin-top: 6px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--line);
+                 border-radius: 10px; }
+.map-help-body p { margin: 0 0 6px; }
+.map-help-body p:last-child { margin: 0; }
+.map-controls { margin-bottom: 10px; padding: 6px 12px; background: var(--surface); border: 1px solid var(--line);
+                border-radius: 10px; }
+.map-controls .map-years { height: 48px; margin: 2px 0 4px; }
+.map-controls .year-pick { margin: 4px 0 2px; gap: 6px 10px; }
+.map-controls ~ div#map { height: calc(100dvh - var(--header-h) - 210px); min-height: 440px; }
+.map-credit { margin-top: 8px; }
+/* on a phone the layers fold to a button (map.js): Leaflet's picture for it isn't shipped, so it says Layers */
+#map .leaflet-control-layers-toggle { display: grid; place-items: center; width: auto; height: 40px; padding: 0 14px;
+  background-image: none; color: var(--text); font-size: .88rem; font-weight: 600; text-decoration: none; }
+#map .leaflet-control-layers-expanded .leaflet-control-layers-toggle { display: none; }
+@media (max-width: 760px) {
+  .map-controls { padding: 6px 10px; margin-bottom: 8px; }
+  .map-controls .map-years { height: 36px; }
+  .map-controls .year-range { width: 100%; }
+  .map-controls ~ div#map { height: calc(100dvh - var(--header-h) - 185px); min-height: 360px; }
+}
+@media (pointer: coarse) { #map .leaflet-control-layers-toggle { height: 44px; } }
 .map-years { display: flex; align-items: flex-end; gap: 1px; height: 72px; overflow-x: auto; margin: 12px 0 4px; }
 .map-years button { flex: 1 0 5px; min-width: 5px; height: 100%; padding: 0; border: 0; border-radius: 0; background: none;
   display: flex; flex-direction: column-reverse; cursor: pointer; }
@@ -1089,6 +1254,11 @@ fieldset.demo-locked { border: 0; margin: 0; padding: 0; min-width: 0; }  /* a d
 .kin-choice .ph { font-size: 1.4rem; color: var(--muted); }
 .kin-button b { font-size: 1.05rem; font-weight: 600; }
 .kin-button small { font-size: .8rem; opacity: .8; }
+/* on Home, right under the memories (home.html): a little smaller, so the newest photos are in the first screen */
+.home-kin { gap: 8px; margin: 2px 0 18px; }
+.home-kin .kin-button { gap: 9px; padding: 4px 14px 4px 5px; }
+.home-kin .kin-button img, .home-kin .kin-button .ph { width: 40px; height: 40px; }
+.home-kin .kin-button b { font-size: .95rem; }
 /* on a phone, two a row: one a row pushed the photos a screen down */
 @media (max-width: 560px) {
   .kin-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -1114,7 +1284,9 @@ fieldset.demo-locked { border: 0; margin: 0; padding: 0; min-width: 0; }  /* a d
 .meter.parts i.ours, .legend i.ours { background: var(--ours); }
 .meter.parts i.other, .legend i.other { background: var(--other); }
 .meter.parts i.removed, .legend i.removed { background: var(--removed); }
-.legend { display: grid; grid-template-columns: max-content auto; gap: 3px 18px; margin: 8px 0 0; }
+/* the storage key (a list); not the note under photos about guessed dates, which in a column as wide as its words
+   made a phone's page wider than its screen */
+dl.legend { display: grid; grid-template-columns: max-content auto; gap: 3px 18px; margin: 8px 0 0; }
 .legend dt { color: var(--muted); }
 .legend dd { margin: 0; font-variant-numeric: tabular-nums; }
 .legend i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px;
@@ -1193,6 +1365,9 @@ fieldset.demo-locked { border: 0; margin: 0; padding: 0; min-width: 0; }  /* a d
 /* ---- big enough to tap: on touch screens every button, link in the menu and small control is at least 44px ---- */
 @media (pointer: coarse) {
   button, .button, select { min-height: 44px; }
+  /* a link, a fold or a label drawn as a button keeps its words in the middle of that height, as a button does */
+  :is(a, summary, label, span).button { display: inline-flex; align-items: center; justify-content: center;
+                                        gap: .35em; text-align: center; }
   .faces.review button { width: 34px; height: 34px; min-height: 0; font-size: 1.1rem; }
   .menu-button, .help-button, .avatar, .looks-button { width: 44px; height: 44px; }
   .faces.review button::after, .tag-chip button::after { content: ""; position: absolute; inset: -6px; }
@@ -1623,7 +1798,26 @@ body.album-dragging, body.album-dragging * { cursor: grabbing; }
 
 /* ---- Person pages as a life story, and a deeper tree (person.html, _life_photos.html, _portraits.html): the portrait,
    the life story and notes, adopted and foster links, written sources, and the life by age ---- */
-.portrait-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 4px 0 8px; }
+/* The top of their page (person.html): the portrait, what is known of them as words, their photos' counts, and Edit,
+   which shows the boxes to change it all in place of the words (opened again after a change reloads the page) */
+.life-years { color: var(--muted); font-variant-numeric: tabular-nums; }
+.person-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 22px; margin: 8px 0 16px; }
+.person-head > .portrait-pick > summary { flex-direction: column; gap: 4px; width: max-content; font-size: .85rem; }
+.person-head > .portrait-pick[open] { flex-basis: 100%; }
+.person-about { flex: 1 1 300px; min-width: 0; }
+.facts-view { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 14px; margin: 0 0 6px; }
+.facts-view dt { color: var(--muted); }
+.facts-view dd { margin: 0; }
+.person-about:has(.person-edit[open]) > .facts-view { display: none; }
+.person-about > .meta { margin: 4px 0 8px; }
+.person-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.person-edit[open] { flex-basis: 100%; }
+.person-edit > summary { list-style: none; display: inline-flex; align-items: center; justify-content: center;
+                         background: none; color: var(--muted); }
+.person-edit > summary::-webkit-details-marker { display: none; }
+.person-edit[open] > summary .closed, .person-edit:not([open]) > summary .opened { display: none; }
+.person-edit > .facts { margin: 10px 0 0; }
+.person-edit > .danger-zone { margin-top: 16px; }
 .portrait { width: 96px; height: 96px; border-radius: 50%; object-fit: cover; background: var(--tile); flex: none; }
 span.portrait { display: grid; place-items: center; font-size: 2rem; color: var(--muted); }
 .portrait-pick > summary { display: flex; align-items: center; gap: 12px; cursor: pointer; list-style: none;
@@ -1631,6 +1825,119 @@ span.portrait { display: grid; place-items: center; font-size: 2rem; color: var(
 .portrait-pick > summary::-webkit-details-marker { display: none; }
 .portrait-pick > summary:hover .portrait { outline: 2px solid var(--accent); outline-offset: 2px; }
 .portrait-pick[open] > summary .portrait { outline: 2px solid var(--edge); outline-offset: 2px; }
+/* Adding to their page: + Add to …'s page beside the name lists every way, the questions under their facts ask for
+   the few things most worth adding, and each opens its form in its place (app.js data-open), framed, with Cancel. A
+   part with nothing in it yet (.panel.empty: the life story, sources; recorded stories) shows only while its form
+   is open. */
+.person-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.person-bar > .crumbs { flex: 1 1 auto; }
+.add-menu { position: relative; }
+.add-menu > summary { list-style: none; cursor: pointer; background: var(--accent); border-color: var(--accent);
+                      color: var(--on-accent); font-weight: 600; }
+.add-menu > summary::-webkit-details-marker { display: none; }
+.add-menu-body { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; width: min(430px, calc(100vw - 24px));
+                 max-height: min(75vh, 640px); overflow: auto; padding: 6px; background: var(--surface);
+                 border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgb(0 0 0 / .18); }
+.add-menu-group { margin: 10px 10px 2px; color: var(--muted); font-size: .74rem; font-weight: 600;
+                  text-transform: uppercase; letter-spacing: .05em; }
+.add-menu-group:first-child { margin-top: 4px; }
+.add-menu-body .item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; width: 100%;
+                       padding: 7px 10px; border: 0; border-radius: 8px; background: none; color: var(--text);
+                       text-align: left; font: inherit; cursor: pointer; }
+.add-menu-body .item > span { grid-column: 1; color: var(--muted); font-size: .84rem; }
+.add-menu-body .item > kbd { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.add-menu-body .item:hover, .add-menu-body .item:focus-visible { background: var(--tile); text-decoration: none; }
+.add-menu-body .item.done > b::after { content: " ✓"; color: var(--keep); font-weight: 400; }
+.gaps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 10px 0 12px; }
+.gaps-lead { color: var(--muted); font-size: .9rem; }
+.gaps > .gap { display: inline-flex; align-items: center; gap: 6px; min-height: 0; padding: 3px 12px 3px 4px;
+               border: 1px dashed var(--edge); border-radius: 999px; background: none; color: var(--text); font: inherit;
+               font-size: .9rem; cursor: pointer; }
+.gaps > .gap::before { content: "?"; display: inline-grid; place-items: center; width: 20px; height: 20px;
+                       border-radius: 50%; background: var(--accent); color: var(--on-accent); font-size: .74rem;
+                       font-weight: 700; }
+.gaps > .gap:hover, .gaps > .gap:focus-visible { border-style: solid; border-color: var(--accent); }
+.gaps .more-ways { font-size: .9rem; }
+.adder.bare > summary, .panel.empty .adder > summary { display: none; }
+.panel.empty:not(:has(details[open])) { display: none; }
+.adder > summary.link { display: inline-block; margin: 6px 0; list-style: none; cursor: pointer; }
+.adder > summary::-webkit-details-marker { display: none; }
+.adder[open] { margin: 12px 0; padding: 4px 14px 10px; border: 1px solid var(--accent); border-radius: 10px;
+               background: var(--bg); }
+.adder[open] > summary.link { display: none; }
+.adder .add-link { padding-top: 6px; border-top: 0; }
+.stories-panel:has(> .loading), .stories-panel:has(.stories.none):not(:has(.story-record[open])) { display: none; }
+.person-page main > .panel, .person-page main > .life-story { margin-top: 18px; }
+.panel-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+.panel-head h2 { margin-bottom: 4px; }
+
+/* Their family as cards (person.html): parents, them with their partners and brothers and sisters, children, each a
+   row; ⋯ on a card changes how they are linked, and an empty box stands for a parent not entered yet. Those worked
+   out from these are beside them on a wide screen. */
+.family-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px 28px; }
+@media (min-width: 1180px) {
+  .family-body:has(.family-more) { grid-template-columns: auto minmax(280px, 1fr); }
+  .family-more { border-left: 1px solid var(--line); padding-left: 24px; }
+  .family-more .worked-out { margin-top: 12px; }
+}
+.family-more .links { grid-template-columns: max-content minmax(0, 1fr); }
+.family-more .links dd { text-align: left; }
+.kin-rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 12px 18px; align-items: center;
+            margin: 12px 0 6px; }
+.kin-row-label { color: var(--muted); font-size: .88rem; text-align: right; }
+.kin-cards { display: flex; flex-wrap: wrap; gap: 8px; }
+.kin-rows .fcard { width: 92px; padding: 6px 3px; background: var(--bg); font-size: .8rem; }
+.kin-rows .fcard img, .kin-rows .fcard .ph { width: 44px; height: 44px; }
+.kin-rows .fcard.center { border: 3px solid var(--accent); padding: 4px 1px; background: var(--surface); }
+.kin-divider { align-self: stretch; width: 1px; margin: 4px 6px; background: var(--line); }
+.kin-rows .fcard.adopted .kin, .kin-rows .fcard.foster .kin { font-style: italic; }
+button.fcard.ghost { min-height: 0; font: inherit; font-size: .85rem; cursor: pointer; background: none; }
+button.fcard.ghost:hover { border-color: var(--accent); color: var(--text); }
+.fcard.ghost .ph { background: none; border: 1px dashed var(--edge); }
+.card-menu { position: absolute; top: 2px; right: 2px; }
+.card-menu > summary { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%;
+                       list-style: none; cursor: pointer; color: var(--muted); font-weight: 700; }
+.card-menu > summary::-webkit-details-marker { display: none; }
+.card-menu > summary:hover, .card-menu[open] > summary { background: var(--tile); color: var(--text); }
+.card-menu-body { position: absolute; right: 0; top: 32px; z-index: 30; display: grid; gap: 6px; width: max-content;
+                  max-width: 260px; padding: 10px; background: var(--surface); border: 1px solid var(--line);
+                  border-radius: 10px; box-shadow: 0 10px 26px rgb(0 0 0 / .16); text-align: left; }
+.card-menu-body .kind-form label { display: flex; align-items: center; gap: 8px; }
+.card-menu-body button { justify-self: start; }
+.family-panel .worked-out { margin-top: 18px; }
+
+/* Their life, by age: its heading with Select photos and + Add a life event, ✎ beside each event to change it there,
+   and those with no date yet at the end */
+.life-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+.event-edit { display: inline; }
+.event-edit > summary { display: inline-flex; align-items: center; justify-content: center; margin-left: 4px;
+                        padding: 0 5px; border-radius: 6px; list-style: none; cursor: pointer; color: var(--muted); }
+.event-edit > summary::-webkit-details-marker { display: none; }
+.event-edit > summary:hover { background: var(--tile); color: var(--text); }
+.event-edit[open] { display: block; margin: 6px 0; padding: 4px 10px; border: 1px solid var(--accent);
+                    border-radius: 8px; background: var(--bg); }
+.event-edit[open] > summary { display: none; }
+.life-story .undated { margin: 16px 0 8px; }
+.life-story .undated h3 { margin: 0 0 4px; font-size: 1rem; }
+@media (max-width: 760px) {
+  .person-bar > .add-menu { flex-basis: 100%; }
+  .add-menu > summary { display: flex; justify-content: center; }
+  .add-menu-body { left: 0; right: 0; width: auto; }
+  /* on a phone the questions are a list, and the buttons under them two to a row, each as wide as the other */
+  .gaps { flex-direction: column; align-items: flex-start; }
+  .person-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .person-tools > .button, .person-edit > summary { box-sizing: border-box; width: 100%; }
+  .person-edit[open] { grid-column: 1 / -1; }
+  .person-edit[open] > summary { width: auto; }
+  .person-edit > .facts { grid-template-columns: minmax(0, 1fr); gap: 4px; }  /* each label above its boxes */
+  .person-edit > .facts > .label { margin-top: 10px; }
+  .kin-rows { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .kin-row-label { text-align: left; margin-top: 8px; }
+}
+@media (pointer: coarse) {
+  .gaps > .gap, .event-edit > summary, .card-menu > summary { min-height: 44px; min-width: 44px; }
+  .add-menu-body .item { padding: 11px 12px; }
+}
 
 /* Through the years (person_years.html, app.js): a face a year, lined up on the eyes, each fading in over the last
    (--fade, from the speed). The stage keeps the pictures' shape (400 x 500) and fits the screen's height. */
@@ -1679,10 +1986,8 @@ span.portrait { display: grid; place-items: center; font-size: 2rem; color: var(
 .portrait-choice.on { border-color: var(--accent); }
 .portrait-choice:hover, .portrait-choice:focus-visible { border-color: var(--edge); }
 .story-panel, .sources-panel { margin: 12px 0 8px; max-width: 980px; }
-.story-panel > summary, .sources-panel > summary, .notes-part > summary, #tree-media > summary { cursor: pointer;
-  padding: 12px 0 2px; }
-.story-panel > summary h2, .sources-panel > summary h2, #tree-media > summary h2, .notes-part > summary h3 {
-  display: inline; margin: 0; }
+.notes-part > summary, #tree-media > summary { cursor: pointer; padding: 12px 0 2px; }
+#tree-media > summary h2, .notes-part > summary h3 { display: inline; margin: 0; }
 .story-text { white-space: pre-line; font-size: 1.05rem; max-width: 70ch; margin: 10px 0; }
 .story-form { display: grid; gap: 6px; max-width: 70ch; margin: 10px 0; }
 .story-form button { justify-self: start; }
@@ -1704,12 +2009,21 @@ ul.sources > li { border-bottom: 1px solid var(--line); padding: 6px 0; }
 .more-fields[open] > summary { flex-basis: 100%; }
 .life-story { margin: 20px 0; }
 ol.life { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 3px solid var(--line); }
-ol.life > .period { position: relative; margin: 0 0 14px; padding-left: 12px; }
-ol.life > .period::before { content: ""; position: absolute; left: -22px; top: .55em; width: 13px; height: 13px;
+ol.life > .ten-years { position: relative; margin: 0 0 16px; padding-left: 12px; }
+ol.life > .ten-years::before { content: ""; position: absolute; left: -22px; top: .55em; width: 13px; height: 13px;
   border-radius: 50%; background: var(--accent); }
-ol.life > .period.aside::before { background: var(--edge); }
-.period > h3 { margin: 0 0 4px; font-size: 1.1rem; }
-.period > h3 small { color: var(--muted); font-weight: normal; }
+ol.life > .ten-years.aside::before { background: var(--edge); }
+.ten-years > h3 { margin: 0 0 6px; font-size: 1.1rem; }
+/* ten years' groups side by side, each as wide as its first photos need (--n of them, 99 for a whole row), and one
+   with life events a line of words wider: a year with one photo no longer takes a row */
+ol.periods { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; }
+ol.periods > .period { --wide: calc(var(--n, 1) * (var(--tile-min) + 4px) + 18px);
+  flex: var(--n, 1) 1 var(--wide); min-width: min(190px, 100%); max-width: min(100%, var(--wide));
+  box-sizing: border-box; padding: 6px 8px 8px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); }
+ol.periods > .period.told { max-width: min(100%, var(--wide) + 240px); }
+.period > :is(h3, h4) { margin: 0 0 4px; font-size: 1rem; }
+.period > :is(h3, h4) small { color: var(--muted); font-weight: normal; }
 ul.life-events { list-style: none; margin: 0 0 6px; padding: 0; }
 ul.life-events > li { margin: 2px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .life-events .doc img { width: 40px; height: 40px; object-fit: cover; border-radius: 4px; vertical-align: middle; }
@@ -1764,10 +2078,26 @@ ul.life-events > li { margin: 2px 0; display: flex; flex-wrap: wrap; align-items
   .kbd-hint, dialog.help .keys-part { display: none; }
 }
 
-/* the first steps on a new LineageBox, on an admin's Home until they are done (_first_run.html) */
-.first-run { margin: 12px 0 20px; padding: 14px 18px; max-width: 860px; background: var(--surface);
-             border: 1px solid var(--accent); border-radius: 12px; }
-.first-run h2 { margin: 0 0 4px; }
+/* the first steps on a new LineageBox, on an admin's Home until they are done (_first_run.html): open in its first
+   days, then one line (the count, a bar, the next step) that opens the list */
+.first-run { margin: 12px 0 20px; padding: 10px 18px; max-width: 860px; background: var(--surface);
+             border: 1px solid var(--accent); border-left-width: 4px; border-radius: 12px; }
+.first-run:not([open]) { margin-bottom: 14px; }
+.first-run-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 2px 0; cursor: pointer;
+                 list-style: none; }
+.first-run-bar::-webkit-details-marker { display: none; }
+.first-run-bar h2 { display: inline; margin: 0; font-size: 1.1rem; }
+.first-run-bar h2 small { color: var(--muted); font-size: .88rem; font-weight: 400; }
+.first-run-track { width: 72px; height: 7px; border-radius: 999px; background: var(--tile); overflow: hidden; }
+.first-run-track i { display: block; height: 100%; border-radius: 999px; background: var(--keep); }
+.first-run-next { min-width: 0; overflow: hidden; color: var(--muted); font-size: .9rem; text-overflow: ellipsis;
+                  white-space: nowrap; }
+.first-run[open] .first-run-next { display: none; }
+.first-run-toggle { margin-left: auto; color: var(--accent); font-size: .88rem; font-weight: 600; white-space: nowrap; }
+.first-run[open] .first-run-toggle .closed, .first-run:not([open]) .first-run-toggle .opened { display: none; }
+.first-run > .meta { margin-top: 6px; }
+@media (max-width: 760px) { .first-run-next { flex-basis: 100%; white-space: normal; font-size: .85rem; } }
+@media (pointer: coarse) { .first-run-bar { min-height: 44px; } }
 .first-steps { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 10px; }
 .first-steps li { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 2px 10px; align-items: start; }
 .first-steps .mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%;
@@ -1809,7 +2139,7 @@ ul.life-events > li { margin: 2px 0; display: flex; flex-wrap: wrap; align-items
   body:not(.book-page) .see-as, dialog.help { display: none !important; }
   body:not(.book-page) main { max-width: none; padding: 0; }
   :is(.person-page, .family-page) main :is(button:not(.chip.on), [type="submit"], .hint, .portrait-change,
-    .portrait-pick > :not(summary), .read-panel, .years-link,
+    .portrait-pick > :not(summary), .read-panel, .years-link, .family-top-actions,
     #gedcom, #tree-media, audio, video, .story-record, .add-link, .fcard-open, .fcard-remove, .events-toggle, .people-filter, datalist,
     .kind-form select) { display: none !important; }
   :is(.person-page, .family-page) main :is(input, select, textarea) { border: 0; background: none; padding: 0;
@@ -1822,7 +2152,8 @@ ul.life-events > li { margin: 2px 0; display: flex; flex-wrap: wrap; align-items
   :is(.person-page, .family-page) details > summary { list-style: none; }
   :is(.person-page, .family-page) details > summary::-webkit-details-marker { display: none; }
   :is(.person-page, .family-page) .fcard { border-color: #999; }
-  .person-page main > form.name-form, .person-page .stories-panel:not(:has(.story)) { display: none !important; }
+  .person-page .person-edit, .person-page .stories-panel:not(:has(.story)) { display: none !important; }
+  .person-page :is(.add-menu, .gaps, .card-menu, .adder, .event-edit, .life-head > a) { display: none !important; }
 }
 
 /* ---- Big pages in pieces, sharper tiles, ticking, keyboard and screen readers (_pieces.html, app.js) ------------- */

@@ -108,7 +108,7 @@ def test_former_partners_are_among_home_tiles_unless_hidden(site, cfg, con):
     what this browser chose is remembered."""
     p = site["people"]
     tina = signed_in(cfg, con, site["who"]["Tina"])
-    tiles = lambda page: re.findall(r'href="/home/person/(\d+)"', page.split('class="kin-buttons"')[1]
+    tiles = lambda page: re.findall(r'href="/home/person/(\d+)"', page.split('class="kin-buttons home-kin"')[1]
                                     .split("</nav>")[0])
     page = tina.get("/home").text
     assert tiles(page)[-1] == str(p["Ed"]) and tiles(page)[0] == str(p["Tina"])  # hers first, the one she had last
@@ -128,8 +128,9 @@ def test_a_button_for_each_of_her_family_opens_their_own_home(site, cfg, con):
     ph, p = site["photos"], site["people"]
     cora = signed_in(cfg, con, site["who"]["Cora"])
     page = cora.get("/home").text
-    buttons = page.split('class="kin-buttons"')[1].split("</nav>")[0]
-    assert page.index('class="kin-buttons"') < page.index('id="family-latest"')
+    buttons = page.split('class="kin-buttons home-kin"')[1].split("</nav>")[0]
+    # right under the memories, on the first screen, above her family's photos
+    assert page.index('id="memories"') < page.index('class="kin-buttons home-kin"') < page.index('id="family-latest"')
     assert re.findall(r'href="/home/person/(\d+)"', buttons) == [str(p[n]) for n in ("Cora", "Nell", "Rex", "Milo",
                                                                                     "Bart", "Sam")]
     assert "<b>Cora</b><small>you</small>" in buttons  # her own first: only photos of her
@@ -288,8 +289,8 @@ def test_in_a_year_of_everyday_photos_only_the_busiest_days_are_events():
 
 
 def test_each_year_on_the_timeline_has_its_events(dated, cfg, con):
-    """The two latest years show their events at once; the others load theirs when pointed at. An event is a run of
-    days with photos, named by the tags on them, or by its days."""
+    """Every year loads its events when pointed at or opened, the years grouped by decade with a button to jump to
+    each. An event is a run of days with photos, named by the tags on them, or by its days."""
     tag = con.execute("INSERT INTO tag(name) VALUES ('wedding')").lastrowid
     for i in range(3):
         con.execute("INSERT INTO image_tag(image_id, tag_id, source) VALUES (?, ?, 'user')",
@@ -300,9 +301,10 @@ def test_each_year_on_the_timeline_has_its_events(dated, cfg, con):
     years = re.findall(r'<details class="year-glance" data-glance( open)?>\s*'
                        r'<summary><a class="year" href="/timeline/(\d+)"', page)
     assert [y for _, y in years] == sorted((y for _, y in years), reverse=True) and len(years) > 3
-    assert [bool(o) for o, _ in years] == [True, True] + [False] * (len(years) - 2)
-    first, other = years[0][1], years[3][1]
-    assert f'data-later="/timeline/{first}/events"' in page and f'data-on-open="/timeline/{other}/events"' in page
+    assert not any(o for o, _ in years) and all(f'data-on-open="/timeline/{y}/events"' in page for _, y in years)
+    decades = {int(y) // 10 * 10 for _, y in years}
+    assert all(f'href="#d{d}"' in page and f'<section class="decade-group" id="d{d}"' in page for d in decades)
+    assert page.index(f'id="d{max(decades)}"') < page.index(f'id="d{min(decades)}"') or len(decades) == 1
     events = client.get(f"/timeline/{FIVE_AGO.year}/events").text
     assert "<html" not in events and f"<b>A wedding, {FIVE_AGO.year}</b>" in events and "5 photos" in events
     href = re.search(r'class="event-card" href="([^"]+)"', events).group(1).replace("&amp;", "&")

@@ -113,8 +113,9 @@ def _photos(con: sqlite3.Connection, out, head: dict) -> dict:
                for r in con.execute("""SELECT path, kind, place, event, year, month, day, hidden FROM folder
                                        WHERE source = 'user' ORDER BY path""")]
     place_of = _folder_places(con, {p["name"] for p in places})
-    placed_folders = [dict(r) for r in con.execute("""SELECT d.path, p.lat, p.lon, p.at FROM folder_place p
-                                                      JOIN folder d ON d.id = p.folder_id ORDER BY d.path""")]
+    placed_folders = [_clean(dict(r)) for r in con.execute("""SELECT d.path, p.lat, p.lon, p.name, p.at
+                                                             FROM folder_place p JOIN folder d ON d.id = p.folder_id
+                                                             ORDER BY d.path""")]
     told, told_of_photos = [], {}  # recorded stories: a person's (and their life events'), and each photo's
     for st in recorded.for_export(con):
         item = _clean({k: v for k, v in st.items() if k not in ("id", "image_id")})
@@ -181,7 +182,7 @@ _QUERIES = {  # each in image order, for _ByImage
                   FROM citation c LEFT JOIN event e ON e.id = c.event_id ORDER BY c.image_id, c.id""",
     "comments": """SELECT c.image_id, c.kind, c.text, c.at, c.edited_at, a.email, a.person_id AS by_person
                    FROM comment c LEFT JOIN account a ON a.id = c.account_id ORDER BY c.image_id, c.at, c.id""",
-    "placed": "SELECT image_id, lat, lon, at FROM image_place ORDER BY image_id",  # put on the map by hand
+    "placed": "SELECT image_id, lat, lon, name, at FROM image_place ORDER BY image_id",  # put on the map by hand
     "favorites": """SELECT f.image_id, a.email, a.person_id AS by_person FROM favourite f
                      LEFT JOIN account a ON a.id = f.account_id ORDER BY f.image_id, f.at, f.id""",
 }
@@ -247,7 +248,7 @@ def _photo(image, rows: dict, place_of: dict) -> dict:
         record["gps"] = {"lat": image["gps_lat"], "lon": image["gps_lon"]}
     if rows.get("placed"):  # put on the map by hand, which the map takes over its GPS
         p = rows["placed"][0]
-        record["placed"] = {"lat": p["lat"], "lon": p["lon"], "at": p["at"]}
+        record["placed"] = _clean({"lat": p["lat"], "lon": p["lon"], "name": p["name"], "at": p["at"]})
     # the place of the first of its folders that names one (the map takes the first folder's, if it names one)
     folders = sorted(f["folder_id"] for f in rows["files"] if not f["missing"])
     if place := next((place_of[f] for f in folders if f in place_of), None):

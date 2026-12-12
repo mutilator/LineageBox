@@ -3,7 +3,8 @@
 {% block main %}
 <h1>{% trans %}No photos yet{% endtrans %}</h1>
 {% if first_run %}
-{% include "_first_run.html" %}
+{#- open whatever its age: there is nothing else here yet #}
+{% with always_open = true %}{% include "_first_run.html" %}{% endwith %}
 {% else %}
 <p>{% trans %}Pick a folder to watch on the <a href="/settings#folders">Settings</a> page. LineageBox starts looking through it
 within a minute; the <a href="/status">Status</a> page shows how far it is.{% endtrans %}</p>

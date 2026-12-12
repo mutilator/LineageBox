@@ -51,6 +51,7 @@ ACCESS = {
     "/person/{person_id}/faces": MEMBER,
     "/person/{person_id}/life/{key}": MEMBER,
     "/person/{person_id}/portraits": MEMBER,
+    "/person/{person_id}/relatives": MEMBER,
     "/person/{person_id}/years": MEMBER,
     "/family": MEMBER,
     "/family/tree": MEMBER,
@@ -141,7 +142,12 @@ def _meaning(c, folder_id: int) -> dict:
 def timeline_page(request: Request, c=Depends(con)):
     years = catalog.timeline(c)
     peak = max((n for months in years.values() for n in months.values()), default=1)
-    return page(request, "timeline.html", years=years, peak=peak)
+    # the years by decade, the latest first, each with its photos: a century of them is a long list to scroll
+    decades: dict[int, list[int]] = {}
+    for y in sorted(years, reverse=True):
+        decades.setdefault(y // 10 * 10, []).append(y)
+    return page(request, "timeline.html", years=years, peak=peak,
+                decades=[(d, ys, sum(sum(years[y].values()) for y in ys)) for d, ys in decades.items()])
 
 
 @router.get("/timeline/{year}/events", response_class=HTMLResponse)
@@ -317,6 +323,9 @@ def image_page(request: Request, image_id: int, ctx: str = "", v=Depends(viewer)
     is_audio = img["media"] == "audio"  # a sound recording: played, transcribed, with no picture but its wave
     transcript = speech.for_page(c, image_id) if is_video or is_audio else None
     faces = [dict(f) for f in catalog.image_faces(c, image_id)]
+    for f in faces:  # how much of the photo each face takes: in a crowd the largest unnamed stay in view (image.html)
+        box = (f["x1"], f["y1"], f["x2"], f["y2"])
+        f["size"] = 0 if None in box else (box[2] - box[0]) * (box[3] - box[1])
     linked = [dict(p) for p in tagging.linked_people(c, image_id)]
     if v.limited:  # people from outside their part of the family are named, without a link
         on_faces = {f["person_id"] for f in faces}
@@ -514,7 +523,8 @@ def cleanup_faces_page(request: Request, show: str | None = None, pg: int = Quer
 @router.get("/person/{person_id}", response_class=HTMLResponse)
 def person_page(request: Request, person_id: int, select: bool = False, v=Depends(viewer), c=Depends(con)):
     """Someone's page: who they are and their family, their life story, and their life by age (life.py), whose
-    photos load a group at a time (person_photos). select: their photos can be ticked, to work on together."""
+    photos load a group at a time (person_photos). select: their photos can be ticked, to work on together. Their
+    family shows as cards with faces (covers), and what the page still lacks is asked about, recorded stories too."""
     p = catalog.person(c, person_id)
     if p is None:
         raise HTTPException(404, "No such person")
@@ -522,13 +532,20 @@ def person_page(request: Request, person_id: int, select: bool = False, v=Depend
     ego = family.me(c)
     timeline = life.life(c, person_id)
     found = events.for_person(c, person_id)
+    near, rest = family.direct_line(family.worked_out(g, person_id))
+    fam = family.links(g, person_id)
+    kin_ids = {k["id"] for part in ("parents", "partners", "siblings", "children") for k in fam[part]}
+    kin_ids |= {k for other in fam["others"] for k in other["ids"]}
     return page(request, "person.html", nav="people", person=p, timeline=timeline, select=select,
+                decades=life.by_decade(timeline.periods),
                 everything=[r["id"] for r in catalog.person_images(c, person_id)] if select else None,
                 photo_count=sum(x.photos for x in timeline.periods), portrait=life.portrait(c, person_id),
                 kept=people.why_kept(c, person_id) if v.admin else None,
                 ctx=f"person:{person_id}", auto_count=len(catalog.person_faces(c, person_id, "auto")),
                 confirmed_count=len(catalog.person_faces(c, person_id, "user")),
-                g=g, fam=family.links(g, person_id), theirs=family.worked_out(g, person_id), ego=ego,
+                g=g, fam=fam, covers=life.portraits(c, kin_ids), theirs=near, ego=ego,
+                story_count=len(stories.for_person(c, person_id)),
+                rest={"count": sum(len(kin) for _, kin in rest), "groups": [name for name, _ in rest]},
                 tree_root=family.tree_root(g, person_id),
                 kin=family.relations_to(g, ego).get(person_id) if ego else None,
                 suggested_sex=None if p["sex"] else family.suggested_sex(c, person_id),
@@ -555,6 +572,16 @@ def person_photos(request: Request, person_id: int, key: str, skip: int = Query(
     images, total = life.photos(c, person_id, key, skip)
     return page(request, "_life_photos.html", images=images, total=total, skip=skip, key=key, person_id=person_id,
                 ctx=f"person:{person_id}", per=life.PER_LOAD, select=select)
+
+
+@router.get("/person/{person_id}/relatives", response_class=HTMLResponse)
+def relatives(request: Request, person_id: int, c=Depends(con)):
+    """Everyone else in someone's family from their point of view (family.worked_out), by group: their page shows
+    the grandparents and grandchildren (family.direct_line), and loads the rest from here when asked."""
+    if catalog.person(c, person_id) is None:
+        raise HTTPException(404, "No such person")
+    g = family.load(c)
+    return page(request, "_relatives.html", g=g, theirs=family.direct_line(family.worked_out(g, person_id))[1])
 
 
 @router.get("/person/{person_id}/portraits", response_class=HTMLResponse)

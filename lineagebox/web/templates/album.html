@@ -10,7 +10,10 @@
 {% block title %}{{ album.name }}{% endblock %}
 {% block main %}
 {%- set cover_id = album.cover_id if album.cover_id in photos|map(attribute="id")|list else (photos[0].id if photos else none) %}
-<nav class="crumbs"><a href="/albums">{% trans %}Albums{% endtrans %}</a><span class="sep">/</span><h1>{{ album.name }}</h1></nav>
+<nav class="crumbs"><a href="/albums">{% trans %}Albums{% endtrans %}</a><span class="sep">/</span><h1>{{ album.name }}</h1>
+  {#- its name, its few words and its category are changed behind the pencil (its maker, or an admin) #}
+  {%- if mine %}<button type="button" class="link edit-pencil" data-toggle="#album-edit" aria-expanded="false" aria-controls="album-edit"
+    title="{{ _('Rename it, say a few words about it, or put it in a category') }}" aria-label="{{ _("Change the album's name, words and category") }}">✎</button>{% endif %}</nav>
 {% if album.about %}<p class="album-about">{{ album.about }}</p>{% endif %}
 <p class="meta">{% trans count=photos|length, photos=photos|length|number %}{{ photos }} photo{% pluralize %}{{ photos }} photos{% endtrans %}{% if slides and slides[0].span %} · {{ slides[0].span }}{% endif %}
   {%- if album.category %} · <a href="/albums?category={{ album.category|urlencode }}" title="{{ _('The albums in this category') }}">{{ album.category }}</a>{% endif %}
@@ -22,12 +25,10 @@
   {%- if slides %}<button type="button" class="primary" data-play="#slides" data-seconds="{{ seconds }}" data-key="p" data-key-label="{{ _('Play the slideshow') }}">{% trans %}▶ Play{% endtrans %}</button>
   <a class="button quiet" href="/music" title="{{ _('The music behind slideshows: add your own') }}">{% trans %}♪ Music{% endtrans %}</a>{% endif %}
   {%- if stops >= least %}<a class="button" href="/album/{{ album.id }}/journey">{% trans %}🗺 See the journey{% endtrans %}</a>{% endif %}
-  {%- if photos and mine %}<a class="button quiet" href="/map?place=album:{{ album.id }}" title="{{ _("Say where this album's photos were taken: one place for all of them") }}">{% trans %}Put them on the map{% endtrans %}</a>{% endif %}
   {%- if photos %}<a class="button quiet" href="/download/album/{{ album.id }}" download>{% trans %}Download all{% endtrans %}</a>{% endif %}
   {%- if mine %}
   {%- if photos|length > 1 %}<button type="button" class="quiet" data-api="/api/albums/{{ album.id }}/by-date"
           title="{{ _('The order a trip was traveled in, without dragging every photo') }}">{% trans %}Put in date order{% endtrans %}</button>{% endif %}
-  <button type="button" data-toggle="#album-edit" data-toggle-label="{{ _('Cancel') }}" aria-expanded="false" aria-controls="album-edit">{% trans %}Rename{% endtrans %}</button>
   <button type="button" class="quiet" data-api="/api/albums/{{ album.id }}/delete"
           data-confirm="{{ _('Delete the album %(name)s? Only the album goes: its photos stay where they are.', name=album.name) }}">{% trans %}Delete{% endtrans %}</button>
   {%- endif %}

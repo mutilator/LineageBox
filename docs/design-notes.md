@@ -469,6 +469,13 @@ the size but leaves country areas 30 km or more from any name; the list of those
 size. The nearest town wins, not the biggest near it: a village a kilometer away says more than a city twenty
 kilometers off. Under 10 km a photo is "in" the town, under 50 km "near" it, beyond that "60 km from" it.
 
+A village under 5,000 is still named after the town next to it, which is wrong for a trip that stayed in one and
+spent days in the other. So a place put on the map by hand keeps the name it was found by (a town of the list, or
+what OpenStreetMap called it, an address only its town: `image_place.name`), and a spot within 2 km of a named place,
+nearer to it than to any town of the list, is called by it (`HandPlaces.label`). The catalog's own list of places
+found online (`place`) isn't used for this: it holds what folders and family events wrote, cemeteries, churches,
+street addresses and counties among them, and a few found in the wrong country.
+
 **Other apps' names** come in below everything set here, once per photo, from the start of the file only (Pillow reads
 a file's headers, not its picture), so a library of tens of thousands is read in a few passes. A name's face is the
 one its box overlaps by a fifth or more of their combined area, or whose center each box holds: apps draw boxes from

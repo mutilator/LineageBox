@@ -1,9 +1,18 @@
 {#- The first steps on a new LineageBox (first_run.py), on an admin's Home (and the empty start page) until they are
     done: each ticked off from the catalog as it is done, the next one to do a link to where it is done. first_run:
-    first_run.checklist(), or none. -#}
+    first_run.checklist(), or none. Open in its first days (first_run.fresh), with nothing done yet (Home has nothing
+    else to show), or on the empty start page (always_open); after that one line (how many are done, a bar, the next
+    step) that opens the whole list on a click. -#}
 {%- if first_run %}
-<section class="first-run" id="first-run" aria-labeledby="first-run-title">
-  <h2 id="first-run-title">{% trans done=first_run.done, needed=first_run.needed %}Getting started <small>{{ done }} of {{ needed }} done</small>{% endtrans %}</h2>
+<details class="first-run" id="first-run"{% if always_open or first_run.fresh or not first_run.done %} open{% endif %}>
+  <summary class="first-run-bar">
+    <h2 id="first-run-title">{% trans done=first_run.done, needed=first_run.needed %}Getting started <small>{{ done }} of {{ needed }} done</small>{% endtrans %}</h2>
+    <span class="first-run-track" aria-hidden="true"><i style="width: {{ (first_run.done * 100 / first_run.needed)|round if first_run.needed else 0 }}%"></i></span>
+    {%- if first_run.next %}
+    <span class="first-run-next">{% trans title=first_run.next.title %}Next: {{ title }}{% endtrans %}</span>
+    {%- endif %}
+    <span class="first-run-toggle" aria-hidden="true"><span class="closed">{% trans %}Show the list{% endtrans %}</span><span class="opened">{% trans %}Hide{% endtrans %}</span></span>
+  </summary>
   <p class="meta">{% trans %}What makes a new LineageBox worth opening. Each step ticks itself off once it is done, however it was
     done; this list goes when they all are.{% endtrans %}</p>
   <ol class="first-steps">
@@ -26,5 +35,5 @@
     <button type="button" class="quiet" data-api="/api/first-run/hide" data-remove="#first-run"
             data-confirm="{{ _('Put this list away for good? Everything it points to is also on Settings, People and Family.') }}">{% trans %}Put this list away{% endtrans %}</button>
   </p>
-</section>
+</details>
 {%- endif %}

@@ -5,14 +5,21 @@ out from the catalog as it is now, so one done another way (the config file, a f
 command) is ticked too, and nothing is stored but the admin's choice to put the list away for good (HIDDEN).
 
 With family accounts off, inviting someone becomes turning them on when the family is ready: optional, so the list
-goes once the rest is done."""
+goes once the rest is done.
+
+For its first FRESH_DAYS the list is open on Home, every step in view; after that, with steps still to do, it folds to
+one line (how many are done, the next one) that opens again on a click: by then the admin has seen it, and Home is for
+the photos. Its first day is noted the first time it is shown (SINCE)."""
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
-from lineagebox import family, settings, telemetry
+from lineagebox import clock, family, settings, telemetry
 from lineagebox.config import Config
 
 HIDDEN = "first_run_hidden"  # the settings key: the list put away for good, by an admin
+SINCE = "first_run_since"  # the settings key: when the list was first shown (clock.now())
+FRESH_DAYS = 2  # the days it stays open, from then (the user's call, 2026-12-12: "the first day or two")
 # Name the largest groups: done once this many people have faces named, and no group still unnamed is larger than the
 # faces named as the last of them (so the people in the most photos are named first). A catalog the family has
 # worked on for a while has it done many times over: on one of 58,000 faces, 127 people were named and the largest
@@ -52,9 +59,10 @@ def steps(con: sqlite3.Connection, now: Config) -> list[Step]:
 
 
 def checklist(con: sqlite3.Connection, now: Config) -> dict | None:
-    """What Home shows: the steps, and how many of those that count are done; None once they all are, or once an
-    admin put the list away. All done is noted as put away, so a LineageBox past its first days (or one that had
-    them before this list) asks one setting instead of counting faces on every visit to Home."""
+    """What Home shows: the steps, how many of those that count are done, the next one to do, and whether the list
+    is still in its first days (fresh: shown open); None once they all are, or once an admin put the list away. All
+    done is noted as put away, so a LineageBox past its first days (or one that had them before this list) asks one
+    setting instead of counting faces on every visit to Home."""
     if settings.get(con, HIDDEN):
         return None
     found = steps(con, now)
@@ -62,7 +70,21 @@ def checklist(con: sqlite3.Connection, now: Config) -> dict | None:
     if all(s.done for s in needed):
         settings.put(con, HIDDEN, "done")
         return None
-    return {"steps": found, "done": sum(s.done for s in needed), "needed": len(needed)}
+    return {"steps": found, "done": sum(s.done for s in needed), "needed": len(needed),
+            "next": next((s for s in found if not s.done), None), "fresh": fresh(con)}
+
+
+def fresh(con: sqlite3.Connection) -> bool:
+    """Whether the list is in its first FRESH_DAYS, counted from the first time it was shown (noted then)."""
+    since = settings.get(con, SINCE)
+    if not since:
+        settings.put(con, SINCE, clock.now())
+        return True
+    try:
+        return clock.now_datetime() - datetime.fromisoformat(since) < timedelta(days=FRESH_DAYS)
+    except ValueError:  # not a time: started again
+        settings.put(con, SINCE, clock.now())
+        return True
 
 
 def hide(con: sqlite3.Connection) -> None:

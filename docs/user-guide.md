@@ -25,7 +25,9 @@ watched): the steps that make it worth opening, each a link to where it is done.
    you're ready**: optional, so the list doesn't wait for it.
 
 Each step ticks itself off from what is in the catalog, however it was done (the config file, a tree brought in), and
-the list goes once all of them are done. **Put this list away** hides it for good. Family members never see it.
+the list goes once all of them are done. For its first two days it is open in full; after that, while steps are
+left, it is one line at the top of Home (how many are done, a bar, and the next step), and **Show the list** opens it
+again. **Put this list away** hides it for good. Family members never see it.
 
 ### The menu
 
@@ -71,17 +73,19 @@ in this browser. Names, captions and what the family wrote stay as they were wri
 ### Printing
 
 A person's page and the Family page print as a page about the family: the top bar, buttons and boxes to type in are
-left out, filled-in details print as words, the folded panels (life story, family, life events, sources; everyone by
-relationship) print unfolded, and dark pages print light on white. For a book to keep, see the family book on a
+left out, filled-in details print as words, the folded panels (a person's files from another family tree; everyone
+by relationship) print unfolded, and dark pages print light on white. The ways to add to a person's page are left out. For a book to keep, see the family book on a
 person's page.
 
 ## People and the family tree
 
 ### Naming faces
 
-The **People** page lists everyone named, most photos first. **No photos**, beside the groups, picks out those no
-photo here shows: people in the family tree whose photos aren't in the library, people a reading or an import added,
-and names typed by mistake. They can be opened and edited like anyone else. **Name faces** at its top asks about the
+The **People** page lists everyone named, most photos first, with a box to find someone by name, group or
+relationship (**×** in it clears it). **No photos**, beside the box, picks out those no photo here shows: people in
+the family tree whose photos aren't in the library, people a reading or an import added, and names typed by mistake.
+They can be opened and edited like anyone else. **With photos** picks out the rest, and **All** shows everyone
+again. **Name faces** at its top asks about the
 faces still to name, one at a time: the face large, with the whole photo beside it (above it on a phone) and the face outlined. Recognition learns
 from the faces you name, so each answer helps it find the rest. (Of a video's faces of one person, it learns only
 from the clearest, since a video leaves several looks at the same person, some of them blurry.)
@@ -188,9 +192,12 @@ former** beside a partner says they no longer are. Children belong to both of a 
 step-family) relative to the person marked **This is me**. Those words work in search, too.
 
 - The **Family** page shows the family around one person, starting with you; click anyone to put them in the middle.
-  Below it, folded away, are everyone by relationship (point at a group to see who is in it, or click it to keep it
-  open), friends and pets, groups, and the people not placed yet. Each person's page lists their whole family from
-  their own point of view.
+  **View in classic family tree style** and **A book of this family** are at the top, beside who is in the middle.
+  Below the tree, folded away, are everyone by relationship (point at a group to see who is in it, or click it to keep it
+  open), friends and pets, groups, and the people not placed yet. Each person's page lists their family from their
+  own point of view: their grandparents and grandchildren below the parents and children entered, two generations
+  each way, and **The rest of the family** under them opens everyone else, each kind under its own heading
+  (great-grandparents, aunts and uncles, cousins, in-laws and so on).
 
   ![The Family page: 1 Read into the family tree, 2 click anyone to put them in the middle, 3 the classic tree, 4 a book of this family, 5 everyone by relationship, 6 family tree programs, to export or bring in a tree](screenshots/family-page.webp)
 
@@ -215,9 +222,10 @@ step-family) relative to the person marked **This is me**. Those words work in s
   ![The classic tree: a click on a grandfather who married in brings his own family's tree, and a click on a grandson brings him to the middle](screenshots/family-tree-clicks.webp)
 - **Life events** (births, weddings, moves, graduations, adoption, bar and bat mitzvahs, censuses, probate and more,
   as GEDCOM 7 has them) are on each person's page, with dates as exact as you know them ("about 1950"). For a job, a
-  religion, a title and the like, **What** says which.
+  religion, a title and the like, **What** says which. The kinds to add start with **Born**, **Died** and **Married**
+  (with a partner), then list every kind from A to Z.
 - **Adopted or fostered:** add someone as an adopted son, a foster daughter, an adoptive mother and so on, or change
-  **by birth** beside a parent or child on their page. Relationships say so ("adoptive mother", "birth mother",
+  **by birth** under **⋯** on a parent's or child's card on their page. Relationships say so ("adoptive mother", "birth mother",
   "adopted son", "foster brother"), and search finds those words. Adoption makes family as birth does (an adoptive
   mother's mother is a grandmother, an adopted son is among the sons); a foster family is family through the foster
   link only ("foster grandmother"). A child can have two birth parents and two adoptive ones, and foster parents
@@ -274,7 +282,8 @@ step-family) relative to the person marked **This is me**. Those words work in s
   put them on the map. Its photos are looked for in your photo folders by file name: one found has the person added
   to it (or, for a record, cites them); one not found is listed on the person's page, under **Files another family
   tree names**, so you can copy it in.
-- **Read into the family tree** (at the top of the Family page, or a document photo's page) takes an obituary, a
+- **Read into the family tree** (near the foot of the Family page, above family tree programs, or on a document
+  photo's page) takes an obituary, a
   wedding or birth announcement, a letter or notes, pasted in or as photos, and the AI lists what it would add: new
   people, other names, life events, parents, partners. Each change is a box to tick. People already in the tree are
   found through their relatives ("his wife Kathy" is the wife the tree has, whatever her first name there), and you
@@ -287,7 +296,7 @@ step-family) relative to the person marked **This is me**. Those words work in s
 
   ![An obituary read into the tree: 1 who each person named is in the tree, 2 the changes for them, ticked, to untick any that are wrong, 3 Make the ticked changes](screenshots/read-into-tree.png)
 
-- **Remove** (at the bottom of a person's page, for admins) takes someone out of the catalog: added by mistake, or a
+- **Remove** (under **Edit** at the top of a person's page, for admins) takes someone out of the catalog: added by mistake, or a
   name you don't want any more. Every face named as them loses the name and goes back to the unnamed faces
   (Cleanup → Confirm faces), where it can be grouped, recognized or named as whoever it is; their family links, life
   events and other names go with them. Someone with an account stays until the account is removed. For a few faces
@@ -295,12 +304,23 @@ step-family) relative to the person marked **This is me**. Those words work in s
 
 ### A person's page
 
-Each person's page tells their life:
+Each person's page tells their life, and asks for what it lacks:
 
-- **Their portrait**, at the top: click it (or **Choose the portrait**) to pick, from the faces named as them, the one
+- **+ Add to …'s page**, beside their name, lists every way to add to it: their life story, a life event, birth and
+  death, another name, a group, the portrait, a relative or friend, a recorded story, a source, and for admins the
+  notes. Those already there are ticked. Each opens its form in its place on the page; **Cancel** puts it away.
+- **Questions** under their details ask for the few things the page lacks most, most useful first: when they were
+  born, who their parents were, where they were born, when they died, their life story, when an event with no date
+  was, a recorded story, a source, their portrait. **more ways to add…** opens the list above.
+- **Who they are**, at the top: their years beside their name, then when and where they were born and died, their
+  name as family tree programs get it, their other names, groups and sex, in words, with how many photos they're in.
+  **✎ Edit**, under them, shows the boxes to change all of that in their place, and to rename them; for admins, to
+  merge them into someone else or remove them too. Their keys (`b` birth date, `n` rename and so on) open it.
+  **Done** closes it.
+- **Their portrait**, beside it: click it (or **Choose the portrait**) to pick, from the faces named as them, the one
   People, the Family page, the tree and exports show: their clearest faces, or a year's. On any photo of them, **☆
   portrait** beside their name makes that face it. Until you choose one, it is their clearest named face.
-- **Through the years**, beside the portrait: their face a year at a time, each photo lined up on the eyes and fading
+- **Through the years**, beside **Edit**: their face a year at a time, each photo lined up on the eyes and fading
   into the next. Press **Play** (or `p`), step with ‹ › or the arrow keys (or swipe the face on a phone), or pick a
   year in the strip under it; **Speed** sets how long each year shows, and with a birth date each year says how old
   they were. **Every photo** takes their clearest face each year from any photo (large, facing the camera, sharp,
@@ -308,14 +328,21 @@ Each person's page tells their life:
   tagged portrait, selfie or headshot, with nobody else as near the camera: fewer years, but one follows on from the
   next more smoothly. **Another from this year** shows that year's next clearest face, and the browser remembers it.
   Photos with no date of their own, or dated across more than two years, are left out.
-- **Life story**: what the family knows of their life, in your own words. Anyone in the family who can see them can
-  write or change it, and an admin can undo it on Cleanup → Recent changes. **Notes**, under it, hold where things
-  came from: what reading an obituary added, notes from another family tree.
-- **Family and relationships**, **Life events**, **Sources** and **Documents**, as above.
+- **Life story**: what the family knows of their life, in your own words, shown once there is one. Anyone in the
+  family who can see them can write or change it, and an admin can undo it on Cleanup → Recent changes. **Notes**,
+  under it, hold where things came from: what reading an obituary added, notes from another family tree.
+- **Family**: their parents, then them with their partners and their brothers and sisters, then their children, as
+  cards with their faces; click one to open their page. **⋯** on a card changes how they're linked: by birth, adopted
+  or foster, a former partner or the one now, the other parent of a child, or not related this way. A parent not
+  entered yet is an empty box: click it to add them. Beside them on a wide screen, **Also in the family** has the
+  grandparents and grandchildren worked out from these, and the rest of the family when asked.
 - **Life, by age**: their life events (with the documents and sources that bear each out) and their photos, grouped
   by how old they were, from their first year on, with photos from before they were born or after they died, and
-  those with no date, apart. Open a group to see its photos; someone with only a few photos has them all open.
-  Without a birth date, the groups are years.
+  those with no date, apart. They come ten years at a time (ages 20 to 29, or the 1940s), the years side by side, each
+  as wide as its photos need. Open a group to see its photos; someone with only a few photos has them all open.
+  Without a birth date, the groups are years. **✎** beside an event changes or removes it there; events with no date
+  yet are listed at the end, under **No date yet**. **+ Add a life event** is beside the heading.
+- **Stories**, **Sources** and **Documents**, as above: stories and sources show once there is one.
 
 Keys on a person's page: `b` birth date, `e` add a life event, `1`–`9` change one, `r` add a relative, `l` write the
 life story, `u` add a source.
@@ -469,15 +496,19 @@ else, finds only the photos they can see, and suggests only the people, places a
 
   ![What this folder means, open on a folder's page: its place, occasion, date and names as its name was read, each a box to put right](screenshots/folder-meaning.png)
 
-- **Timeline** shows every year with photos, each with its events: its biggest days of photos, named by what they
-  were (a wedding, a birthday, the event a folder is named for) or by their dates. The two latest years show theirs;
-  point at another, or press **Events** beside it, to see its events, and click one to see its photos. Its bars show January to December, so busy
-  and quiet months stand out.
+- **Timeline** shows every year with photos, the latest first, by decade: the buttons at the top jump to a decade,
+  and the months' names stay in view above the bars as you scroll. Each year's bars show January to December, so busy
+  and quiet months stand out. Click a year to see its photos. Point at it, or press **Events** beside it, to see its
+  events: its biggest days of photos, named by what they were (a wedding, a birthday, the event a folder is named for)
+  or by their dates. Click one to see its photos.
 - **Map** shows where photos were taken, from their GPS or from a place in their folder's name, along with family
   events that have a place. A slider with two ends picks the years shown, from one to the other; a year's bar picks
   that year alone, and shift-clicking another takes in the years between. Photos with GPS are named after the nearest
   town (Springfield, near Springfield, or 60 km from it), from a list of towns that comes with LineageBox, so nothing
   is looked up online for them. See [Putting photos on the map](#putting-photos-on-the-map) for photos with no place.
+  **How the map works**, beside its name, says how to read it. The box at the map's top right says what each color
+  is and turns each on or off (photos by where their place came from, family events, journeys); on a phone it is
+  folded into **Layers**, to leave the map room.
 - **Tags** lists every keyword the AI or you have given, with photo counts and a filter box. A tag's page shows its
   photos and the tags most often given with it. For admins, **Rename, merge or remove this tag** on a tag's page
   changes it across the whole library:
@@ -522,8 +553,14 @@ opens the photo, and ↗ still opens it in a new tab. On a phone or tablet, hold
   the wheel; **⛶** (or **v**) shows only the photo.
 - The faces found on the photo are outlined on it, with their names; click or tap one to name it, or to fix its name.
   **☺ Faces** (or **f**) hides the outlines.
+- **The side panel** starts with when and where it was taken (**Change the date** under them), then its caption, the
+  people in it, the AI's description, and comments and stories; similar photos, albums, details, the files and tools
+  come after. **People** says how many faces are still unnamed, and shows each one, ready to name. In a crowd, more
+  than six unnamed faces, the three largest are shown and the rest are folded under **N more unnamed faces**; a click
+  on one of them on the photo opens it.
 - **The caption** is the family's own words for the photo: who, where, the occasion. Anyone who can see the photo can
-  write it or change it, and it shows above the AI's description, in search and on the photo's slide in a tour.
+  write it (**+ Add a caption**) or change it, and it shows above the AI's description, in search and on the photo's
+  slide in a tour.
   **Comments** go under it ("I remember this day"); whoever wrote one, or an admin, can change it or take it away.
 - **♡** at the top (or **h**) makes the photo one of your favorites: tours pick it before others like it, and
   memories show it. **Albums**, near the foot, lists the albums it is in and adds it to one.
@@ -542,7 +579,7 @@ opens the photo, and ↗ still opens it in a new tab. On a phone or tablet, hold
   shows puts it back). **+ tag** adds one.
 - **Someone else here?** adds a person whose face wasn't found.
 - **Look for faces again** looks more closely, for small faces in group photos.
-- **Describe again**, under the AI's description, has the AI look at the photo again and write a new description. The
+- **Describe again…**, under the AI's description, has the AI look at the photo again and write a new description. The
   worker does it soon, or in the hours the AI may work (**Settings → Schedule**); Status shows how many are waiting.
   The caption, and the tags people gave or took off, stay as they are. Admins may name another AI model in the box
   beside it, from those Ollama has, to try a better one on a photo the usual one got wrong ([Ollama](ollama.md#describing-again)).
@@ -598,6 +635,12 @@ middle of the map**.
   Nominatim, only when you press it. If OpenStreetMap knows the street but not the house number, the pin goes on the
   street: drag it to the house. An admin can turn this off in Settings → Map; the rest needs nothing from the internet.
 
+A place found by its name keeps that name: photos put at a village too small for the list are called by it, not by
+the nearest bigger town, and those put at an address by its town (not its street). Dragging the pin to the very spot
+keeps the name; a click somewhere else is a spot of its own, called by its nearest town. Photos placed by a click, or
+by their GPS, within 2 km of a place someone named, and nearer to it than to any town in the list, are called by that
+name too, so a trip's photos clicked onto the map follow the one put there by name.
+
 ![Putting a photo on the map: finding a town, dragging the pin to the spot, and Save this place](screenshots/put-on-map.webp)
 
 A trip from place to place is a **journey**: put its photos in an album, in the order you traveled, and the album
@@ -608,8 +651,8 @@ its stops and a way into it. Picking years leaves the journeys with a photo from
 **Many photos at once.** Most photos have no GPS, so places are usually given by hand. Tick photos on any page of
 photos — a folder, a year, a search, a tag, a person — and press **Put N on the map** in the bar at the foot:
 the map opens and asks for one place for all of them. **Select all** first places a whole folder's or a whole
-search's photos in one go. An album of your own has **Put them on the map** at the top, which does the same for every
-photo in it; its **Select photos** places some of them. One **Undo** in the message takes the lot back. A place given this way wins over the photos' own GPS and
+search's photos in one go; on an album, **Select photos** and then **Select all** places every photo in it. One
+**Undo** in the message takes the lot back. A place given this way wins over the photos' own GPS and
 over a place one of them was given before, so it is also the way to put a batch right.
 
 Which place a photo shows: one put there by hand wins (a phone's GPS can be wrong), then the camera's GPS, then the
@@ -922,8 +965,8 @@ it. They are listed on **Albums** (under Tours).
 - In your own album, drag the photos into order (on a phone or tablet, rest a finger on a photo a moment, then drag
   it; or use ↑ and ↓, also with the keyboard). Held near the top or bottom of the window, a photo scrolls the page,
   and Esc puts it back. Press ★ on the one to be its cover, type a caption under a photo and press Enter, and press ×
-  to take a photo out (it stays in your photos; **Undo** puts it back). **Rename** also takes a few words about the
-  album, and its **Category**.
+  to take a photo out (it stays in your photos; **Undo** puts it back). **✎**, beside the album's name at the top,
+  renames it and takes a few words about the album, and its **Category**.
 
   ![An album: a photo dragged to the front, made the cover with the star, and given a caption, then Enter](screenshots/album-arrange.webp)
 
@@ -944,7 +987,8 @@ it. They are listed on **Albums** (under Tours).
   select photos, **Tick them** beside each count ticks just those, ready for **Put N on the map** or a date in the
   bar at the foot. In your own album the ⚠ marks follow the photos as you drag them into place. Your browser keeps
   showing places and dates on every album until **Hide places and dates**.
-- **Categories.** Give an album a **Category** under **Rename** (Vacations, Holidays, School: your own words), and
+- **Categories.** Give an album a **Category** under **✎** beside its name (Vacations, Holidays, School: your own
+  words), and
   **Albums** gets a button for each category: press one to see only its albums, **No category** for those not given
   one yet, and **All** for every album again. Typing a category another album has offers it, so they stay one. A new
   album made while one category is showing is in it, and those you share an album with see its category too.
@@ -1017,7 +1061,10 @@ you say otherwise.
 - **The stops** are the places, in the album's order: photos taken near one another, one after another in the album,
   are one stop. Going back at the end to the place you set out from is a stop of its own, as it was a day of its own.
 - **Places this close are one stop** changes how near counts as the same place: **5 km** keeps neighboring towns
-  apart, **25 km** is the usual, **100 km** makes a day's drive one stop.
+  apart, **25 km** is the usual, **100 km** makes a day's drive one stop. An album whose photos were all taken within
+  25 km of one another (a week staying in one town, with days out in the next) is read at 5 km to begin with, so it
+  still draws a journey.
+- **A stop's name** is the place its photos were put at by name, else the nearest town.
 - **Follow the journey** runs a light along the line, waiting at each place and lighting it up in the list below;
   press it again to stop. A computer or phone set to show less movement leaves the line still until you press it.
 - **A numbered pin**, or a stop's name under the map, shows that stop's photos. Each stop says how far it is from the
@@ -1034,6 +1081,9 @@ you say otherwise.
 - **A place in the wrong spot**, or one photo off on its own in the middle of the trip, is usually a photo whose
   place came from its folder rather than from itself. Open it and **Put it on the map** to say where it really was.
 - **A stop that should be two** (or two that should be one): try another **Places this close are one stop**.
+- **A stop called after the wrong town**: the list of towns that comes with LineageBox has none under 5,000 people,
+  so a spot in a village is called after the nearest bigger town. Put one of its photos on the map by the village's
+  name (**Find a place**, then **Look it up on OpenStreetMap**), and the photos within 2 km of it take that name too.
 - **Stops in the wrong order**: the album's order is the journey's order. Press **Put in date order** on the album's
   page, or drag the photos into place. **Show places and dates** on the album marks with ⚠ each photo dated before the
   one ahead of it.
@@ -1048,7 +1098,12 @@ photo from its page. **Empty the Removed folder** is the only thing in LineageBo
 delete files from a Removed folder yourself, over the share: the worker notices on its next check and forgets them, so
 the storage on Status stops counting the room they took and they are no longer offered to be put back.
 
-**Private papers** comes first, on its own: photos that look like identity cards (a driver's license, a
+Its cards come under **Loading** while their numbers are worked out, a few seconds each on a big library, and each
+then moves to **Needs attention**, when it has something to look at, or to **No issues**, so the page doesn't shift
+under you as they come. **Recent changes**, **Kept** and **Removed** are lists of what was done, not work to do, so
+they are always under No issues.
+
+**Private papers** comes first: photos that look like identity cards (a driver's license, a
 passport, a Social Security card), bank and credit cards, checks, tax forms, insurance cards, health records, or the
 birth and marriage certificates of people still living. Family members shouldn't see these, but a family member sees
 any photo with someone they see named in it, so a driver's license whose face is recognized is seen by that person's

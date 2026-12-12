@@ -56,6 +56,69 @@ def test_a_photo_put_on_the_map_by_hand_and_undone(con, cfg, placed):
     assert home.post(f"/api/images/{photo}/place", json={"lat": 91, "lon": 0}, headers=APP).status_code == 400
 
 
+COOPERSTOWN = (42.7006, -74.9243)  # a village of 1,800: not in the town list, and 30 km from Oneonta, which is
+
+
+def test_a_place_found_by_name_keeps_its_name(con, cfg, placed):
+    """A village too small for the town list, found by its name, is what its photos are called, not the nearest
+    bigger town; a spot clicked next to it is called by it too, and a spot clicked elsewhere by its town."""
+    home = TestClient(webapp.create_app(cfg), client=LAN)
+    own, none, gps = placed["own.jpg"], placed["none.jpg"], placed["gps.jpg"]
+    assert towns.label(*COOPERSTOWN).startswith("near Oneonta")  # what it was called before
+    r = home.post(f"/api/images/{own}/place", headers=APP,
+                  json={"lat": COOPERSTOWN[0], "lon": COOPERSTOWN[1], "name": "  Cooperstown,\t New York "})
+    assert r.status_code == 200, r.text
+    assert r.json()["label"] == "Cooperstown, New York"
+    name_of = lambda i: con.execute("SELECT name FROM image_place WHERE image_id = ?", (i,)).fetchone()[0]  # noqa: E731
+    assert name_of(own) == "Cooperstown, New York"
+    assert "Cooperstown, New York" in home.get(f"/image/{own}").text
+    target = home.get("/api/places/target", params={"kind": "image", "id": own}).json()
+    assert target["called"] == "Cooperstown, New York" and target["label"] == "Cooperstown, New York"
+    # clicked 400 m away: called by the place someone named, which is nearer than any town of the list
+    r = home.post(f"/api/images/{none}/place", json={"lat": 42.7040, "lon": -74.9220}, headers=APP)
+    assert r.json()["label"] == "Cooperstown, New York"
+    assert name_of(none) == ""
+    shown = {p["name"] for p in home.get("/api/map").json()["places"]}
+    assert "Cooperstown, New York" in shown and any(n.startswith("Springfield") for n in shown)  # its GPS: as before
+    # several photos at once, by name, and the message says it
+    r = home.post("/api/selection/place", headers=APP,
+                  json={"image_ids": [own, gps], "lat": 42.5906, "lon": -74.9449, "name": "Milford, New York"})
+    assert r.json()["message"] == "Saved 2 photos at Milford, New York."
+    assert home.post(f"/api/changes/{r.json()['undo']}/undo-own", headers=APP).status_code == 200
+    assert name_of(own) == "Cooperstown, New York"
+    assert con.execute("SELECT 1 FROM image_place WHERE image_id = ?", (gps,)).fetchone() is None
+    # moved by a click, it is a spot of its own: its town names it
+    home.post(f"/api/images/{own}/place", json={"lat": 39.80, "lon": -89.64}, headers=APP)
+    assert places.photo_place(con, own, catalog.image(con, own))["label"].startswith("Springfield, Illinois")
+    too_long = "x" * (places.NAME_MOST * 2 + 1)
+    assert home.post(f"/api/images/{own}/place", json={"lat": 1, "lon": 1, "name": too_long},
+                     headers=APP).status_code == 400
+
+
+def test_a_town_nearer_than_a_named_place_names_the_spot(con, placed):
+    oneonta = (42.453, -75.064)
+    places.place_photo(con, placed["own.jpg"], oneonta[0] + 0.012, oneonta[1], name="Neahwa Park")  # 1.3 km north
+    hand = places.HandPlaces(con)
+    assert hand.label(oneonta[0] + 0.015, oneonta[1]) == "Neahwa Park"  # nearer the park than the town's center
+    assert hand.label(*oneonta).startswith("Oneonta, New York")  # at the town's center: the town
+    assert hand.label(oneonta[0] + 0.012, oneonta[1] + 0.05).startswith("Oneonta")  # 4 km off: too far to be in it
+
+
+def test_what_a_place_openstreetmap_found_is_called():
+    def called(name, kind, **parts):
+        return places._called({"name": name, "addresstype": kind, "address": parts})
+    us = {"state": "Tennessee", "country": "United States"}
+    assert called("Cooperstown", "village", village="Cooperstown", state="New York") == "Cooperstown, New York"
+    assert called("", "place", house_number="12", road="Elm Street", city="Springfield", **us) == (
+        "Springfield, Tennessee")
+    assert called("Elm Street", "road", road="Elm Street", town="Maryville", **us) == "Maryville, Tennessee"
+    assert called("Riverside Park", "leisure", town="Maryville", **us) == "Riverside Park, Maryville"
+    assert called("Smoky Lake", "natural", **us) == "Smoky Lake, Tennessee"
+    assert called("Tennessee", "state", **us) == "Tennessee, United States"
+    assert places._called({"name": "Somewhere"}) == "Somewhere"  # no address in parts: its name alone
+    assert places._called({"display_name": "1, Road"}) == ""  # nothing to call it by: its town will
+
+
 def test_which_place_wins(con, cfg, placed):
     gps, none, own = (placed[n] for n in ("gps.jpg", "none.jpg", "own.jpg"))
     where = lambda i: places.photo_place(con, i, catalog.image(con, i))  # noqa: E731
@@ -176,7 +239,8 @@ def test_many_photos_put_on_the_map_at_once(con, cfg, placed):
 
 
 def test_an_album_is_a_target_for_the_map(con, cfg, placed):
-    """The album's page sends the map its photos, and the map saves one place for all of them."""
+    """An album is a target for the map, which saves one place for all of its photos. Its page no longer has a button
+    for it (2026-12-12, the user's call): Select photos, Select all, then Put them on the map does the same."""
     album_id = albums.create(con, "A day out", None)
     albums.add(con, album_id, [placed["none.jpg"], placed["own.jpg"]])
     con.commit()
@@ -184,7 +248,9 @@ def test_an_album_is_a_target_for_the_map(con, cfg, placed):
     target = home.get(f"/api/places/target?kind=album&id={album_id}").json()
     assert target["ids"] == [placed["none.jpg"], placed["own.jpg"]] and "2 photos" in target["title"]
     assert target["back"] == f"/album/{album_id}" and target["sha"]
-    assert "/map?place=album:" in home.get(f"/album/{album_id}").text
+    page = home.get(f"/album/{album_id}").text
+    assert "/map?place=album:" not in page and "data-place-ticked" in home.get(f"/album/{album_id}?select=1").text
+    assert 'class="link edit-pencil" data-toggle="#album-edit"' in page and ">Rename</button>" not in page
     assert home.get("/api/places/target?kind=album&id=9999").status_code == 404
 
 
@@ -240,14 +306,20 @@ def test_an_address_is_looked_up_only_when_asked(con, cfg, nominatim):
     # pressed: what was typed goes, and only from the app's own script
     assert home.get("/api/places/address", params={"q": "12 Elm St, Springfield, IL"}).status_code == 403
     answers["Elm St, Springfield, IL"] = [{"lat": "39.79", "lon": "-89.65", "display_name": "Elm Street, Springfield",
-                                           "boundingbox": ["39.78", "39.80", "-89.66", "-89.64"]}]
+                                           "boundingbox": ["39.78", "39.80", "-89.66", "-89.64"], "name": "Elm Street",
+                                           "addresstype": "road",
+                                           "address": {"road": "Elm Street", "city": "Springfield",
+                                                       "state": "Illinois", "country": "United States"}}]
     r = home.get("/api/places/address", params={"q": " 12 Elm St,  Springfield, IL "}, headers=APP)
     assert r.status_code == 200, r.text
-    # it hadn't the house number: the street, and the pin there to drag to the house
-    assert r.json() == {"street": True, "places": [{"name": "Elm Street, Springfield", "lat": 39.79, "lon": -89.65,
-                                                    "box": [39.78, -89.66, 39.80, -89.64]}]}
+    # it hadn't the house number: the street, and the pin there to drag to the house; photos put there are called by
+    # the street's town, not the street
+    assert r.json() == {"street": True, "places": [{
+        "name": "Elm Street, Springfield", "called": "Springfield, Illinois", "lat": 39.79, "lon": -89.65,
+        "box": [39.78, -89.66, 39.80, -89.64]}]}
     assert [q.url.params["q"] for q in asked] == ["12 Elm St, Springfield, IL", "Elm St, Springfield, IL"]
-    assert set(asked[0].url.params) == {"q", "format", "limit"} and "LineageBox" in asked[0].headers["user-agent"]
+    assert set(asked[0].url.params) == {"q", "format", "limit", "addressdetails"}
+    assert "LineageBox" in asked[0].headers["user-agent"]
     home.get("/api/places/address", params={"q": "12 elm st, springfield, il"}, headers=APP)
     assert len(asked) == 2  # each answer kept: the same address isn't asked again
     nothing = home.get("/api/places/address", params={"q": "Nowhere Lane"}, headers=APP).json()

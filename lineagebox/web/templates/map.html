@@ -6,11 +6,26 @@
 <script src="/static/map.js?v={{ static_version }}" defer></script>
 {% endblock %}
 {% block main %}
-<h1>{% trans %}Map{% endtrans %}</h1>
-<p class="meta">{% trans %}Where the photos were taken (where someone put them, their GPS, else their folder's place), and where family
-events happened (from Life events). Pick the years to see below, by dragging either end of the slider or clicking a
-year's bar (shift-click another to take in the years between); the bars are photos per year, darker where the camera
-or the folder says when, lighter where only the file's time does.{% endtrans %}</p>
+{#- the heading, and how the map works folded beside it: the map itself is what is wanted, most of all on a phone #}
+<header class="map-header">
+  <h1>{% trans %}Map{% endtrans %}</h1>
+  <details class="map-help">
+    <summary class="quiet-trigger">{% trans %}How the map works{% endtrans %}</summary>
+    <div class="map-help-body">
+      <p class="hint">{% trans %}Where the photos were taken (where someone put them, their GPS, else their folder's place), and where family
+      events happened (from Life events). Pick the years to see below, by dragging either end of the slider or clicking a
+      year's bar (shift-click another to take in the years between); the bars are photos per year, darker where the camera
+      or the folder says when, lighter where only the file's time does.{% endtrans %}</p>
+      <p class="hint">{% trans %}Circles are bigger for more photos; click one for its photos. Tick or untick what to show in the box
+      at the map's top right (Layers, on a phone). To put a photo on the map yourself, open it and pick “Put it on the map”
+      in its Details.{% endtrans %}
+      {%- if not cfg.places_lookup %} {% trans %}Places named in folders and life events show once <a href="/settings#map">finding them
+      with OpenStreetMap</a> is on.{% endtrans %}{% endif %}</p>
+      <p class="hint">{% trans %}A trip from place to place is a journey: put its photos in <a href="/albums">an album</a>, in
+      the order you traveled, and the album draws the way you went on a map of its own, stop by stop.{% endtrans %}</p>
+    </div>
+  </details>
+</header>
 {#- Placing a photo, or for an admin a folder, by hand (/map?place=image:12 or /map?place=folder:3, from its page):
     map.js fills this in and shows it. A pin is put down by clicking the map, by finding a town, coordinates or (with
     data-address, places_search) an address, or (from the keyboard) in the middle of the map, then dragged to the spot. #}
@@ -38,25 +53,21 @@ or the folder says when, lighter where only the file's time does.{% endtrans %}<
       <a id="placing-back" href="/map">{% trans %}Back{% endtrans %}</a></p>
   </div>
 </section>
-<div class="map-years" id="years" aria-label="{{ _('Photos per year') }}"></div>
 {#- the years shown: from one end of the slider to the other (map.js), all of them to begin with #}
-<p class="year-pick">
-  <span class="year-range" id="year-range">
-    <input type="range" id="year-from" min="1900" max="2030" step="1" value="1900" aria-label="{{ _('First year') }}" data-key="y" data-key-label="{{ _('Pick the years: ← → move the first, Tab then ← → the last') }}">
-    <input type="range" id="year-to" min="1900" max="2030" step="1" value="2030" aria-label="{{ _('Last year') }}">
-  </span>
-  <b id="year-label">{% trans %}All years{% endtrans %}</b>
-  <button type="button" id="all-years" class="quiet" data-key="a">{% trans %}All years{% endtrans %}</button>
-  <span class="hint inline" id="map-note"></span>
-</p>
+<section class="map-controls" aria-label="{{ _('The years shown') }}">
+  <div class="map-years" id="years" aria-label="{{ _('Photos per year') }}"></div>
+  <p class="year-pick">
+    <span class="year-range" id="year-range">
+      <input type="range" id="year-from" min="1900" max="2030" step="1" value="1900" aria-label="{{ _('First year') }}" data-key="y" data-key-label="{{ _('Pick the years: ← → move the first, Tab then ← → the last') }}">
+      <input type="range" id="year-to" min="1900" max="2030" step="1" value="2030" aria-label="{{ _('Last year') }}">
+    </span>
+    <b id="year-label">{% trans %}All years{% endtrans %}</b>
+    <button type="button" id="all-years" class="quiet" data-key="a">{% trans %}All years{% endtrans %}</button>
+    <span class="hint inline" id="map-note"></span>
+  </p>
+</section>
 <div id="map" data-tiles="{{ cfg.map_tiles }}" data-attribution="{{ cfg.map_attribution }}"{% if viewer.admin %} data-admin{% endif %}></div>
-<p class="hint">{% trans %}Circles are bigger for more photos; click one for its photos. Tick or untick what to show in the box
-  at the map's top right. To put a photo on the map yourself, open it and pick “Put it on the map” in its Details.{% endtrans %}
-  {%- if not cfg.places_lookup %} {% trans %}Places named in folders and life events show once <a href="/settings#map">finding them
-  with OpenStreetMap</a> is on.{% endtrans %}{% endif %}</p>
-<p class="hint">{% trans %}A trip from place to place is a journey: put its photos in <a href="/albums">an album</a>, in
-  the order you traveled, and the album draws the way you went on a map of its own, stop by stop.{% endtrans %}</p>
-<p class="hint">{% trans %}Town names for photos with GPS: <a href="https://www.geonames.org/" target="_blank"
+<p class="hint map-credit">{% trans %}Town names for photos with GPS: <a href="https://www.geonames.org/" target="_blank"
   rel="noopener">GeoNames</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY
   4.0</a>. The list of towns comes with LineageBox, so naming places sends nothing anywhere.{% endtrans %}
   {%- if cfg.places_search %} {% trans %}While putting photos on the map, an address is sent to OpenStreetMap only when

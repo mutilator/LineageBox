@@ -357,6 +357,35 @@ def test_looking_for_faces_again(lib, cfg, monkeypatch):
     assert f'id="f{hidden}"' not in client.get(f"/image/{o[1]}").text
 
 
+def test_a_photos_unnamed_faces_are_in_sight_and_only_a_crowd_folds_but_its_largest(lib, cfg):
+    """A photo's page shows at once that faces are unnamed (the user's call, 2026-12-12): People counts them and each
+    has its box to name it. Only a crowd's, more than six, fold away, all but the three largest."""
+    con = lib
+    photo = image(con, rel("Owen", "o0.jpg"))
+
+    def face(size):
+        return con.execute("""INSERT INTO face(image_id, x1, y1, x2, y2, det_score, quality, embedding)
+                              VALUES (?, 0, 0, ?, ?, 0.9, 22, ?)""",
+                           (photo, size, size, unit(RNG.standard_normal(DIM)).tobytes())).lastrowid
+
+    owen, few = face(0.5), [face(0.1), face(0.2)]
+    con.commit()
+    people.name_faces(con, [owen], "Owen")
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    page = client.get(f"/image/{photo}").text
+    assert '<small class="unnamed-count">2 unnamed</small>' in page and 'class="unnamed-faces"' not in page
+    assert f'<div class="face-row named-row" id="f{owen}">' in page
+    assert all(f'<div class="face-row unnamed-row" id="f{f}">' in page for f in few)
+    crowd = few + [face(size) for size in (0.05, 0.3, 0.06, 0.07, 0.4, 0.08)]  # eight unnamed: a crowd
+    con.commit()
+    page = client.get(f"/image/{photo}").text
+    fold = page.index('<details class="unnamed-faces">')
+    assert '<small class="unnamed-count">8 unnamed</small>' in page and "5 more unnamed faces" in page[fold:]
+    largest = {crowd[i] for i in (1, 3, 6)}  # 0.2, 0.3 and 0.4 wide
+    assert all(page.index(f'id="f{f}"') < fold for f in largest)
+    assert all(page.index(f'id="f{f}"') > fold for f in set(crowd) - largest)
+
+
 def test_people_page_shows_30_at_a_time(con, cfg):
     scan(con, cfg)
     ingest(con, cfg)

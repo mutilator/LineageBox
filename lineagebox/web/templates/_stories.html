@@ -3,7 +3,7 @@
     needs a secure address (https, or the machine itself); the file box works everywhere, and on a phone it opens its
     recorder (app.js, data-story-form). -#}
 {%- set event_label = dict(about.events or []) %}
-<section class="stories" id="stories">
+<section class="stories{% if not stories %} none{% endif %}" id="stories">
   <h2>{% trans %}Stories{% endtrans %}{% if stories %} <small>{{ stories|length }}</small>{% endif %}</h2>
   {%- if stories %}
   <ul class="story-list">
@@ -36,7 +36,9 @@
     {%- endfor %}
   </ul>
   {%- endif %}
-  <details class="story-record"{% if not stories and about.kind == "person" %} open{% endif %}>
+  {#- never open by itself: on a person's page it is asked for (+ Add, a question), and their stories part shows
+      while it is open (app.css) #}
+  <details class="story-record" id="add-recording">
     <summary>{{ _("Record another story") if stories else _("Record a story") }}</summary>
     <form class="story-form" data-story-form="/api/stories?{{ 'image' if about.kind == 'image' else 'person' }}={{ about.id }}" data-most-seconds="{{ most_minutes * 60 }}">
       <p class="hint">{% trans %}Tell what you remember{% endtrans %}{% if about.kind == "image" %} {% trans %}about this photo{% endtrans %}{% elif about.name %} {% trans name=about.name %}about {{ name }}{% endtrans %}{% endif %}{% trans %}, in your own words: who, where, what happened. Up to {{ most_minutes }} minutes.{% endtrans %}</p>

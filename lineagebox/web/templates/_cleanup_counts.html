@@ -1,15 +1,18 @@
 {#- One part of the Cleanup page (part, see COUNTS in web/routes/cleanup.py): its cards, or the note under them, with
     their numbers (n). The page shows each card with Loading… (n is none), and app.js puts the part with its numbers in
-    its place (data-later) as soon as they are worked out. -#}
-{%- macro card(href, title, num) -%}
-<a class="card" href="{{ href }}">
+    its place (data-later) as soon as they are worked out; each card then says which of the page's sections it goes in
+    (data-goes): Needs attention with something to look at, else No issues. info: a list of what was done or set aside
+    (Kept, Removed, Recent changes), never work to do, so always No issues. -#}
+{%- macro goes(num, info=false) %}{% if num is not none %} data-goes="{{ '#cleanup-clear' if info or not num else '#cleanup-needs' }}"{% endif %}{% endmacro %}
+{%- macro card(href, title, num, info=false) -%}
+<a class="card" href="{{ href }}"{{ goes(num, info) }}>
   <b>{{ title }}</b>
   {% if num is none %}<span class="num loading">{% trans %}Loading…{% endtrans %}</span>{% else %}<span class="num">{{ num|number }}</span>{% endif %}
   <span>{{ caller() }}</span>
 </a>
 {%- endmacro %}
 {%- if part == "private" %}
-<a class="card private-card{% if n and n.photos %} waiting{% endif %}" href="/cleanup/private">
+<a class="card private-card{% if n and n.photos %} waiting{% endif %}" href="/cleanup/private"{{ goes(n and n.photos) }}>
   <b>{% trans %}Private papers{% endtrans %}</b>
   {% if n is none %}<span class="num loading">{% trans %}Loading…{% endtrans %}</span>{% else %}<span class="num">{{ n.photos|number }}</span>{% endif %}
   <span>{% if viewer.limited %}{% trans %}photos you uploaded, or that others shared with you, that look like identity cards,
@@ -69,7 +72,7 @@ faces in them. Turning one fixes its file too, so every program shows it the rig
 changed by themselves{% endtrans %}{% if n and n.checked < n.files %} {% trans checked=n.checked|number, files=n.files|number %}({{ checked }} of
 {{ files }} checked so far){% endtrans %}{% endif %}.{% endcall %}
 {%- elif part == "changes" %}
-{% call card("/cleanup/changes", _("Recent changes"), n and n.recent) %}{% trans %}what was changed in the last 30 days, by family
+{% call card("/cleanup/changes", _("Recent changes"), n and n.recent, info=true) %}{% trans %}what was changed in the last 30 days, by family
 members and admins, to undo any of it{% endtrans %}
 {%- if n and n.widened %}{% trans widened=n.widened %}; {{ widened }} let someone see more of the family{% endtrans %}{% endif %}.{% endcall %}
 {%- elif part == "same" %}
@@ -93,11 +96,11 @@ more.{% endtrans %}{% if n %} {% trans count=n.dated, num=n.dated|number %}{{ nu
 {% trans count=n.blank, num=n.blank|number %}{{ num }} with nothing written{% pluralize %}{{ num }} with nothing written{% endtrans %},
 {% trans count=n.more, num=n.more|number %}{{ num }} with more written on it, kept.{% pluralize %}{{ num }} with more written on them, kept.{% endtrans %}{% endif %}{% endcall %}
 {%- elif part == "kept" %}
-{% call card("/cleanup/kept", _("Kept"), n and n.kept + n.pairs) %}{% trans %}photos and folder pairs you marked to keep, so cleanup
+{% call card("/cleanup/kept", _("Kept"), n and n.kept + n.pairs, info=true) %}{% trans %}photos and folder pairs you marked to keep, so cleanup
 stops suggesting them. Undo any of them here.{% endtrans %}{% if n %} {% trans count=n.kept, num=n.kept|number %}{{ num }} photo{% pluralize %}{{ num }} photos{% endtrans %},
 {% trans count=n.pairs, num=n.pairs|number %}{{ num }} folder pair.{% pluralize %}{{ num }} folder pairs.{% endtrans %}{% endif %}{% endcall %}
 {%- elif part == "removed" %}
-{% call card("/cleanup/removed", _("Removed"), n and n.removed) %}{% trans %}files in the Removed folder. Restore them, or empty the
+{% call card("/cleanup/removed", _("Removed"), n and n.removed, info=true) %}{% trans %}files in the Removed folder. Restore them, or empty the
 folder for good.{% endtrans %}{% endcall %}
 {%- elif part == "described" and n and n.described < n.to_describe %}
 <p class="meta">{% trans described=n.described|number, to_describe=n.to_describe|number %}The lists based on AI descriptions cover the {{ described }} of

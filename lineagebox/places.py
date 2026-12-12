@@ -25,6 +25,12 @@ it can be undone), a folder by an admin. Where a photo is, the first of:
 A place by hand is "confirmed GPS": it goes into the photo's XMP sidecar (sidecars.py) when those are on, and into the
 file only when an admin asks (writeback.py). A place from a folder's name is a town's or landmark's center, so it stays
 in the catalog.
+
+A place by hand found by its name in the box (a town of the list, or a place or address OpenStreetMap found) keeps that
+name ("Cooperstown, New York"; an address only its town), and is called by it: the list has no town of under 5,000
+people, and named such a spot after the nearest bigger one, a town away. A spot within NAMED_KM of a place someone
+named, and nearer to it than to any town of the list, is called by that name too (HandPlaces.label): photos of a trip
+put on the map by a click, or by their GPS, next to the one put there by name.
 """
 import re
 import sqlite3
@@ -44,6 +50,8 @@ PER_PASS = 20        # lookups per worker pass: about 5 minutes at WORKER_GAP
 WORKER_GAP = 15      # seconds between the worker's lookups: 4 a minute, as the policy asks of scheduled work
 ASKED_GAP = 1.1      # seconds between lookups someone asked for on the map page: under one a second
 SAMPLES = 12         # photos shown for a place on the map
+NAME_MOST = 120      # characters of the name a place by hand keeps
+NAMED_KM = 2.0       # a spot this near a place someone named is called by its name, unless a town is nearer
 _last = [0.0]        # when this process last asked, so lookups from different requests keep the gap too
 _turn = threading.Lock()
 
@@ -59,9 +67,13 @@ def names_to_find(con: sqlite3.Connection) -> list[str]:
                                          WHERE name != '' AND name NOT IN (SELECT name FROM place) ORDER BY name""")]
 
 
-def _ask(query: str, cfg: Config, http: httpx.Client | None, gap: float, limit: int) -> list[dict]:
-    """Nominatim's answer to one search, after waiting until `gap` seconds have passed since this process last asked."""
+def _ask(query: str, cfg: Config, http: httpx.Client | None, gap: float, limit: int,
+         details: bool = False) -> list[dict]:
+    """Nominatim's answer to one search, after waiting until `gap` seconds have passed since this process last asked.
+    details: with each place's address in parts (its town, its state), to say what it is called."""
     params = {"q": query, "format": "jsonv2", "limit": limit}
+    if details:
+        params["addressdetails"] = 1
     if cfg.places_contact:
         params["email"] = cfg.places_contact
     with _turn:
@@ -185,9 +197,10 @@ _addresses: dict[str, dict] = {}
 
 def find_address(con: sqlite3.Connection, cfg: Config, text: str, http: httpx.Client | None = None) -> dict:
     """Places OpenStreetMap finds for an address, or a village too small for the town list, typed while putting photos
-    on the map by hand: {"places": [{"name", "lat", "lon", "box"}...], "street": True when it knew the street but not
-    the house number, so the pin is on the street}. Only when someone presses the button, never as they type (the
-    usage policy forbids that), under the same gap as other lookups asked for; misses are kept too."""
+    on the map by hand: {"places": [{"name", "called", "lat", "lon", "box"}...], "street": True when it knew the street
+    but not the house number, so the pin is on the street}; called is what photos put there are called (_called).
+    Only when someone presses the button, never as they type (the usage policy forbids that), under the same gap as
+    other lookups asked for; misses are kept too."""
     if not cfg.places_search:
         raise Problem("Looking up addresses is turned off in Settings → Map. Type the coordinates, or click the map.")
     text = " ".join(text.split())[:ADDRESS_MOST]
@@ -216,7 +229,7 @@ def find_address(con: sqlite3.Connection, cfg: Config, text: str, http: httpx.Cl
 
 def _places(text: str, cfg: Config, http: httpx.Client) -> list[dict]:
     out, names = [], set()
-    for f in _ask(text, cfg, http, ASKED_GAP, ADDRESS_PLACES):
+    for f in _ask(text, cfg, http, ASKED_GAP, ADDRESS_PLACES, details=True):
         lat, lon = float(f["lat"]), float(f["lon"])
         name = str(f.get("display_name") or f"{lat:.5f}, {lon:.5f}")[:200]
         if name in names or not (-90 <= lat <= 90 and -180 <= lon <= 180):
@@ -227,8 +240,36 @@ def _places(text: str, cfg: Config, http: httpx.Client) -> list[dict]:
             box = [south, west, north, east]
         except (TypeError, ValueError):
             box = None
-        out.append({"name": name, "lat": lat, "lon": lon, "box": box})
+        out.append({"name": name, "called": _called(f), "lat": lat, "lon": lon, "box": box})
     return out
+
+
+SETTLEMENTS = ("city", "town", "village", "hamlet", "municipality")  # the parts of an address that name its town
+SETTLED = {*SETTLEMENTS, "suburb", "borough", "quarter", "neighbourhood", "locality", "island", "county", "state",
+           "province", "region", "country"}  # a place OpenStreetMap found that is itself a town or an area
+ADDRESSED = {"place", "building", "road", "highway", "house", "postcode"}  # an address: a house, a street
+
+
+def _called(found: dict) -> str:
+    """What photos put at a place OpenStreetMap found are called, as under a photo: a town or an area by its own name
+    and its state ("Cooperstown, New York"), an address by its town alone (no street or house: it says where, not
+    whose), and anything else with a name of its own (a park, a lake, "Dollywood") by that name and its town, or its
+    state. '' when it can't be said, and the nearest town of the list names the spot."""
+    parts = found.get("address") if isinstance(found.get("address"), dict) else {}
+    parts = {k: " ".join(str(v).split()) for k, v in parts.items() if isinstance(v, str) and v.strip()}
+    town = next((parts[k] for k in SETTLEMENTS if k in parts), "")
+    own = " ".join(str(found.get("name") or "").split())
+    kind = found.get("addresstype") or found.get("type")
+    region = parts.get("state") or parts.get("province") or parts.get("region") or parts.get("country", "")
+    if own and not parts:  # an answer without its address in parts: its name alone
+        words = (own,)
+    elif not own or kind in ADDRESSED or "house_number" in parts:
+        words = (town or parts.get("county", ""), region)
+    elif own == town or kind in SETTLED:  # a state is in its country
+        words = (own, region if region != own else parts.get("country", ""))
+    else:
+        words = (own, town or region)
+    return ", ".join(dict.fromkeys(w for w in words if w))[:NAME_MOST] if words[0] else ""
 
 
 def fix(con: sqlite3.Connection, cfg: Config, name: str, query: str = "") -> bool:
@@ -299,12 +340,12 @@ def map_data(con: sqlite3.Connection, year: int | None = None, *, first: int | N
 
     names: dict[tuple, str] = {}
 
+    hand = HandPlaces(con)
+
     def town(lat, lon, otherwise):
         if (lat, lon) not in names:
-            names[(lat, lon)] = towns.label(lat, lon) or otherwise
+            names[(lat, lon)] = hand.label(lat, lon) or otherwise
         return names[(lat, lon)]
-
-    hand = HandPlaces(con)
     coords = {r["name"]: (r["lat"], r["lon"]) for r in con.execute("SELECT * FROM place WHERE lat IS NOT NULL")}
     confirmed = {r[0] for r in con.execute("SELECT name FROM place WHERE lat IS NOT NULL AND confirmed_at IS NOT NULL")}
     unplaced = 0
@@ -314,7 +355,8 @@ def map_data(con: sqlite3.Connection, year: int | None = None, *, first: int | N
                              WHERE {VISIBLE} AND {NOT_PAPER} AND {one_each} {in_year} GROUP BY i.id ORDER BY i.taken_at DESC""", args):
         if (own := hand.photos.get(r["id"])) is not None:
             lat, lon = round(own[0], 4), round(own[1], 4)  # each spot someone picked: about 10 m
-            add(("placed", lat, lon), town(round(own[0], 2), round(own[1], 2), "Placed by hand"), lat, lon, r)
+            add(("placed", lat, lon), hand.called.get(r["id"]) or town(round(own[0], 2), round(own[1], 2),
+                                                                      "Placed by hand"), lat, lon, r)
             continue
         if r["gps_lat"] is not None:
             lat, lon = round(r["gps_lat"], 2), round(r["gps_lon"], 2)  # about a kilometer
@@ -326,7 +368,7 @@ def map_data(con: sqlite3.Connection, year: int | None = None, *, first: int | N
             continue
         fid, name, spot = hit
         if spot is not None:  # a folder placed by hand
-            add(("placed", "folder", fid), hand.folder_name(fid), *spot, r, folder=fid)
+            add(("placed", "folder", fid), hand.folder_called.get(fid) or hand.folder_name(fid), *spot, r, folder=fid)
         else:
             add(("confirmed" if name in confirmed else "folder", name), name, *coords[name], r, folder=fid)
 
@@ -355,11 +397,39 @@ class HandPlaces:
 
     def __init__(self, con: sqlite3.Connection):
         self.con = con
-        self.photos = {r[0]: (r[1], r[2]) for r in con.execute("SELECT image_id, lat, lon FROM image_place")}
-        self.folders = {r[0]: (r[1], r[2]) for r in con.execute("SELECT folder_id, lat, lon FROM folder_place")}
+        self.photos, self.called = {}, {}  # where, and what it is called when it was found by name
+        for r in con.execute("SELECT image_id, lat, lon, name FROM image_place"):
+            self.photos[r[0]] = (r[1], r[2])
+            if r[3]:
+                self.called[r[0]] = r[3]
+        self.folders, self.folder_called = {}, {}
+        for r in con.execute("SELECT folder_id, lat, lon, name FROM folder_place"):
+            self.folders[r[0]] = (r[1], r[2])
+            if r[3]:
+                self.folder_called[r[0]] = r[3]
         self._tree = None
         self._named = None
         self._near: dict[tuple[int, bool], tuple | None] = {}
+        self._labels: dict[tuple, str | None] = {}
+        # each place someone named, once: a trip's photos are mostly put at a few
+        self._spots = list(dict.fromkeys(
+            [(round(lat, 4), round(lon, 4), name) for i, name in self.called.items() for lat, lon in [self.photos[i]]]
+            + [(round(lat, 4), round(lon, 4), name) for f, name in self.folder_called.items()
+               for lat, lon in [self.folders[f]]]))
+
+    def label(self, lat: float, lon: float, short: bool = False) -> str | None:
+        """Where a spot is, in words: the name of the nearest place someone put on the map by name, within NAMED_KM and
+        nearer than the nearest town of the list, else as the list says (towns.label: "near Springfield, Illinois,
+        United States"; short leaves out the country)."""
+        key = (round(lat, 4), round(lon, 4), short)
+        if key not in self._labels:
+            named, km = None, NAMED_KM
+            for there_lat, there_lon, name in self._spots:
+                if (far := towns.km_between(lat, lon, there_lat, there_lon)) <= km:
+                    named, km = name, far
+            town = towns.nearest(lat, lon) if named else None
+            self._labels[key] = named if named and (town is None or km <= town[1]) else towns.label(lat, lon, short)
+        return self._labels[key]
 
     @property
     def tree(self) -> dict:
@@ -441,22 +511,31 @@ def check_spot(lat, lon) -> tuple[float, float]:
     return round(lat, 6), round(lon, 6)  # about 10 cm: more than any map click means
 
 
-def place_photo(con: sqlite3.Connection, image_id: int, lat, lon, account_id: int | None = None) -> None:
-    """Put a photo on the map by hand (or move it there). Doesn't commit."""
+def place_name(name) -> str:
+    """The name a place by hand keeps, as given: one line, NAME_MOST characters at most; '' for none."""
+    return " ".join(str(name or "").split())[:NAME_MOST]
+
+
+def place_photo(con: sqlite3.Connection, image_id: int, lat, lon, account_id: int | None = None,
+                name: str = "") -> None:
+    """Put a photo on the map by hand (or move it there), called `name` when it was found by one: '' for a spot
+    clicked on the map, which its nearest town names. Doesn't commit."""
     lat, lon = check_spot(lat, lon)
-    con.execute("""INSERT INTO image_place(image_id, lat, lon, account_id, at) VALUES (?, ?, ?, ?, ?)
+    con.execute("""INSERT INTO image_place(image_id, lat, lon, account_id, at, name) VALUES (?, ?, ?, ?, ?, ?)
                    ON CONFLICT(image_id) DO UPDATE SET lat = excluded.lat, lon = excluded.lon,
-                   account_id = excluded.account_id, at = excluded.at""",
-                (image_id, lat, lon, account_id, datetime.now().isoformat(timespec="seconds")))
+                   account_id = excluded.account_id, at = excluded.at, name = excluded.name""",
+                (image_id, lat, lon, account_id, datetime.now().isoformat(timespec="seconds"), place_name(name)))
 
 
-def place_folder(con: sqlite3.Connection, folder_id: int, lat, lon, account_id: int | None = None) -> None:
-    """Put a folder on the map by hand: its photos, and those of the folders in it, without a place of their own."""
+def place_folder(con: sqlite3.Connection, folder_id: int, lat, lon, account_id: int | None = None,
+                 name: str = "") -> None:
+    """Put a folder on the map by hand: its photos, and those of the folders in it, without a place of their own.
+    `name` as for place_photo."""
     lat, lon = check_spot(lat, lon)
-    con.execute("""INSERT INTO folder_place(folder_id, lat, lon, account_id, at) VALUES (?, ?, ?, ?, ?)
+    con.execute("""INSERT INTO folder_place(folder_id, lat, lon, account_id, at, name) VALUES (?, ?, ?, ?, ?, ?)
                    ON CONFLICT(folder_id) DO UPDATE SET lat = excluded.lat, lon = excluded.lon,
-                   account_id = excluded.account_id, at = excluded.at""",
-                (folder_id, lat, lon, account_id, datetime.now().isoformat(timespec="seconds")))
+                   account_id = excluded.account_id, at = excluded.at, name = excluded.name""",
+                (folder_id, lat, lon, account_id, datetime.now().isoformat(timespec="seconds"), place_name(name)))
 
 
 def unplace_photo(con: sqlite3.Connection, image_id: int) -> None:
@@ -468,14 +547,15 @@ def unplace_folder(con: sqlite3.Connection, folder_id: int) -> None:
 
 
 def photo_place(con: sqlite3.Connection, image_id: int, image) -> dict | None:
-    """Where the photo page says a photo was taken: {lat, lon, how, label, folder}. how: "photo" (placed by hand),
-    "gps", "folder" (its folder placed by hand) or "name" (a place its folder's name gives, found on the map)."""
+    """Where the photo page says a photo was taken: {lat, lon, how, label, folder, called}. how: "photo" (placed by
+    hand), "gps", "folder" (its folder placed by hand) or "name" (a place its folder's name gives, found on the map);
+    called: the name a place by hand was found by, else None."""
     hand = HandPlaces(con)
     folder_id, origin = con.execute(f"""SELECT min(folder_id), min({ORIGIN}) FROM file f
                                         WHERE image_id = ? AND NOT missing""", (image_id,)).fetchone()
     spot, how, folder, name = None, None, None, None
     if image_id in hand.photos:
-        spot, how = hand.photos[image_id], "photo"
+        spot, how, name = hand.photos[image_id], "photo", hand.called.get(image_id)
     elif image["gps_lat"] is not None and image["gps_lon"] is not None:
         spot, how = (image["gps_lat"], image["gps_lon"]), "gps"
     else:
@@ -485,5 +565,8 @@ def photo_place(con: sqlite3.Connection, image_id: int, image) -> dict | None:
             return None
         folder, name, by_hand = hit
         spot, how = (by_hand, "folder") if by_hand else (coords[name], "name")
-    label = name if how == "name" else towns.label(*spot)
-    return {"lat": spot[0], "lon": spot[1], "how": how, "label": label, "folder": folder}
+        if by_hand:
+            name = hand.folder_called.get(folder)
+    label = name or hand.label(*spot)
+    return {"lat": spot[0], "lon": spot[1], "how": how, "label": label, "folder": folder,
+            "called": name if how in ("photo", "folder") else None}

@@ -13,22 +13,30 @@
 
 {% if named %}
 <p class="people-filter">
-  <input type="search" id="people-filter" data-key="f" data-key-label="{{ _('Find someone') }}" data-filter=".people .person-card" data-count="#people-shown" data-limit="30"
+  <span class="filter-box"><input type="search" id="people-filter" data-key="f" data-key-label="{{ _('Find someone') }}" data-filter=".people .person-card" data-count="#people-shown" data-limit="30"
          placeholder="{{ _('Find someone: a name, a maiden name, a group, a relationship') }}" aria-label="{{ _('Find someone') }}" autocomplete="off">
+    <button type="button" class="filter-clear" data-clear="#people-filter" hidden title="{{ _('Clear what is typed') }}" aria-label="{{ _('Clear what is typed') }}">×</button></span>
+  {#- Named, but no photo in the library shows them: people in the family tree whose photos aren't here, people a
+      reading or an import added, names typed by mistake. They are last in the list; With photos and No photos pick
+      out either (data-segment: the cards' data-kind), and All is everyone again. #}
+  {%- if no_photos %}
+  <span class="segments" role="group" aria-label="{{ _('Which people') }}">
+    <button type="button" data-segment="#people-filter" data-value="" aria-pressed="true">{% trans %}All{% endtrans %} <small>{{ named|length|number }}</small></button>
+    <button type="button" data-segment="#people-filter" data-value="photos" aria-pressed="false">{% trans %}With photos{% endtrans %} <small>{{ (named|length - no_photos)|number }}</small></button>
+    <button type="button" data-segment="#people-filter" data-value="none" aria-pressed="false"
+      title="{{ _('Named people no photo here shows: in the family tree, from a reading or an import, or typed by mistake') }}">{% trans %}No photos{% endtrans %} <small>{{ no_photos|number }}</small></button>
+  </span>
+  {%- endif %}
   <span class="hint inline" id="people-shown"></span>
 </p>
-{%- if circles or no_photos %}
-<p class="chips">{% if circles %}{% trans %}Groups:{% endtrans %}{% endif %}
+{%- if circles %}
+<p class="chips">{% trans %}Groups:{% endtrans %}
   {%- for name, ids in circles.items() %} <button type="button" class="chip" data-fill="#people-filter" data-value="{{ name }}">{{ name }} <small>{{ ids|length }}</small></button>{% endfor %}
-  {#- Named, but no photo in the library shows them: people in the family tree whose photos aren't here, people a
-      reading or an import added, names typed by mistake. They are last in the list; this picks them out. #}
-  {%- if no_photos %} <button type="button" class="chip" data-fill="#people-filter" data-value="no photos"
-    title="{{ _('Named people no photo here shows: in the family tree, from a reading or an import, or typed by mistake') }}">{% trans %}No photos{% endtrans %} <small>{{ no_photos }}</small></button>{% endif %}
 </p>
 {%- endif %}
 <div class="people">
 {%- for p in named %}
-  <a class="person-card" href="/person/{{ p.id }}"{% if loop.index > 30 %} hidden{% endif %} data-text="{{ p.name }} {{ also.get(p.id, '') }} {{ kin.get(p.id, '') }}{% if not p.photos %} no photos{% endif %}">
+  <a class="person-card" href="/person/{{ p.id }}" data-kind="{{ 'photos' if p.photos else 'none' }}"{% if loop.index > 30 %} hidden{% endif %} data-text="{{ p.name }} {{ also.get(p.id, '') }} {{ kin.get(p.id, '') }}{% if not p.photos %} no photos{% endif %}">
     {%- if p.cover_face %}<img src="/face/{{ p.cover_face }}" alt="" loading="lazy">
     {%- elif p.cover_photo %}<img src="/t/{{ p.cover_photo }}" alt="" loading="lazy">
     {%- else %}<span class="ph" aria-hidden="true">{{ p.name[:1] }}</span>{% endif %}

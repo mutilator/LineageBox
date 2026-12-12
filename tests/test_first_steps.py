@@ -2,12 +2,13 @@
 plain words on members' pages, one word for each answer about a face, and light or dark (base.html, first_run.py)."""
 import dataclasses
 import re
+from datetime import timedelta
 from pathlib import Path
 
 import numpy as np
 from fastapi.testclient import TestClient
 
-from lineagebox import accounts, first_run, people, settings, telemetry
+from lineagebox import accounts, clock, db, first_run, people, settings, telemetry
 from lineagebox.config import Config
 from lineagebox.ingest import ingest
 from lineagebox.scan import scan
@@ -184,6 +185,30 @@ def test_each_step_ticks_itself_off_from_the_catalog(cfg, con):
     assert first_run.checklist(con, now) is None and settings.get(con, first_run.HIDDEN) == "done"
     client = TestClient(webapp.create_app(cfg), client=LAN)
     assert 'id="first-run"' not in client.get("/home").text
+
+
+def test_the_list_is_open_for_two_days_then_one_line_with_the_next_step(cfg, con, tmp_path, library):
+    """Getting started in front of a new admin for its first days (the user's call: "in their face the first day or
+    two"); after that, with steps left, one line saying how far it is and what is next, which opens the list."""
+    read_library(con, cfg)  # a folder watched: the first step done, the AI next
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    html = client.get("/home").text
+    assert '<details class="first-run" id="first-run" open>' in html and "1 of 6 done" in html
+    assert settings.get(con, first_run.SINCE)  # noted the first time it was shown
+    settings.put(con, first_run.SINCE, (clock.now_datetime() - timedelta(days=1)).isoformat(timespec="seconds"))
+    assert '<details class="first-run" id="first-run" open>' in client.get("/home").text
+    settings.put(con, first_run.SINCE, (clock.now_datetime() - timedelta(days=3)).isoformat(timespec="seconds"))
+    html = client.get("/home").text
+    assert '<details class="first-run" id="first-run">' in html and "Next: Check the AI" in html
+    assert 'class="first-run-track"' in html and "Show the list" in html
+    # nothing done at all, Home has nothing else to show; nor has the start page, open whatever its age
+    empty = Config(share_root=tmp_path, folders=(), data_dir=tmp_path / "new", update_repository="")
+    c = db.connect(empty)
+    settings.put(c, first_run.SINCE, (clock.now_datetime() - timedelta(days=3)).isoformat(timespec="seconds"))
+    c.close()
+    client = TestClient(webapp.create_app(empty), client=LAN)
+    assert '<details class="first-run" id="first-run" open>' in client.get("/").text
+    assert '<details class="first-run" id="first-run" open>' in client.get("/home").text
 
 
 def test_with_family_accounts_inviting_someone_is_a_step_and_only_admins_see_them(cfg, con):

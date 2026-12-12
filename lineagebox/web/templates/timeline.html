@@ -3,26 +3,45 @@
 {% block title %}{% trans %}Timeline{% endtrans %}{% endblock %}
 {% block main %}
 <h1>{% trans %}Timeline{% endtrans %}</h1>
-<p class="meta">{% trans %}Photos by capture date. Bars show each month, January to December (square-root scale, so quiet months stay visible).
-  Under each year are its events: the two latest years show theirs, and pointing at another year, or Events beside it,
-  shows its own.{% endtrans %}</p>
-<div class="years">
-{%- for y, months in years|dictsort|reverse %}
-  {#- each year folds out its events (data-glance: pointing at the year shows them; the year itself opens its page) #}
-  <details class="year-glance" data-glance{% if loop.index <= 2 %} open{% endif %}>
-    <summary><a class="year" href="/timeline/{{ y }}">
-      <span class="y">{{ y }}</span>
-      <span class="bars" aria-hidden="true">
-        {%- for mo in range(1, 13) %}{% set n = months.get(mo, 0) %}<i{% if not n %} class="z"{% endif %} style="--h: {{ ((n / peak) ** 0.5 * 100)|round(1) }}%" title="{{ month_names[mo] }}: {{ n }}"></i>{% endfor -%}
-      </span>
-      <span class="n">{{ months.values()|sum|number }}</span>
-    </a><span class="events-toggle" aria-hidden="true">{% trans %}Events{% endtrans %}</span></summary>
-    <div class="year-events" {% if loop.index <= 2 %}data-later{% else %}data-on-open{% endif %}="/timeline/{{ y }}/events"
-      aria-label="{{ _('Events in %(y)s', y=y) }}"><p class="hint loading">{% trans %}Looking for events in {{ y }}…{% endtrans %}</p></div>
-  </details>
-{%- else %}
-  <p class="note">{% trans %}No dated photos yet. Photos show here as they are read{% endtrans %}{% if viewer.admin %}{% trans %}: watch the folder they are in on
-    <a href="/settings#folders">Settings → Folders</a>, and <a href="/status">Status</a> shows how far reading it is{% endtrans %}{% endif %}.</p>
-{%- endfor %}
+<p class="meta">{% trans %}Photos by capture date, by decade. Bars show each month, January to December (square-root scale, so quiet
+  months stay visible). A year opens its photos; pointing at it, or Events beside it, shows its biggest days.{% endtrans %}</p>
+{%- if decades %}
+{#- a button for each decade, to jump there: a century of photos is a long way to scroll #}
+<nav class="decade-jump" aria-label="{{ _('Jump to a decade') }}">
+  {%- for d, ys, total in decades %}
+  <a class="chip decade-chip" href="#d{{ d }}">{% trans d=d %}{{ d }}s{% endtrans %} <small>{{ total|number }}</small></a>
+  {%- endfor %}
+</nav>
+{#- the months' names over the bars, in view while the years scroll by: no pointing at a bar to know its month #}
+<div class="month-scale" aria-hidden="true">
+  <span>{% trans %}Year{% endtrans %}</span>
+  <span class="scale-months">{% for mo in range(1, 13) %}<span><b>{{ month_names[mo][:3] }}</b><i>{{ month_names[mo][:1] }}</i></span>{% endfor %}</span>
+  <span class="scale-n">{% trans %}Photos{% endtrans %}</span>
 </div>
+{%- for d, ys, total in decades %}
+<section class="decade-group" id="d{{ d }}" aria-labelledby="d{{ d }}-h">
+  <h2 class="decade-head" id="d{{ d }}-h">{% trans d=d %}{{ d }}s{% endtrans %}
+    <small>{% trans count=total, n=total|number %}{{ n }} photo{% pluralize %}{{ n }} photos{% endtrans %}</small></h2>
+  <div class="years">
+  {%- for y in ys %}{% set months = years[y] %}
+    {#- each year folds out its events (data-glance: pointing at the year shows them; the year itself opens its page) #}
+    <details class="year-glance" data-glance>
+      <summary><a class="year" href="/timeline/{{ y }}">
+        <span class="y">{{ y }}</span>
+        <span class="bars" aria-hidden="true">
+          {%- for mo in range(1, 13) %}{% set n = months.get(mo, 0) %}<i{% if not n %} class="z"{% endif %} style="--h: {{ ((n / peak) ** 0.5 * 100)|round(1) }}%" title="{{ month_names[mo] }}: {{ n }}"></i>{% endfor -%}
+        </span>
+        <span class="n">{{ months.values()|sum|number }}</span>
+      </a><span class="events-toggle" aria-hidden="true">{% trans %}Events{% endtrans %}</span></summary>
+      <div class="year-events" data-on-open="/timeline/{{ y }}/events"
+        aria-label="{{ _('Events in %(y)s', y=y) }}"><p class="hint loading">{% trans %}Looking for events in {{ y }}…{% endtrans %}</p></div>
+    </details>
+  {%- endfor %}
+  </div>
+</section>
+{%- endfor %}
+{%- else %}
+<p class="note">{% trans %}No dated photos yet. Photos show here as they are read{% endtrans %}{% if viewer.admin %}{% trans %}: watch the folder they are in on
+  <a href="/settings#folders">Settings → Folders</a>, and <a href="/status">Status</a> shows how far reading it is{% endtrans %}{% endif %}.</p>
+{%- endif %}
 {% endblock %}

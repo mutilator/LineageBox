@@ -3,23 +3,26 @@
 {% block body_class %}{% trans %}family-page{% endtrans %}{% endblock %}{# printed without its forms (app.css, app.js) #}
 {% block main %}
 {% from "_family_macros.html" import card, glance with context %}
-<h1>{% trans %}Family{% endtrans %}</h1>
-{% if viewer.admin %}
-<details class="info-panel read-panel" id="read">
-  <summary><h2>{% trans %}Read into the family tree{% endtrans %}</h2></summary>
-  <p class="meta">{% include "_family_read_about.html" %}</p>
-  {% set read_heading = "h3" %}
-  {% include "_family_read_form.html" %}
-</details>
-{% endif %}
-{% if ego %}
-<p class="meta">{% trans name=g.name(ego) %}Relationships as seen from <a href="/person/{{ ego }}">{{ name }}</a>. Add or change them on each
-person's page; everything else (nieces, cousins, in-laws, step-family, former family) is worked out from those.{% endtrans %}</p>
-{% else %}
-<p class="note">{% trans %}Start on your own page (under <a href="/people">People</a>): press <b>This is me</b>, then add your parents,
-brothers and sisters, partner and children there. Nieces and nephews, cousins, in-laws and step-family are worked out
-from who is whose parent, sibling or partner.{% endtrans %}</p>
-{% endif %}
+{#- the heading, and the ways to see the whole line beside it: the tree comes right after #}
+<header class="family-header">
+  <div class="family-title">
+    <h1>{% trans %}Family{% endtrans %}</h1>
+    {% if ego %}
+    <p class="meta">{% trans name=g.name(ego) %}Relationships as seen from <a href="/person/{{ ego }}">{{ name }}</a>. Add or change them on each
+    person's page; everything else (nieces, cousins, in-laws, step-family, former family) is worked out from those.{% endtrans %}</p>
+    {% else %}
+    <p class="note">{% trans %}Start on your own page (under <a href="/people">People</a>): press <b>This is me</b>, then add your parents,
+    brothers and sisters, partner and children there. Nieces and nephews, cousins, in-laws and step-family are worked out
+    from who is whose parent, sibling or partner.{% endtrans %}</p>
+    {% endif %}
+  </div>
+  {% if line_root is not none %}
+  <p class="family-top-actions"><a class="button primary" href="/family/tree?root={{ line_root }}{% if view %}&amp;person={{ view.center }}{% endif %}"
+    data-key="w" data-key-label="{{ _('View in classic family tree style') }}"
+    title="{{ _('On a page of its own, to move around and zoom in and out, and to save as one large picture') }}">{% trans %}View in classic family tree style{% endtrans %}</a>
+    <a class="button quiet" href="/book/branch/{{ line_root }}" title="{{ _('Everyone in this line, a page each: portraits, lives, families and best photos, to print or save as a PDF') }}">{% trans %}A book of this family{% endtrans %}</a></p>
+  {% endif %}
+</header>
 
 {# The family around one person, a generation or two each way. A card puts that person in the middle, to climb up or
    down, and a double click on it opens their page; the card in the middle opens its page with one. #}
@@ -40,9 +43,11 @@ from who is whose parent, sibling or partner.{% endtrans %}</p>
 
 {% if view %}
 <section class="family-view" id="view">
+  <div class="family-view-head">
   <h2>{% trans %}Family tree{% endtrans %}</h2>
   <p class="hint">{% trans %}Click anyone to put them in the middle and see their family, or ↗ on them to open their page (one
   click on the one in the middle does). ↑ and ↓ mark where the family goes on.{% endtrans %}</p>
+  </div>
   {%- if view.path|length > 1 %}
   <nav class="hint-path" aria-label="{{ _('The way here from you') }}">
     {%- for pid in view.path %}<a href="/family?center={{ pid }}#view"{% if pid == view.center %} aria-current="true"{% endif %}>{{ _("You") if pid == ego else g.name(pid) }}</a>
@@ -92,14 +97,6 @@ from who is whose parent, sibling or partner.{% endtrans %}</p>
 </section>
 {% endif %}
 
-{% if line_root is not none %}
-<p class="whole-line"><a class="button primary" href="/family/tree?root={{ line_root }}{% if view %}&amp;person={{ view.center }}{% endif %}"
-  data-key="w" data-key-label="{{ _('View in classic family tree style') }}">{% trans %}View in classic family tree style{% endtrans %}</a>
-  <span class="hint inline">{% trans %}On a page of its own, to move around and zoom in and out, and to save as one large
-  picture.{% endtrans %}</span>
-  <a class="button quiet" href="/book/branch/{{ line_root }}" title="{{ _('Everyone in this line, a page each: portraits, lives, families and best photos, to print or save as a PDF') }}">{% trans %}A book of this family{% endtrans %}</a></p>
-{% endif %}
-
 {% if groups %}
 <details class="info-panel">
 <summary><h2>{% trans %}Everyone, by relationship{% endtrans %}</h2> <span class="hint inline">{% trans groups=groups|map(attribute=1)|map("length")|sum %}{{ groups }} people{% endtrans %}</span></summary>
@@ -144,7 +141,17 @@ typed by mistake, or someone a reading or an import added who turned out not to 
 </details>
 {% endif %}
 
-{#- folded away: what most of the family never needs (/family#gedcom opens it) #}
+{#- folded away at the foot: bringing family in, from a paper read by the AI (admins; /family#read and key t open
+    it) or from a family tree program (/family#gedcom) #}
+{% if viewer.admin %}
+<details class="info-panel read-panel" id="read">
+  <summary><h2>{% trans %}Read into the family tree{% endtrans %}</h2></summary>
+  <p class="meta">{% include "_family_read_about.html" %}</p>
+  {% set read_heading = "h3" %}
+  {% include "_family_read_form.html" %}
+</details>
+{% endif %}
+
 <details class="info-panel" id="gedcom" data-keep-open>
   <summary><h2>{% trans %}Family tree programs{% endtrans %}</h2> <span class="hint inline">{% trans %}Ancestry, FamilySearch, MyHeritage, Gramps: export or bring in a tree{% endtrans %}</span></summary>
   <p class="hint">{% trans %}A GEDCOM file holds everyone, with their names, life events, families and relationships: Ancestry,

@@ -91,7 +91,8 @@ PAGES = {
            "what usage reports send (nothing is sent until you do), name yourself and press This is me, name the "
            "largest groups of faces, start the family tree, and invite someone (or turn on family accounts when "
            "you're ready). Each step ticks itself off once it is done, and the list "
-           "goes when they all are; Put this list away hides it for good."),
+           "goes when they all are. After its first two days it is one line, with the next step, while steps are "
+           "left: Show the list opens it. Put this list away hides it for good."),
         N_("For admins, Storage at the top shows how full the disk is; it opens the Status page, which says what takes "
            "the room."))),
     "home_person": Page(N_("You or one of your family"), (
@@ -278,11 +279,12 @@ PAGES = {
            "the name again forgets it."),
         SELECTING)),
     "timeline": Page(N_("Timeline"), (
-        N_("Every year with photos, newest first. The bars show January to December, so busy and quiet months stand "
-           "out. Open a year to see its photos month by month."),
-        N_("Under each year are its events: its biggest days of photos, named by what they were (a wedding, a "
-           "birthday, the event a folder is named for) or by their dates. The two latest years show theirs; point at "
-           "another year to see its events, and click one to see its photos."),
+        N_("Every year with photos, newest first, by decade: the buttons at the top jump to one. The bars show "
+           "January to December, under the months' names, so busy and quiet months stand out. Click a year to see "
+           "its photos month by month."),
+        N_("Each year has its events: its biggest days of photos, named by what they were (a wedding, a birthday, the "
+           "event a folder is named for) or by their dates. Point at a year, or press Events beside it, to see them, "
+           "and click one to see its photos."),
         N_("Photos dated only by their file's time can be in the wrong year: Status → Where dates come from lists "
            "them."))),
     "year": Page(N_("A year"), (
@@ -299,15 +301,19 @@ PAGES = {
         N_("Places from folder names and events are looked up on OpenStreetMap when that is on in Settings; one put in "
            "the wrong spot can be moved by typing where it really is."),
         N_("Places from folder names start as not checked. Press Right place on one that is where it belongs, and it "
-           "moves to the confirmed ones; untick a kind in the box at the top right to see only those left to check."),
+           "moves to the confirmed ones; untick a kind in the box at the top right (Layers, on a phone) to see only "
+           "those left to check."),
         N_("Photos with GPS are named after the nearest town, from a list that comes with LineageBox (nothing is asked "
            "online for that)."),
+        N_("A place found by its name in Find a place keeps that name, though the list has no town under 5,000 "
+           "people: a village, or an address's town. Photos within 2 km of it, and nearer to it than to a town of "
+           "the list, are called by it too."),
         N_("A trip from place to place is a journey: put its photos in an album, in the order you traveled, and the "
            "album draws the way you went on a map of its own, stop by stop (Albums → an album → See the "
            "journey). Journeys, in the box at the top right, draws them on this map too, with an arrow on each leg; "
            "click a line for its stops and a way into it."),
-        N_("Many at once: tick photos on any page of photos and press Put N on the map in the bar at the bottom, or "
-           "open an album of your own and press Put them on the map. The map then asks for one place for all of "
+        N_("Many at once: tick photos on any page of photos (on an album, Select photos, then Select all for every "
+           "one) and press Put N on the map in the bar at the bottom. The map then asks for one place for all of "
            "them, and Undo in the message takes the lot back."),
         N_("To put a photo on the map yourself, open it and pick Put it on the map in its Details (admins: a folder, "
            "from the folder's page). Click where it was taken, or find it in the box, drag the pin to the spot and "
@@ -321,7 +327,9 @@ PAGES = {
            "the house."))),
     "people": Page(N_("People"), (
         N_("Everyone named, the people in the most photos first; Show more shows the next ones. Type in the find box "
-           "to look among all of them by name, other name, relationship or group."),
+           "to look among all of them by name, other name, relationship or group (× clears it). With photos and No "
+           "photos pick out either: No photos are people of the family tree, a reading or an import that no photo "
+           "here shows. All shows everyone again."),
         N_("Name faces asks about the faces nobody has named or checked yet, one at a time. Cleanup → Confirm faces "
            "lists them all at once."))),
     "name_faces": Page(N_("Name faces"), (
@@ -408,35 +416,44 @@ PAGES = {
     "person": Page(N_("A person"), (
         N_("Everything about one person: their name, sex, birth, family and other relationships, life events, "
            "documents and photos."),
-        N_("Family: enter only what you know directly (parents, children, siblings, partners, friends); nieces, "
-           "cousins and in-laws are worked out. A new name adds that person. While fewer than two parents are entered, "
-           "a box in the list adds one; a child with one parent entered offers their parent's partners as the other."),
+        N_("+ Add to …'s page, beside their name, lists every way to add to the page: their life story, a life event, "
+           "a relative, a recorded story, a source and more, each ticked once there is one. Under their details, a "
+           "few questions ask for what the page lacks most (when they were born, who their parents were). Each opens "
+           "its form in its place; Cancel puts it away."),
+        N_("Family: their parents, partners, brothers and sisters and children as cards; click one to open their page. "
+           "⋯ on a card changes how they're linked: by birth, adopted or foster, a former partner, or not related this "
+           "way. Enter only what you know directly (parents, children, siblings, partners, friends); nieces, cousins "
+           "and in-laws are worked out, beside them. A new name adds that person. A parent not entered yet is an empty "
+           "box that adds them; a child with one parent entered offers their parent's partners as the other, under ⋯."),
         N_("Life events: births, deaths, weddings, moves, with dates as exact as you know them (1984-06-12, June 1984, "
-           "about 1950, between 1950 and 1955). Press the number of an event to change it."),
+           "about 1950, between 1950 and 1955). Born, Died and Married come first in the kinds to add, then every kind "
+           "from A to Z. They show in their place in Life, by age: ✎ beside one changes it, and those with no date yet "
+           "are at the end. Press the number of an event to change it."),
         N_("Groups, for people who aren't family (Family friends, Teachers, a band): adding someone to one asks first "
            "whether their own family goes in it too, their wife, children, parents and so on, those not in it yet, to "
            "untick any who don't. Your own family is never asked about. With nobody to ask about, it is done at once."),
         N_("After adding a life event, the Add box is ready for the next one."),
-        N_("At the top, their portrait: Choose the portrait picks the face People, the Family page, the tree and "
-           "exports show for them, from the faces named as them. Through the years, beside it, plays their face a "
-           "year at a time."),
-        N_("Life story: what the family knows of their life, in your own words. Anyone who can see them can write it, "
-           "and family tree programs get it as a note. Notes, under it, hold where things came from: what a reading "
-           "added, notes from another family tree."),
+        N_("At the top, who they are: when and where they were born and died, their names, groups and sex. Edit, under "
+           "them, shows the boxes to change them, and to rename, merge or remove them; their keys open it too."),
+        N_("Their portrait: Choose the portrait picks the face People, the Family page, the tree and exports show for "
+           "them, from the faces named as them. Through the years, beside Edit, plays their face a year at a time."),
+        N_("Life story: what the family knows of their life, in your own words, shown once there is one. Anyone who "
+           "can see them can write it, and family tree programs get it as a note. Notes, under it, hold where things "
+           "came from: what a reading added, notes from another family tree."),
         N_("Adopted or fostered: add them as an adopted son, a foster daughter, an adoptive mother and so on, or "
            "change “by birth” beside a parent or child. Relationships say so (adoptive mother, foster brother); "
            "adoption makes family as birth does, so an adoptive mother's mother is a grandmother."),
         N_("Sources: books, websites and records that bear out what is here (the 1940 census, page 12), for them or "
-           "one of their life events. One typed again by the same title is the same source."),
-        N_("Life, by age: their life events and photos, grouped by how old they were (by year, without a birth date). "
-           "Open a group to see its photos; a few photos in all show at once, and more load as you scroll. Select "
+           "one of their life events, shown once there is one. One typed again by the same title is the same source."),
+        N_("Life, by age: their life events and photos, grouped by how old they were (by year, without a birth date), "
+           "ten years at a time, side by side. Open a group to see its photos; a few photos in all show at once, and more load as you scroll. Select "
            "photos, above the groups, ticks their photos to tag them, date them or put them in an album together."),
         N_("With no birth date, Born may say between which years the photos say they were born: their face looks like "
            "a young child's in some of them. A face's look can't tell an adult's age, so it says nothing for "
            "grown-ups."),
         N_("Stories: recordings of the family telling about them, or about one of their life events (pick it under "
-           "About). Anyone who can see the person can record one; what is said is written down automatically, when "
-           "that is set up."),
+           "About), shown once there is one. Anyone who can see the person can record one (+ Add → A recorded story); "
+           "what is said is written down automatically, when that is set up."),
         N_("For admins, at the bottom of the page: Remove, for someone added by mistake or a name you don't want any "
            "more. Faces named as them lose the name and go back to the unnamed faces, to be named as whoever they are; "
            "their family links, life events and other names go with them. Someone with an account stays until the "
@@ -461,16 +478,17 @@ PAGES = {
            "learns from it. Yes, the ticked are … does that for every face still ticked; untick any you aren't sure "
            "of, and they stay as they are."))),
     "family": Page(N_("Family"), (
-        N_("At the top, for admins: read into the family tree. Paste an obituary, an announcement, a letter or notes, "
-           "or add photos of one; the AI lists what it would add, and you approve each change."),
         N_("The family around one person, from their grandparents down to their children, starting with you (the "
            "person marked “This is me”). Click anyone to put them in the middle, to climb up or down the tree a "
            "generation at a time; double-click someone to open their page. The line above says the way back to you."),
-        N_("View in classic family tree style opens the whole line down from one ancestor on a page of its own, to "
-           "move around and save as a picture."),
+        N_("View in classic family tree style, at the top, opens the whole line down from one ancestor on a page of "
+           "its own, to move around and save as a picture; A book of this family beside it makes a book of that "
+           "line, to print."),
         N_("Below, folded away: everyone by relationship, friends and pets, acquaintances (teachers, friends, bands) "
            "by group, and those not placed yet. Point at a group's name to see who is in it, or click it to keep it "
            "open."),
+        N_("Near the foot, for admins: read into the family tree. Paste an obituary, an announcement, a letter or "
+           "notes, or add photos of one; the AI lists what it would add, and you approve each change."),
         N_("Family tree programs, folded away at the bottom: Export downloads the tree as a file Ancestry, "
            "FamilySearch, MyHeritage or Gramps open (with each person's portrait if you like); for admins, Import "
            "brings one in, its people matched to those here, and you check each match before anything changes."))),
@@ -568,8 +586,8 @@ PAGES = {
            "bottom (a new name makes a new album). A photo's page adds it too, under Albums."),
         N_("Order: Latest changed puts the album you worked on last first; By name puts them in order of their "
            "names. This browser keeps the one you pick."),
-        N_("Give an album a category (Vacations, Holidays, School…) under Rename on its page, and a button for each "
-           "category comes up here: press one to see only those albums, No category for those not given one, and All "
+        N_("Give an album a category (Vacations, Holidays, School…) under ✎ beside its name on its page, and a "
+           "button for each category comes up here: press one to see only those albums, No category for those not given one, and All "
            "for every album again. A new album made while one category shows is in it."),
         N_("Shared with you: albums others in the family made and shared with you."),
         N_("Your partner's albums are here too while an admin has couples sharing, with no sharing needed."),
@@ -580,6 +598,7 @@ PAGES = {
         N_("Its photos in its own order, each with the album's caption for it; where the album has none, the photo's "
            "own caption shows. Play shows them full screen, after a title card, with music behind it (♪ or m turns "
            "it off); Save as a video makes one video file of it to send, with the music under it."),
+        N_("✎ beside the name of your own album renames it, and takes a few words about it and its category."),
         N_("In your own album: drag photos into order (on a phone or tablet, rest a finger on one a moment first; or use "
            "↑ and ↓), ★ makes one the cover, type a caption under a photo and press Enter, and × takes a photo out of "
            "the album (it stays in your photos; Undo puts it back)."),
@@ -610,7 +629,9 @@ PAGES = {
            "you set out is a stop of its own."),
         N_("Follow the journey runs a light along the line, waiting at each place; press it again to stop. Click a "
            "numbered pin, or a stop's name below the map, for its photos."),
-        N_("Places this close are one stop: 5 km keeps neighboring towns apart, 100 km makes a day's drive one stop."),
+        N_("Places this close are one stop: 5 km keeps neighboring towns apart, 100 km makes a day's drive one stop. "
+           "An album taken all within 25 km is read at 5 km to begin with, so a week around one place still draws "
+           "its journey."),
         N_("Starts at and Ends at, above the map of your own album: a trip from home and back seldom has photos of "
            "home, so say where it started and where it ended, and the journey goes out from there and comes back. "
            "Find the place or click the map, call it what you like (Home), and tick It ended here too for a round "
@@ -672,8 +693,8 @@ PAGES = {
     "photos": Page(N_("Photos from Status"), (
         N_("The photos one line of the Status page counts."), SELECTING)),
     "image": Page(N_("A photo"), (
-        N_("The photo, the family's caption and comments, what the AI says about it, its tags, the people in it and "
-           "its files."),
+        N_("The photo, and beside it when and where it was taken, the family's caption, the people in it, what the "
+           "AI says about it, comments and stories, then its albums, details and files."),
         N_("The faces found on the photo are outlined, with their names: click or tap one to name it, or to fix its "
            "name. On a phone, swipe to step, tap the photo to see only it, pinch or double-tap to zoom, and slide the "
            "details up from the foot. With a mouse, double-click (or Ctrl and the wheel) zooms."),
@@ -684,13 +705,16 @@ PAGES = {
            "someone whose face wasn't found with “Someone else here?”. “Fix” on a named face puts a wrong name right: "
            "type who it is instead, or “not them” to take the name off so the face waits to be named. Either way it is "
            "never suggested or recognized as the wrong person again."),
+        N_("People says how many faces are unnamed, and each one is there to name. In a crowd (more than six) the "
+           "three largest are shown and the rest are folded under “more unnamed faces”: click one on the photo to "
+           "open them."),
         N_("An unnamed face that looks like someone not already in the photo shows their name with a ?: click it if "
            "it's them. “not a face” hides a pattern or a statue; “ask the family” puts the face on Home, under Who is "
            "this?, for everyone who sees the photo. “Look for faces again” looks more closely than the first time, for "
            "small faces in group photos; the new faces are recognized where they clearly match, and faces marked not a "
            "face come back."),
         N_("Taken: a date that is wrong (a scan dated by its folder, a camera with its clock wrong) can be put right "
-           "as exactly as you know it: 1987-08-14, June 1987, summer 1987, Christmas 1987, 1987, the 1980s, about 1987, "
+           "under Change the date, as exactly as you know it: 1987-08-14, June 1987, summer 1987, Christmas 1987, 1987, the 1980s, about 1987, "
            "between summer 1987 and summer 1988. Winter 1988 means December 1988 to February 1989 (south of the equator, set on "
            "Settings, that is summer 1988). The automatic date is kept, and “use the automatic date” goes back to it."),
         N_("A photo dated only by its file's time or its folder may show “Probably …” under Taken: the photos beside "
@@ -719,8 +743,10 @@ PAGES = {
     "cleanup": Page(N_("Cleanup"), (
         N_("Lists of photos you may not want: duplicate copies, nearly black or blurry ones, screenshots and the like. "
            "Nothing is removed until you select it; removed files move to the Removed folder and can be put back."),
-        N_("Private papers, first and by itself: photos of identity cards, tax forms, health records and the like, to "
-           "hide from family members."),
+        N_("Each card waits under Loading for its number, then moves to Needs attention when it has something to look "
+           "at, or to No issues; Recent changes, Kept and Removed are always under No issues."),
+        N_("Private papers, first: photos of identity cards, tax forms, health records and the like, to hide from "
+           "family members."),
         N_("Suggested for removal: photos family members asked an admin to remove, to remove or keep."),
         N_("With a family account: the lists of the photos you see (dates, faces, your part of the family tree, blank, "
            "blurry and similar shots, screenshots), whose photos you suggest for removal to an admin, and of the "

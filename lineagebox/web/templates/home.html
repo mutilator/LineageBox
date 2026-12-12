@@ -11,6 +11,22 @@
 
 <div id="memories" data-later="/home/memories"><p class="hint loading">{% trans %}Looking for memories…{% endtrans %}</p></div>
 
+{#- the closest family, right under the memories: one click to someone's own Home #}
+{% if buttons %}
+<nav class="kin-buttons home-kin" aria-label="{{ _('The memories and photos of you, or of one of your family') }}">
+  {%- for p in buttons %}
+  <a class="kin-button" href="/home/person/{{ p.id }}">
+    {%- if p.face %}<img src="/face/{{ p.face }}" alt="" width="40" height="40" loading="lazy">{% else %}<span class="ph">{{ p.name[:1] }}</span>{% endif %}
+    <span><b>{{ p.name }}</b>{% if p.id == me %}<small>{% trans %}you{% endtrans %}</small>{% elif kin_words.get(p.id) %}<small>{% trans p_id=kin_words[p.id] %}your {{ p_id }}{% endtrans %}</small>{% endif %}</span></a>
+  {%- endfor %}
+  {#- the partners someone once had are tiles like anyone else's, unless this browser said not to #}
+  {%- if had_formers %}<a class="kin-button kin-choice" href="/home?formers={{ 0 if formers else 1 }}"
+    title="{{ _('Former husbands, wives and partners are family too: their photos and theirs together are here unless you hide them') }}">
+    <span class="ph">{{ "–" if formers else "+" }}</span>
+    <span><b>{% if formers %}{% trans %}Hide former partners{% endtrans %}{% else %}{% trans %}Show former partners{% endtrans %}{% endif %}</b></span></a>{% endif %}
+</nav>
+{% endif %}
+
 {% if questions %}
 <section class="who-is-this">
   <h2>{% trans %}Who is this?{% endtrans %}</h2>
@@ -31,30 +47,18 @@
 </section>
 {% endif %}
 
+{#- what others shared, as a shelf of small cards: a picture beside its name and who shared it #}
 {% if shared.folders or shared.tours or shared.photos or shared.albums %}
-<section class="shared-home">
-  <h2>{% trans %}Shared with you{% endtrans %}</h2>
+<section class="shared-home shared-shelf">
+  <div class="shared-head">
+    <h2>{% trans %}Shared with you{% endtrans %}</h2>
+    {%- set more = [shared.folders|length - 8, 0]|max + [shared.tours|length - 8, 0]|max + [shared.photos|length - 8, 0]|max %}
+    <a class="hint" href="/folders#shared">{% if more %}{% trans %}{{ more }} more shared with you{% endtrans %}{% else %}{% trans %}Everything shared with you{% endtrans %}{% endif %}</a>
+  </div>
   {{ m.shared_with_you(shared, 8) }}
-  {%- set more = [shared.folders|length - 8, 0]|max + [shared.tours|length - 8, 0]|max + [shared.photos|length - 8, 0]|max %}
-  <p class="hint"><a href="/folders#shared">{% if more %}{% trans %}{{ more }} more shared with you{% endtrans %}{% else %}{% trans %}Everything shared with you{% endtrans %}{% endif %}</a></p>
 </section>
 {% endif %}
 
-
-{% if buttons %}
-<nav class="kin-buttons" aria-label="{{ _('The memories and photos of you, or of one of your family') }}">
-  {%- for p in buttons %}
-  <a class="kin-button" href="/home/person/{{ p.id }}">
-    {%- if p.face %}<img src="/face/{{ p.face }}" alt="" width="48" height="48" loading="lazy">{% else %}<span class="ph">{{ p.name[:1] }}</span>{% endif %}
-    <span><b>{{ p.name }}</b>{% if p.id == me %}<small>{% trans %}you{% endtrans %}</small>{% elif kin_words.get(p.id) %}<small>{% trans p_id=kin_words[p.id] %}your {{ p_id }}{% endtrans %}</small>{% endif %}</span></a>
-  {%- endfor %}
-  {#- the partners someone once had are tiles like anyone else's, unless this browser said not to #}
-  {%- if had_formers %}<a class="kin-button kin-choice" href="/home?formers={{ 0 if formers else 1 }}"
-    title="{{ _('Former husbands, wives and partners are family too: their photos and theirs together are here unless you hide them') }}">
-    <span class="ph">{{ "–" if formers else "+" }}</span>
-    <span><b>{% if formers %}{% trans %}Hide former partners{% endtrans %}{% else %}{% trans %}Show former partners{% endtrans %}{% endif %}</b></span></a>{% endif %}
-</nav>
-{% endif %}
 {% if ours %}
 <section class="home-feed" id="family-latest">
   <h2>{% trans %}Recent photos of your family{% endtrans %}</h2>

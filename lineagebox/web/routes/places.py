@@ -2,7 +2,7 @@
 into its file."""
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import json
 import re
@@ -29,10 +29,12 @@ ACCESS = {
 
 
 class SpotBody(BaseModel):
-    """Where on the map, or clear: take the place by hand away."""
+    """Where on the map, or clear: take the place by hand away. name: what the place is called, when it was found by
+    its name ("Cooperstown, New York"); none for a spot clicked on the map, which its nearest town names."""
     lat: float | None = None
     lon: float | None = None
     clear: bool = False
+    name: str = Field("", max_length=places.NAME_MOST * 2)
 
 
 class SpotsBody(ImageIds):
@@ -40,6 +42,7 @@ class SpotsBody(ImageIds):
     lat: float | None = None
     lon: float | None = None
     clear: bool = False
+    name: str = Field("", max_length=places.NAME_MOST * 2)
 
 
 def _photos(n: int) -> str:
@@ -122,7 +125,8 @@ def place_target(kind: str = Query(pattern="^(image|folder|album|start|end)$"), 
         return {"kind": kind, "id": id, "sha": img["sha256"], "title": "this photo", "back": f"/image/{id}",
                 "lat": where["lat"] if where else None, "lon": where["lon"] if where else None,
                 "how": where["how"] if where else None, "label": where["label"] if where else None,
-                "by_hand": bool(where and where["how"] == "photo")}
+                "by_hand": bool(where and where["how"] == "photo"),
+                "called": where["called"] if where and where["how"] == "photo" else None}
     if kind == "album":
         album = albums.get(c, id)
         if album is None:
@@ -139,11 +143,12 @@ def place_target(kind: str = Query(pattern="^(image|folder|album|start|end)$"), 
     folder = c.execute("SELECT id, name, path FROM folder WHERE id = ?", (id,)).fetchone()
     if folder is None:
         raise HTTPException(404, "No such folder")
-    spot = c.execute("SELECT lat, lon FROM folder_place WHERE folder_id = ?", (id,)).fetchone()
+    spot = c.execute("SELECT lat, lon, name FROM folder_place WHERE folder_id = ?", (id,)).fetchone()
     return {"kind": kind, "id": id, "sha": None, "title": f"the folder {folder['name'] or folder['path']}",
             "back": f"/folder/{id}", "lat": spot["lat"] if spot else None, "lon": spot["lon"] if spot else None,
-            "how": "folder" if spot else None, "label": towns.label(spot["lat"], spot["lon"]) if spot else None,
-            "by_hand": spot is not None}
+            "how": "folder" if spot else None,
+            "label": (spot["name"] or places.HandPlaces(c).label(spot["lat"], spot["lon"])) if spot else None,
+            "by_hand": spot is not None, "called": (spot["name"] or None) if spot else None}
 
 
 LINK = re.compile(r"https?://|maps\.app\.goo\.gl|goo\.gl/maps", re.I)
@@ -186,7 +191,7 @@ def place_image(image_id: int, body: SpotBody, v=Depends(viewer), c=Depends(con)
             if body.clear:
                 places.unplace_photo(w, image_id)
             else:
-                places.place_photo(w, image_id, body.lat, body.lon, v.account_id)
+                places.place_photo(w, image_id, body.lat, body.lon, v.account_id, body.name)
     except places.Problem as e:
         raise HTTPException(400, str(e)) from None
     where = places.photo_place(c, image_id, catalog.image(c, image_id))
@@ -212,10 +217,10 @@ def place_selection(body: SpotsBody, v=Depends(viewer), c=Depends(con), w=Depend
                 if body.clear:
                     places.unplace_photo(w, image_id)
                 else:
-                    places.place_photo(w, image_id, body.lat, body.lon, v.account_id)
+                    places.place_photo(w, image_id, body.lat, body.lon, v.account_id, body.name)
     except places.Problem as e:
         raise HTTPException(400, str(e)) from None
-    label = None if body.clear else towns.label(body.lat, body.lon)
+    label = None if body.clear else places.place_name(body.name) or places.HandPlaces(c).label(body.lat, body.lon)
     message = (f"Took {_photos(len(ids))} off the map." if body.clear else
                f"Saved {_photos(len(ids))}" + (f" at {label}." if label else " where they were taken."))
     return {"undo": kept.id, "label": label, "message": message}
@@ -233,7 +238,7 @@ def place_folder(folder_id: int, body: SpotBody, v=Depends(viewer), c=Depends(co
             if body.clear:
                 places.unplace_folder(c, folder_id)
             else:
-                places.place_folder(c, folder_id, body.lat, body.lon, v.account_id)
+                places.place_folder(c, folder_id, body.lat, body.lon, v.account_id, body.name)
     except places.Problem as e:
         raise HTTPException(400, str(e)) from None
     return {"undo": kept.id, "message": "Taken off the map." if body.clear else "Saved where its photos were taken."}

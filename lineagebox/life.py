@@ -156,6 +156,22 @@ def life(con: sqlite3.Connection, pid: int) -> Life:
     return Life(birth, death, periods, loose)
 
 
+def by_decade(periods: list[Period]) -> list[tuple[str, list[Period]]]:
+    """The groups ten years at a time, for a person's page to set side by side (a year or two with a photo each took a
+    whole row): ages 0 to 9, 10 to 19 and so on, or the 1940s without a birth date. Before they were born, after they
+    died and with no date stand apart, unnamed: each says what it is."""
+    out: list[tuple[str, list[Period]]] = []
+    for p in periods:
+        kind, _, n = p.key.partition(":")
+        tens = int(n) // 10 * 10 if kind in ("age", "year") else None
+        name = f"Ages {tens}–{tens + 9}" if kind == "age" else f"{tens}s" if kind == "year" else ""
+        if name and out and out[-1][0] == name:
+            out[-1][1].append(p)
+        else:
+            out.append((name, [p]))
+    return out
+
+
 def _event_label(e) -> str:
     names = events.COUPLE_EVENTS if e["person_id"] is None else events.PERSON_EVENTS
     label = names.get(e["tag"], e["tag"])
@@ -209,6 +225,12 @@ def portrait(con: sqlite3.Connection, pid: int) -> int | None:
                           ORDER BY f.id IS (SELECT cover_face_id FROM person WHERE id = :p) DESC,
                                    f.assigned_by = 'user' DESC, f.quality DESC LIMIT 1""", {"p": pid}).fetchone()
     return row[0] if row else None
+
+
+def portraits(con: sqlite3.Connection, ids) -> dict[int, int]:
+    """The face shown for each of these people who has one (portrait): their family's cards on someone's page. One
+    query each, as it is a few people, by the index of each one's faces."""
+    return {pid: face for pid in ids if (face := portrait(con, pid)) is not None}
 
 
 def portrait_choices(con: sqlite3.Connection, pid: int, limit: int = 60, year: str = "") -> list[sqlite3.Row]:

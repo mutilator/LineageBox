@@ -276,8 +276,9 @@ def album_journey(request: Request, album_id: int, near: str = Query("", max_len
     mine = albums.theirs(v, a)
     # where its maker said it started and ended, for them to see and change above the map
     ends = {side: end and {**end, "called": journeys.called(end)} for side, end in journeys.ends(a).items()}
-    return page(request, "journey.html", nav="tours", album=a, journey=journeys.of_album(c, album_id, near_km),
-                mine=mine, ends=ends if mine else None, ctx=f"album:{album_id}", near=near_km,
+    journey = journeys.of_album(c, album_id, near_km)
+    return page(request, "journey.html", nav="tours", album=a, journey=journey, mine=mine,
+                ends=ends if mine else None, ctx=f"album:{album_id}", near=journey["near"],
                 nearness=journeys.NEARNESS, least=journeys.LEAST, cfg=s.live(c))
 
 

@@ -42,6 +42,11 @@ class Town:
         """"Springfield, Illinois, United States": the region left out when it is the town's own name (Berlin)."""
         return ", ".join(p for p in dict.fromkeys((self.name, self.region, self.country)) if p)
 
+    @property
+    def short(self) -> str:
+        """"Springfield, Illinois": without the country where the region is known, for a label under a photo."""
+        return ", ".join(dict.fromkeys((self.name, self.region))) if self.region else self.full
+
 
 class _Towns:
     def __init__(self, path: Path):
@@ -163,7 +168,7 @@ def label(lat: float | None, lon: float | None, short: bool = False) -> str | No
     if found is None:
         return None
     town, km = found
-    words = town.full if not short or not town.region else ", ".join(dict.fromkeys((town.name, town.region)))
+    words = town.short if short else town.full
     if km < NEAR_KM:
         return words
     if km < AROUND_KM:
@@ -188,9 +193,10 @@ def regions_of(name: str, country: str = "United States") -> dict[str, int]:
 
 def search(text: str, limit: int = 8) -> list[dict]:
     """Towns to jump to on the map while placing a photo by hand (Town.named): in_address is True for the town of an
-    address, a start to put the pin near rather than what was asked for."""
+    address, a start to put the pin near rather than what was asked for. called: what photos put there are called
+    (places.py keeps it)."""
     towns = _towns()
     if towns is None:
         return []
     found, in_address = towns.named(text, limit)
-    return [{"name": t.full, "lat": t.lat, "lon": t.lon, "in_address": in_address} for t in found]
+    return [{"name": t.full, "called": t.short, "lat": t.lat, "lon": t.lon, "in_address": in_address} for t in found]

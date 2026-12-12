@@ -86,7 +86,10 @@ def test_two_birth_parents_and_two_adoptive_ones(con, adopted):
 
 # ---- the person page: life story, notes, portrait, sources, the life by age ----------------------------------------
 
-from lineagebox import catalog, documents, events, family_check, gedcom, gedcom_import, life  # noqa: E402
+import html  # noqa: E402
+import re  # noqa: E402
+
+from lineagebox import catalog, documents, events, family_check, gedcom, gedcom_import, life, stories  # noqa: E402
 from tests import family_fixture as fx  # noqa: E402
 from tests.test_access_web import signed_in, site  # noqa: E402,F401 - site is a fixture
 
@@ -99,7 +102,7 @@ def test_anyone_who_sees_someone_writes_their_life_story(site, cfg, con):
     assert r.status_code == 200 and r.json()["undo"]
     assert catalog.person(con, p["Bart"])["biography"] == story
     page = cora.get(f"/person/{p['Bart']}").text
-    assert "He drove a truck for thirty years." in page and 'id="story" open' in page
+    assert "He drove a truck for thirty years." in page and 'class="panel story-panel" id="story"' in page
     # the notes are another field: what readings and other trees put there stays apart
     r_notes = cora.post(f"/api/people/{p['Bart']}/story", json={"notes": "Obituary: a link"}, headers=APP)
     assert r_notes.status_code == 200
@@ -210,6 +213,57 @@ def test_the_life_by_age(site, cfg, con):
     con.execute("DELETE FROM event WHERE person_id = ? AND tag = 'BIRT'", (cora,))
     con.commit()
     assert [x.key for x in life.life(con, cora).periods] == ["year:2003", "year:2009", "year:2010"]
+
+
+def test_a_page_lists_every_way_to_add_to_it_and_asks_for_what_it_lacks(site, cfg, con):
+    """+ Add to …'s page lists every way to add to someone's page, a few questions ask for what it lacks most, their
+    family shows as cards with faces and an empty box for a missing parent, and a part with nothing in it yet waits
+    until it is asked for. The kinds of life event go from A to Z after the three most often added."""
+    p = site["people"]
+    sam = signed_in(cfg, con, site["who"]["Sam"])
+    bart = sam.get(f"/person/{p['Bart']}").text
+    assert 'id="add-menu"' in bart and "+ Add to Bart's page" in bart
+    for target in ("#add-story", "#add-event", "#add-relative", "#add-recording", "#add-source", "#notes"):
+        assert f'data-open="{target}"' in bart
+    asked = [html.unescape(q) for q in re.findall(r'<button type="button" class="gap"[^>]*>([^<]+)</button>', bart)]
+    assert asked == ["When was Bart born?", "Write Bart's life story", "Record a story about Bart"]
+    assert 'class="panel story-panel empty"' in bart and 'class="panel sources-panel empty"' in bart
+    # his family as cards: his sister's face on hers, a first letter for his mother, who has no face named
+    assert f'src="/face/{life.portrait(con, p["Cora"])}"' in bart and '<span class="ph">N</span>' in bart
+    assert 'class="fcard ghost"' not in bart  # both his parents are entered
+    # the kinds of life event: Born, Died and Married first, then every kind from A to Z
+    kinds = bart.split('<select name="tag"')[1].split("</select>")[0]
+    groups = re.findall(r'<optgroup label="([^"]+)">(.*?)</optgroup>', kinds, re.S)
+    labels = lambda part: re.findall(r'<option value="[A-Z]+">([^<]+)</option>', part)  # noqa: E731
+    assert [name for name, _ in groups] == ["Most often", "Every kind, A to Z"]
+    assert labels(groups[0][1]) == ["Born", "Died", "Married"]
+    every = labels(groups[1][1])
+    assert every == sorted(every, key=str.lower) and {"Born", "Died", "Married", "Divorced", "Other event"} <= set(every)
+    # someone with no partner has no couple's events to add: Married isn't offered
+    jim = sam.get(f"/person/{p['Jim']}").text.split('<select name="tag"')[1].split("</select>")[0]
+    assert labels(re.findall(r"<optgroup[^>]*>(.*?)</optgroup>", jim, re.S)[0]) == ["Born", "Died"]
+    assert "Married" not in jim and "Divorced" not in jim
+    # a missing parent is an empty box, and asked for: one for someone with one parent, two for someone with none
+    cal = html.unescape(sam.get(f"/person/{p['Cal']}").text)
+    assert cal.count('class="fcard ghost"') == 1 and "Who was Cal's other parent?" in cal
+    zed = html.unescape(sam.get(f"/person/{p['Zed']}").text)
+    assert zed.count('class="fcard ghost"') == 2 and "Who were Zed's parents?" in zed
+    assert 'data-word="mother"' in zed and 'data-word="father"' in zed
+    # once there is a story and a life story, they are no longer asked for, and the menu ticks them
+    stories.save(con, cfg, b"OggS" + bytes(200), site["who"]["Sam"]["id"], person_id=p["Bart"])
+    con.execute("UPDATE person SET biography = 'He drove a truck.' WHERE id = ?", (p["Bart"],))
+    con.commit()
+    bart = sam.get(f"/person/{p['Bart']}").text
+    asked = [html.unescape(q) for q in re.findall(r'<button type="button" class="gap"[^>]*>([^<]+)</button>', bart)]
+    assert asked == ["When was Bart born?", "Which records bear this out?", "Choose Bart's portrait"]
+    assert 'class="item done" data-open="#add-recording"' in bart and 'class="item done" data-open="#add-story"' in bart
+    assert 'class="panel story-panel" id="story"' in bart and "✎ Change the story" in bart
+    # notes from a reading show the part, which then offers to write the story, not to change one
+    con.execute("UPDATE person SET biography = NULL, notes = 'From an obituary' WHERE id = ?", (p["Bart"],))
+    con.commit()
+    bart = sam.get(f"/person/{p['Bart']}").text
+    assert 'class="panel story-panel" id="story"' in bart
+    assert "+ Write the life story" in bart and "✎ Change the story" not in bart
 
 
 def test_written_sources(site, cfg, con):

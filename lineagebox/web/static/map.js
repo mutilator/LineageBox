@@ -25,8 +25,13 @@ document.addEventListener("DOMContentLoaded", () => {
   let hidden = new Set();
   try { hidden = new Set(JSON.parse(localStorage.getItem("lineagebox-map-hidden") || "[]")); } catch {}
   for (const [k, l] of Object.entries(layers)) if (!hidden.has(k)) l.addTo(map);
-  L.control.layers(null, Object.fromEntries(Object.entries(kinds).map(([k, v]) =>
-    [`<i class="swatch ${k}"></i>${attrText(v.label)}`, layers[k]])), { collapsed: false }).addTo(map);
+  // open at the map's top right, but on a phone folded to a Layers button (Leaflet's own: a tap opens it, a tap on the
+  // map folds it again), where it covered half the map. Leaflet's picture for the button isn't shipped: it says Layers.
+  const legend = L.control.layers(null, Object.fromEntries(Object.entries(kinds).map(([k, v]) =>
+    [`<i class="swatch ${k}"></i>${attrText(v.label)}`, layers[k]])),
+    { collapsed: matchMedia("(max-width: 760px)").matches }).addTo(map);
+  const opener = legend.getContainer().querySelector(".leaflet-control-layers-toggle");
+  if (opener) opener.textContent = opener.title = t("Layers");
   map.on("overlayadd overlayremove", (e) => {
     const k = Object.keys(layers).find((key) => layers[key] === e.layer);
     if (e.type === "overlayadd") hidden.delete(k); else hidden.add(k);
@@ -363,13 +368,32 @@ document.addEventListener("DOMContentLoaded", () => {
     // The drop is turned inside the marker: turned itself (CSS rotate), the marker's place on the map, which Leaflet
     // gives as a transform, was turned with it, and the pin landed far from the spot. Its point is 34 px down.
     const icon = L.divIcon({ className: "map-pin", html: "<span></span>", iconSize: [28, 28], iconAnchor: [14, 34] });
+    // A place found by its name (a town of the list, or what OpenStreetMap found) is saved with that name, as the
+    // list has no town of under 5,000 people and would name the spot after a bigger one nearby (places.py). Dragging
+    // the pin to the very spot keeps it, while the pin stays in the place (its outline, else 10 km around); a click
+    // elsewhere is a spot of its own, named by its nearest town.
+    let found = null;
+    const within = (ll) => found && (found.box
+      ? L.latLngBounds([found.box[0], found.box[1]], [found.box[2], found.box[3]]).pad(0.5).contains(ll)
+      : map.distance(ll, [found.lat, found.lon]) <= 10000);
     const put = (latlng, go) => {
+      found = null;
       if (!pin) {
         pin = L.marker(latlng, { draggable: true, icon, title: t("Drag to where it was taken"), autoPan: true }).addTo(map);
-        pin.on("dragend", () => { save.disabled = false; });
+        pin.on("dragend", () => {
+          save.disabled = false;
+          if (!within(pin.getLatLng())) found = null;
+        });
       } else pin.setLatLng(latlng);
       save.disabled = false;
       if (go) map.setView(latlng, Math.max(map.getZoom(), 12));
+    };
+    // what the place found is called, kept with the pin (and for a journey's start or end, its name unless given one)
+    let filled = "";
+    const call = (f) => {
+      if (!f.called) return;
+      found = { name: f.called, lat: f.lat, lon: f.lon, box: f.box || null };
+      if (end && (!named.value.trim() || named.value === filled)) named.value = filled = f.called;
     };
     // a spot found by coordinates or an address: shown close up, or whole when OpenStreetMap says how big it is
     const putAt = (f, zoom) => {
@@ -377,7 +401,12 @@ document.addEventListener("DOMContentLoaded", () => {
       if (f.box) map.fitBounds([[f.box[0], f.box[1]], [f.box[2], f.box[3]]], { maxZoom: zoom });
       else map.setView([f.lat, f.lon], Math.max(map.getZoom(), zoom));
     };
-    if (target.lat != null) { put([target.lat, target.lon], true); save.disabled = true; fitted = true; }
+    if (target.lat != null) {
+      put([target.lat, target.lon], true);
+      save.disabled = true;
+      fitted = true;
+      if (target.called) found = { name: target.called, lat: target.lat, lon: target.lon, box: null };
+    }
     // A journey's start or end has a name ("Home"), may be one of the places the maker's journeys started or ended
     // at before (those of the nearest years first, as home moves), and the start may be the end as well: ticked when
     // the journey has no end yet, or ends where it starts.
@@ -427,7 +456,7 @@ document.addEventListener("DOMContentLoaded", () => {
     };
     save.onclick = async () => {
       const ll = pin.getLatLng();
-      if (await send({ lat: ll.lat, lon: ll.lng })) {
+      if (await send({ lat: ll.lat, lon: ll.lng, ...(found && !end ? { name: found.name } : {}) })) {
         save.disabled = true;
         clear.hidden = false;
         where.textContent = t("Saved. Drag the pin and save again to move it.");
@@ -452,6 +481,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const hint = (text) => el("li", { className: "hint", textContent: text });
     const pick = (f) => {
       if (f.exact) putAt(f, 17); else put([f.lat, f.lon], true);
+      call(f);
       list.replaceChildren();
     };
     const lookUp = async (q) => {
@@ -473,6 +503,7 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       const go = (f) => {
         putAt(f, 18);
+        call(f);
         list.replaceChildren();
         where.textContent = d.street
           ? t("OpenStreetMap knows the street but not the house number: drag the pin to the house, then save.")

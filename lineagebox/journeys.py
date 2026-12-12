@@ -12,9 +12,13 @@ the camera's GPS, then the nearest folder put on the map by hand or named for a 
 place at all is counted and left out of the line, so the page can say how many there are and where to put them.
 
 How near counts as the same place is the family's to pick (NEARNESS): 5 km keeps neighboring towns apart, 100 km
-makes a day's drive one stop. Nothing else is kept in the catalog -- a journey is read from the album every time it
-is shown -- so putting the photos in another order, or on the map, changes it at once, with nothing to keep up to
-date.
+makes a day's drive one stop. Unless they pick, it is NEAR_KM, or the nearer one that makes a journey of an album all
+taken within NEAR_KM: a week in the mountains, staying in one town and spending days in the next (`of_photos`). Nothing
+else is kept in the catalog -- a journey is read from the album every time it is shown -- so putting the photos in
+another order, or on the map, changes it at once, with nothing to keep up to date.
+
+A stop is called by the name of the place its photos were put at by name (places.py: "Cooperstown, New York", a
+village too small for the town list), else as the map calls where it is (HandPlaces.label).
 
 But a trip mostly starts and ends at home, and nobody takes photos of the morning they left: the album's maker can say
 where it started and where it ended (the album's start_* and end_* columns, albums.set_end), with no photos there.
@@ -38,23 +42,24 @@ SIDES = ("start", "end")        # the ends of a journey its maker may put on the
 USED = 8                        # places other journeys started or ended at, offered for this one's
 
 
-def nearness(km) -> float:
-    """The distance a page asked for, if it is one of those offered; else the usual one."""
+def nearness(km) -> float | None:
+    """The distance a page asked for, if it is one of those offered; else None, the usual one (`of_photos`)."""
     try:
         asked = float(km)
     except (TypeError, ValueError):
-        return NEAR_KM
-    return asked if asked in NEARNESS else NEAR_KM
+        return None
+    return asked if asked in NEARNESS else None
 
 
-def where(con: sqlite3.Connection, image_ids) -> dict[int, dict]:
-    """Where each of these photos was taken, as the map works it out: {image id: {lat, lon, how, name}}. `how` is
-    "photo" (put on the map by hand), "gps", "folder" (a folder put there by hand) or "name" (a place a folder's name
-    gives). Photos with no place at all are left out. On a member's connection, only what they may see."""
+def where(con: sqlite3.Connection, image_ids, hand: places.HandPlaces | None = None) -> dict[int, dict]:
+    """Where each of these photos was taken, as the map works it out: {image id: {lat, lon, how, name, called}}. `how`
+    is "photo" (put on the map by hand), "gps", "folder" (a folder put there by hand) or "name" (a place a folder's
+    name gives); `called` is the name of a place by hand found by its name, else None. Photos with no place at all are
+    left out. On a member's connection, only what they may see."""
     ids = list(dict.fromkeys(image_ids))
     if not ids:
         return {}
-    hand = places.HandPlaces(con)
+    hand = hand or places.HandPlaces(con)
     coords = {r[0]: (r[1], r[2]) for r in con.execute("SELECT name, lat, lon FROM place WHERE lat IS NOT NULL")}
     found: dict[int, dict] = {}
     for r in con.execute(f"""SELECT i.id, i.gps_lat, i.gps_lon, min(f.folder_id) AS folder_id, min({ORIGIN}) AS origin
@@ -62,35 +67,35 @@ def where(con: sqlite3.Connection, image_ids) -> dict[int, dict]:
                              WHERE i.id IN (SELECT value FROM json_each(?)) AND {VISIBLE} GROUP BY i.id""",
                          (json.dumps(ids),)):
         if (own := hand.photos.get(r["id"])) is not None:
-            found[r["id"]] = {"lat": own[0], "lon": own[1], "how": "photo", "name": None}
+            found[r["id"]] = {"lat": own[0], "lon": own[1], "how": "photo", "name": None,
+                              "called": hand.called.get(r["id"])}
         elif r["gps_lat"] is not None and r["gps_lon"] is not None:
-            found[r["id"]] = {"lat": r["gps_lat"], "lon": r["gps_lon"], "how": "gps", "name": None}
+            found[r["id"]] = {"lat": r["gps_lat"], "lon": r["gps_lon"], "how": "gps", "name": None, "called": None}
         elif (hit := hand.nearest(r["origin"], r["folder_id"], coords)) is not None:
             folder_id, name, by_hand = hit
             if by_hand is not None:
                 found[r["id"]] = {"lat": by_hand[0], "lon": by_hand[1], "how": "folder",
-                                  "name": hand.folder_name(folder_id)}
+                                  "name": hand.folder_name(folder_id), "called": hand.folder_called.get(folder_id)}
             else:
-                found[r["id"]] = {"lat": coords[name][0], "lon": coords[name][1], "how": "name", "name": name}
+                found[r["id"]] = {"lat": coords[name][0], "lon": coords[name][1], "how": "name", "name": name,
+                                  "called": None}
     return found
 
 
 def place_words(con: sqlite3.Connection, image_ids) -> dict[int, dict]:
     """Where each of these photos was taken, in words, for the labels under an album's photos: {image id: {"place":
-    "Springfield, Illinois", "full": with its country, "how": as where() says}}. A place a folder's name gives is
-    named as the folder names it. Photos with no place at all are left out."""
+    "Springfield, Illinois", "full": with its country, "how": as where() says}}. A place put on the map by name, or
+    a folder's name gives, is called by that name; anywhere else as the map calls it (HandPlaces.label). Photos with
+    no place at all are left out."""
     out: dict[int, dict] = {}
-    said: dict[tuple, tuple] = {}  # a trip's photos are mostly taken in a few places: each looked up once
-    for image_id, spot in where(con, image_ids).items():
-        if spot["how"] == "name":
-            short = full = spot["name"]
+    hand = places.HandPlaces(con)
+    for image_id, spot in where(con, image_ids, hand).items():
+        if spot["called"] or spot["how"] == "name":
+            short = full = spot["called"] or spot["name"]
         else:
-            key = (round(spot["lat"], 3), round(spot["lon"], 3))
-            if key not in said:
-                bare = f"{spot['lat']:.3f}, {spot['lon']:.3f}"
-                said[key] = (towns.label(spot["lat"], spot["lon"], short=True) or bare,
-                             towns.label(spot["lat"], spot["lon"]) or bare)
-            short, full = said[key]
+            bare = f"{spot['lat']:.3f}, {spot['lon']:.3f}"
+            short = hand.label(spot["lat"], spot["lon"], short=True) or bare
+            full = hand.label(spot["lat"], spot["lon"]) or bare
         out[image_id] = {"place": short, "full": full, "how": spot["how"]}
     return out
 
@@ -131,7 +136,7 @@ def called(end: dict) -> str:
 
 def _stop(lat: float, lon: float, how: str, name: str | None) -> dict:
     return {"lat": lat, "lon": lon, "how": how, "name": name, "lats": [], "lons": [], "photos": [], "count": 0,
-            "from": None, "to": None, "words": "", "given": None, "start": False, "end": False}
+            "from": None, "to": None, "words": "", "given": None, "start": False, "end": False, "called": {}}
 
 
 def _give(stop: dict, side: str, end: dict) -> None:
@@ -142,10 +147,26 @@ def _give(stop: dict, side: str, end: dict) -> None:
         stop["given"] = end
 
 
-def of_photos(photos: list[dict], found: dict[int, dict], near_km: float = NEAR_KM, given: dict | None = None) -> dict:
+def of_photos(photos: list[dict], found: dict[int, dict], near_km: float | None = None, given: dict | None = None,
+              label=towns.label) -> dict:
     """The journey a list of photos in their order makes, given where each was taken (`where` above), and where its
     maker said it started and ended (`ends`), if anywhere. Each photo needs an "id"; "sha256", "taken_at", "caption"
-    and "own" are used where they are there."""
+    and "own" are used where they are there. label(lat, lon) says where a stop is (HandPlaces.label).
+
+    near_km None is the usual nearness: NEAR_KM, or, for photos all taken within it, the nearer of NEARNESS that makes
+    a journey of them, as a trip around one area (staying in one town, days out in the next) is still a trip. The
+    answer's "near" says which."""
+    if near_km is None:
+        made = usual = _of_photos(photos, found, NEAR_KM, given, label)
+        for km in sorted((k for k in NEARNESS if k < NEAR_KM), reverse=True):
+            if len(made["stops"]) >= LEAST:
+                break
+            made = _of_photos(photos, found, km, given, label)
+        return made if len(made["stops"]) >= LEAST else usual
+    return _of_photos(photos, found, near_km, given, label)
+
+
+def _of_photos(photos: list[dict], found: dict[int, dict], near_km: float, given: dict | None, label) -> dict:
     given = given or {}
     made: list[dict] = []
     if start := given.get("start"):  # the first stop, photos or not: those taken near it join it
@@ -170,6 +191,8 @@ def of_photos(photos: list[dict], found: dict[int, dict], near_km: float = NEAR_
             stop["to"] = when if stop["to"] is None else max(stop["to"], when)
         if not stop["words"]:
             stop["words"] = " ".join(str(p.get("caption") or p.get("own") or "").split())
+        if spot.get("called"):
+            stop["called"][spot["called"]] = stop["called"].get(spot["called"], 0) + 1
     if end := given.get("end"):  # the last stop: the one the photos end at, if near, else one of its own
         if not made or towns.km_between(made[-1]["lat"], made[-1]["lon"], end["lat"], end["lon"]) > near_km:
             made.append(_stop(end["lat"], end["lon"], "given", None))
@@ -178,16 +201,18 @@ def of_photos(photos: list[dict], found: dict[int, dict], near_km: float = NEAR_
     stops, last, km = [], None, 0.0
     for n, stop in enumerate(made, 1):
         town = None
+        # the name most of its photos were put on the map by ("Cooperstown, New York")
+        called = max(stop["called"], key=stop["called"].get) if stop["called"] else None
         if put := stop["given"]:  # where its maker put it, called what they called it, else by its town
             lat, lon = put["lat"], put["lon"]
-            town = towns.label(lat, lon)
+            town = called or label(lat, lon)
             name = put["name"] or town
         else:
             lat, lon = _middle(stop["lats"], stop["lons"])
-            # a place a folder's name gave is already a place's own name ("Yellowstone National Park"); otherwise
-            # the nearest town says where this is, and failing that the folder someone put on the map, or the bare
-            # position
-            name = stop["name"] if stop["how"] == "name" else towns.label(lat, lon) or stop["name"]
+            # a place a folder's name gave is already a place's own name ("Yellowstone National Park"), as is one its
+            # photos were put at by name; otherwise the nearest town says where this is, and failing that the folder
+            # someone put on the map, or the bare position
+            name = called or (stop["name"] if stop["how"] == "name" else label(lat, lon) or stop["name"])
         leg = towns.km_between(last[0], last[1], lat, lon) if last else 0.0
         km += leg
         stops.append({"n": n, "name": name or f"{lat:.3f}, {lon:.3f}", "lat": round(lat, 5), "lon": round(lon, 5),
@@ -200,12 +225,14 @@ def of_photos(photos: list[dict], found: dict[int, dict], near_km: float = NEAR_
             "days": _days(min(dated), max(dated)) if dated else None, "near": near_km}
 
 
-def of_album(con: sqlite3.Connection, album_id: int, near_km: float = NEAR_KM) -> dict:
+def of_album(con: sqlite3.Connection, album_id: int, near_km: float | None = None) -> dict:
     """The journey an album draws, in the album's own order, as the connection sees its photos, from where its maker
     said it started to where it ended."""
     album = albums.get(con, album_id)
     photos = albums.photos(con, album_id)
-    return of_photos(photos, where(con, [p["id"] for p in photos]), near_km, ends(album) if album else None)
+    hand = places.HandPlaces(con)
+    return of_photos(photos, where(con, [p["id"] for p in photos], hand), near_km, ends(album) if album else None,
+                     hand.label)
 
 
 def _albums(con: sqlite3.Connection, album_ids=None) -> dict[int, dict]:
@@ -215,7 +242,7 @@ def _albums(con: sqlite3.Connection, album_ids=None) -> dict[int, dict]:
     return {r["id"]: dict(r) for r in rows if wanted is None or r["id"] in wanted}
 
 
-def on_map(con: sqlite3.Connection, near_km: float = NEAR_KM) -> list[dict]:
+def on_map(con: sqlite3.Connection, near_km: float | None = None) -> list[dict]:
     """Every journey the map can draw: each album the connection sees whose photos (and the places its maker said it
     started and ended at) make LEAST stops or more, with its stops in the album's order and the years its photos were
     taken (the map shows one year at a time). Worked out for all the albums together, and kept for a minute by the
@@ -225,13 +252,14 @@ def on_map(con: sqlite3.Connection, near_km: float = NEAR_KM) -> list[dict]:
         return []
     order = {album_id: albums.photo_ids(con, album_id) for album_id in every_album}
     every = list(dict.fromkeys(i for ids in order.values() for i in ids))
-    found = where(con, every)
+    hand = places.HandPlaces(con)
+    found = where(con, every, hand)
     taken = dict(con.execute("SELECT id, taken_at FROM image WHERE id IN (SELECT value FROM json_each(?))",
                              (json.dumps(every),)))
     out = []
     for album_id, ids in order.items():
         made = of_photos([{"id": i, "taken_at": taken.get(i)} for i in ids], found, near_km,
-                         ends(every_album[album_id]))
+                         ends(every_album[album_id]), hand.label)
         if len(made["stops"]) < LEAST:
             continue
         years = sorted({int(d[:4]) for s in made["stops"] for d in (s["from"], s["to"]) if d})
@@ -242,14 +270,15 @@ def on_map(con: sqlite3.Connection, near_km: float = NEAR_KM) -> list[dict]:
     return out
 
 
-def how_many(con: sqlite3.Connection, album_ids, near_km: float = NEAR_KM) -> dict[int, int]:
+def how_many(con: sqlite3.Connection, album_ids, near_km: float | None = None) -> dict[int, int]:
     """How many stops each of these albums makes, worked out together: which of them draw a journey (LEAST or more),
     for the album pages and the list of albums to offer it."""
     seen = _albums(con, album_ids)
     order = {album_id: albums.photo_ids(con, album_id) for album_id in dict.fromkeys(album_ids)}
     found = where(con, [i for ids in order.values() for i in ids])
+    # the stops are counted, not named: the town list is never asked
     return {album_id: len(of_photos([{"id": i} for i in ids], found, near_km,
-                                    ends(seen[album_id]) if album_id in seen else None)["stops"])
+                                    ends(seen[album_id]) if album_id in seen else None, lambda lat, lon: None)["stops"])
             for album_id, ids in order.items()}
 
 

@@ -369,7 +369,7 @@ def test_the_export_writes_every_field_its_format_describes(known, con, cfg, tmp
     con.execute("UPDATE file SET missing = 1 WHERE path = ?", (rel("Owen", "Zoo", "DSC_0001.jpg"),))
     con.execute("UPDATE image SET camera_taken_at = '2012-06-03T09:00:00' WHERE id = ?", (zoo,))
     con.execute("UPDATE image SET gps_lat = 1.5, gps_lon = 2.5, media = 'video' WHERE id = ?", (blue,))
-    places.place_photo(con, blue, 48.85, 2.35)
+    places.place_photo(con, blue, 48.85, 2.35, name="Paris, Île-de-France")
     places.place_folder(con, con.execute("SELECT id FROM folder WHERE path = ?", (rel("2012", "Zoo"),)).fetchone()[0],
                         32.7, -117.1)
     face = con.execute("SELECT id FROM face WHERE image_id = ?", (zoo,)).fetchone()[0]
@@ -398,9 +398,11 @@ def test_the_export_writes_every_field_its_format_describes(known, con, cfg, tmp
     assert z_rec["date"]["camera_wrote"] == "2012-06-03T09:00:00"
     assert z_rec["faces"][0]["not_people"] == [ada]
     assert b_rec["gps"] == {"lat": 1.5, "lon": 2.5} and b_rec["placed"]["lat"] == 48.85
+    assert b_rec["placed"]["name"] == "Paris, Île-de-France"  # found by its name
     assert {"box": [0.5, 0.5, 0.6, 0.6], "frame_seconds": 12.5, "person": ada, "named_by": "hand"} in b_rec["faces"]
     assert {"event": {"tag": "MARR", "date": "1975", "couple": [a, b]}} in b_rec["document"]["records"]
     assert b_rec["transcript_corrections"] == [{"at": 12.4, "text": "Happy birthday, Owen!"}]
     assert [(f["path"], f["lat"]) for f in data["placed_folders"]] == [(rel("2012", "Zoo"), 32.7)]
+    assert "name" not in data["placed_folders"][0]  # a spot clicked on the map: no name to keep
     owen_rec = next(p for p in data["people"] if p["id"] == owen)
     assert owen_rec["files_elsewhere"] == [{"file": "scans/owen.jpg", "title": "Owen at ten"}]

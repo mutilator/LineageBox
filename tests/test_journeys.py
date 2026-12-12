@@ -69,9 +69,10 @@ def test_photos_taken_near_one_another_are_one_stop(con, cfg, library, trip):
     assert len(one["stops"]) == 6 and one["stops"][1]["count"] == 2
     apart = journeys.of_album(con, trip["album"], 5.0)
     assert len(apart["stops"]) == 7 and apart["stops"][1]["count"] == 1
-    # the pages only offer the distances they know; anything else is the usual one
-    assert journeys.nearness(5) == 5.0 and journeys.nearness(7) == journeys.NEAR_KM
-    assert journeys.nearness(None) == journeys.NEAR_KM and journeys.nearness("100") == 100.0
+    # the pages only offer the distances they know; anything else is the usual one (None)
+    assert journeys.nearness(5) == 5.0 and journeys.nearness(7) is None
+    assert journeys.nearness(None) is None and journeys.nearness("100") == 100.0
+    assert journeys.of_album(con, trip["album"])["near"] == journeys.NEAR_KM  # a trip far and wide: the usual 25 km
 
 
 def test_photos_with_no_place_are_counted_not_dropped(con, cfg, library, trip):
@@ -126,6 +127,38 @@ def test_an_album_with_no_places_says_what_it_takes(con, cfg, library):
     album = home.get(f"/album/{album_id}").text  # the button comes only once it draws one
     assert f'<a class="button" href="/album/{album_id}/journey">' not in album
     assert "draw <b>its journey</b>" in album
+
+
+def test_a_trip_around_one_area_draws_its_journey(con, cfg, trip):
+    """A week in two villages 12 km apart, too small for the town list and put on the map by their names: one stop at
+    the usual 25 km, so the journey is read at 5 km, its stops called by those names, not the nearest bigger town."""
+    stay, day_out = (42.7006, -74.9243, "Cooperstown, New York"), (42.5906, -74.9449, "Milford, New York")
+    order = [(n, stay) for n in ("home.jpg", "denver.jpg")] + [("yellowstone.jpg", day_out)] + [
+        ("rushmore.jpg", stay), ("mall.jpg", (42.7040, -74.9220, "")), ("back.jpg", day_out)]  # a click near the stay
+    for name, (lat, lon, called) in order:
+        places.place_photo(con, trip["ids"][name], lat, lon, name=called)
+    week = albums.create(con, "A week in the hills", None)
+    albums.add(con, week, [trip["ids"][name] for name, _ in order])
+    con.commit()
+    assert len(journeys.of_album(con, week, 25.0)["stops"]) == 1
+    found = journeys.of_album(con, week)
+    assert found["near"] == 5.0
+    assert [(s["name"], s["count"]) for s in found["stops"]] == [
+        ("Cooperstown, New York", 2), ("Milford, New York", 1), ("Cooperstown, New York", 2), ("Milford, New York", 1)]
+    assert journeys.how_many(con, [week]) == {week: 4}
+    assert {j["album_id"] for j in journeys.on_map(con)} >= {week, trip["album"]}
+    home = TestClient(webapp.create_app(cfg), client=LAN)
+    assert "See the journey" in home.get(f"/album/{week}").text
+    page = home.get(f"/album/{week}/journey").text
+    assert f'<a class="chip on" href="/album/{week}/journey?near=5"' in page  # the distance it was read at
+    assert "Cooperstown, New York" in page and "Oneonta" not in page
+    # the album's places and dates say the names too
+    assert "📍 Cooperstown, New York" in home.get(f"/album/{week}?facts=1").text
+    # one place alone still draws none, at any distance
+    alone = albums.create(con, "At the lake", None)
+    albums.add(con, alone, [trip["ids"]["home.jpg"], trip["ids"]["denver.jpg"]])
+    con.commit()
+    assert journeys.of_album(con, alone)["near"] == journeys.NEAR_KM and journeys.how_many(con, [alone]) == {alone: 1}
 
 
 def test_put_in_date_order_and_undo_it(con, cfg, trip):

@@ -56,6 +56,7 @@ OTHER_WORDS = ("friend", "best friend", "family friend", "coworker", "neighbor",
 # Headings on the Family page, closest first
 GROUPS = ("you", "partner", "parents", "siblings", "children", "grandchildren", "grandparents", "aunts and uncles",
           "nieces and nephews", "cousins", "in-laws", "step-family", "extended family", "former family")
+DIRECT = ("grandparents", "grandchildren")  # what a person's page shows of the family worked out, at first
 _ORDINALS = {2: "second", 3: "third", 4: "fourth", 5: "fifth"}
 
 
@@ -448,6 +449,26 @@ def worked_out(g: Graph, pid: int) -> list[tuple[str, list[tuple[int, str]]]]:
         if x not in entered:
             groups.setdefault(k.group, []).append((x, k.label))
     return [(name, groups[name]) for name in GROUPS if name in groups]
+
+
+def direct_line(theirs: list[tuple[str, list[tuple[int, str]]]]) -> tuple[list, list]:
+    """What worked_out gives, in two: the grandparents and grandchildren (not the great-), which with the parents and
+    children entered above them are two generations each way, what a person's page shows at first; and everyone else,
+    by group as before, for when they are asked for (/person/{id}/relatives). In a tree read from a family book the
+    rest are hundreds, cousins and their wives and husbands mostly. What is left of the grandparents and grandchildren
+    is the great- ones, named so and listed first, the older generation first."""
+    near, rest = [], []
+    for name, kin in theirs:
+        close = [(x, label) for x, label in kin if name in DIRECT and "great-" not in label]
+        others = [k for k in kin if k not in close]
+        if close:
+            near.append((name, close))
+        if others:
+            rest.append(("great-" + name if name in DIRECT else name, others))
+    near.sort(key=lambda group: DIRECT.index(group[0]))  # the older generation first
+    greats = ["great-" + name for name in DIRECT]
+    rest.sort(key=lambda group: greats.index(group[0]) if group[0] in greats else len(greats))
+    return near, rest
 
 
 def plural(label: str) -> str:

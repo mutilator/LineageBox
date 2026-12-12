@@ -54,10 +54,12 @@ def test_family_tree_problems(con, cfg):
     assert client.post("/api/family/link", json={"a": gina, "what": "parent", "b": linda}, headers=APP).status_code == 200
     assert family.load(con).parents[gina] == {paul, linda}
     pauls = client.get(f"/person/{paul}").text
-    assert f'data-body=\'{{"a": {nadia}, "b": {linda}, "what": "parent"}}\'' in pauls and "with Linda Bishop?" in pauls
+    assert f'data-body=\'{{"a": {nadia}, "b": {linda}, "what": "parent"}}\'' in pauls
+    assert "Linda Bishop is the other parent" in pauls
     assert f'data-body=\'{{"a": {gina}, "b": {linda}, "what": "parent"}}\'' not in pauls  # she has both now
-    # someone with one parent entered can be given another right in the list on their page
-    assert "Another parent" in client.get(f"/person/{lyle}").text and "Another parent" not in client.get(f"/person/{gina}").text
+    # someone with one parent entered has an empty box for the other, which opens the form to add them
+    assert 'class="fcard ghost"' in client.get(f"/person/{lyle}").text
+    assert 'class="fcard ghost"' not in client.get(f"/person/{gina}").text
     assert client.post(f"/api/people/{lyle}/link", json={"name": "Ray Hart", "word": "father"}, headers=APP).status_code == 200
 
     # right as it is: not listed again

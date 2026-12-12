@@ -15,16 +15,24 @@ or keeps. The photos you uploaded, and those others shared with you, you can als
 the rest of the family.{% endtrans %}</p>
 {% endif %}
 
-{%- if "private" in parts %}
-{#- private papers first, by themselves: what family members shouldn't see matters more than the rest #}
-<div class="cards private-cards">
-  {%- with part = "private" %}<div data-later="/cleanup/counts/private">{% include "_cleanup_counts.html" %}</div>{% endwith %}
-</div>
-{%- endif %}
-<div class="cards">
-  {%- for part in parts if part not in ("described", "private") %}
-  <div data-later="/cleanup/counts/{{ part }}">{% include "_cleanup_counts.html" %}</div>
-  {%- endfor %}
-</div>
+{#- Every card starts under Loading, and moves as its number comes (app.js, data-goes): to Needs attention when there
+    is something to look at, else to No issues; a section with no card left is not shown (app.css). Private papers come
+    first, as what family members shouldn't see matters more than the rest. #}
+<section class="cleanup-part" id="cleanup-loading" aria-labelledby="cleanup-loading-h">
+  <h2 id="cleanup-loading-h">{% trans %}Loading{% endtrans %}</h2>
+  <div class="cards">
+    {%- for part in parts if part != "described" %}
+    <div data-later="/cleanup/counts/{{ part }}">{% include "_cleanup_counts.html" %}</div>
+    {%- endfor %}
+  </div>
+</section>
+<section class="cleanup-part" id="cleanup-needs-part" aria-labelledby="cleanup-needs-h">
+  <h2 id="cleanup-needs-h">{% trans %}Needs attention{% endtrans %}</h2>
+  <div class="cards" id="cleanup-needs"></div>
+</section>
+<section class="cleanup-part" id="cleanup-clear-part" aria-labelledby="cleanup-clear-h">
+  <h2 id="cleanup-clear-h">{% trans %}No issues{% endtrans %}</h2>
+  <div class="cards" id="cleanup-clear"></div>
+</section>
 <div data-later="/cleanup/counts/described"></div>
 {% endblock %}

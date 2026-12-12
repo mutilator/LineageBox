@@ -1,0 +1,12 @@
+{#- The rest of someone's family as worked out from them (family.direct_line): loaded into their page when asked for.
+    Each group under its own heading, with how many, so a long one (hundreds of cousins) ends where the next begins. #}
+{%- for group, kin_here in theirs %}
+<section class="kin-group">
+  <h4>{{ group|capitalize }} <small>{{ kin_here|length|number }}</small></h4>
+  <div class="kin-names">
+    {%- for pid, label in kin_here %}<span class="link"><a href="/person/{{ pid }}">{{ g.name(pid) }}</a><span class="hint inline">{{ label }}</span></span>{% endfor %}
+  </div>
+</section>
+{%- else %}
+<p class="hint">{% trans %}Nobody else.{% endtrans %}</p>
+{%- endfor %}

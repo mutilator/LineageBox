@@ -209,6 +209,15 @@ def test_the_cleanup_page_opens_before_its_numbers_are_worked_out(lib, cfg):
     copies = client.get("/cleanup/counts/copies").text  # ZOO_A and ZOO_B are the same photo
     assert 'href="/cleanup/copies"' in copies and '<span class="num">1</span>' in copies
     assert page.count('href="/cleanup/reference/') == len(cleanup.REFERENCE_LABELS)
+    # every card waits under Loading, then says where it goes (app.js data-goes): Needs attention with something to
+    # look at, else No issues, and the lists of what was done always No issues, so the page doesn't shuffle
+    loading = page[page.index('id="cleanup-loading"'):page.index('id="cleanup-needs-part"')]
+    assert loading.count('class="num loading"') == cards and "data-goes" not in loading
+    assert 'id="cleanup-needs"' in page and 'id="cleanup-clear"' in page
+    assert 'href="/cleanup/copies" data-goes="#cleanup-needs"' in copies
+    assert 'href="/cleanup/damaged" data-goes="#cleanup-clear"' in client.get("/cleanup/counts/damaged").text
+    assert 'href="/cleanup/removed" data-goes="#cleanup-clear"' in client.get("/cleanup/counts/removed").text
+    assert 'data-goes="#cleanup-clear"' in client.get("/cleanup/counts/changes").text
     assert client.get("/cleanup/counts/nope").status_code == 404
 
 

@@ -388,8 +388,8 @@ def test_the_family_around_one_person(con, cfg):
 
 
 def test_the_family_page_folds_away_all_but_the_family_around_you(con, cfg):
-    """Reading into the tree at the top (admins), the family around you open, the groups below folded, each
-    relationship a group of its own to glance at, and GEDCOM's Export and Import at the bottom."""
+    """The family around you open at the top, the groups below folded, each relationship a group of its own to glance
+    at, then reading into the tree (admins) and GEDCOM's Export and Import at the bottom."""
     ids = {n: people.person_id(con, n) for n in ("Ana", "Dad", "Mum", "Sis", "Cousin", "Aunt", "Rex", "Coach")}
     for who, word, other in (("Ana", "father", "Dad"), ("Ana", "mother", "Mum"), ("Ana", "sister", "Sis"),
                              ("Mum", "sister", "Aunt"), ("Aunt", "son", "Cousin"), ("Ana", "pet", "Rex")):
@@ -399,8 +399,8 @@ def test_the_family_page_folds_away_all_but_the_family_around_you(con, cfg):
     con.commit()
     page = TestClient(webapp.create_app(cfg), client=LAN).get("/family").text
     main = page.split("<main", 1)[1]
-    order = [main.index(s) for s in ('<h1>Family</h1>', 'id="read"', 'id="view"', "Everyone, by relationship",
-                                     "Friends, pets and others", "Acquaintances, by group", 'id="gedcom"')]
+    order = [main.index(s) for s in ('<h1>Family</h1>', 'id="view"', "Everyone, by relationship",
+                                     "Friends, pets and others", "Acquaintances, by group", 'id="read"', 'id="gedcom"')]
     assert order == sorted(order)
     reading = main.split('id="read"', 1)[1].split("</details>", 1)[0]
     assert "Use local AI to read family events from text documents and pictures" in reading

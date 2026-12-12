@@ -6,6 +6,82 @@ copies it there when the version is tagged ([releases](docs/development.md#relea
 A **catalog update** adds to the catalog's tables. LineageBox copies the catalog before it updates it, and earlier
 versions can't open the updated one.
 
+## 1.16.2 (2026-12-12)
+
+**Catalog update** (migration 051).
+
+### Updated
+
+- **A person's page shows two generations each way.** The family worked out from what was entered (grandparents,
+  aunts and uncles, cousins, in-laws...) was listed whole on each person's page, hundreds of names for someone in a
+  family read from a book, and its kinds ran together with nothing to show where one ended. Now the page lists their
+  grandparents and grandchildren, with the parents and children above them, and **The rest of the family** below
+  says how many more there are and opens them, each kind under its own heading
+  ([the family tree](docs/user-guide.md#the-family-tree)).
+- **A person's page starts with who they are.** Their years stand beside their name, and when and where they were
+  born and died, their names, groups and sex are written out beside their portrait, where boxes to rename, merge and
+  fill in each of those filled the first screen, a phone's whole screen. **✎ Edit** shows those boxes in their place,
+  with **Remove** for admins, which was at the foot of the page; the keys for them open it too
+  ([a person's page](docs/user-guide.md#a-persons-page)).
+- **A person's page asks for what it lacks.** **+ Add to …'s page**, beside their name, lists every way to add to it,
+  ticked where there is something already, and a few questions under their details ask for what it lacks most (when
+  they were born, who their parents were, their life story); each opens its form in its place. Their family are cards
+  with their faces, an empty box stands for a parent not entered yet, and how each is linked is under **⋯** on their
+  card. Life events are changed with **✎** where they are in Life, by age, with those not dated yet at its end, where
+  a Life events list of their own repeated them. The kinds of event to add start with Born, Died and Married, then go
+  from A to Z. A life story, sources and recorded stories show once there is one, where empty panels stood
+  ([a person's page](docs/user-guide.md#a-persons-page)).
+- **Life, by age takes a third less room.** Its groups come ten years at a time, side by side, each as wide as its
+  photos need: a year with one photo took a whole row.
+- **Home shows your photos sooner.** Getting started is open in full for a new LineageBox's first two days; after
+  that, while steps are left, it is one line at the top (how many are done, a bar and the next step) that opens the
+  list, where it pushed memories below the first screen. The buttons to your closest family come right under the
+  memories, and photos shared with you are a small shelf ([the first steps](docs/user-guide.md#the-first-steps)).
+- **A photo's page puts first what it is about.** Its side panel starts with when and where it was taken, then the
+  caption, the people in it, the AI's description, and comments and stories; the box to change the date is under
+  **Change the date**, and an empty caption is **+ Add a caption**. **People** says how many faces are unnamed and
+  shows each one to name; in a crowd of more than six unnamed faces the three largest are shown and the rest fold
+  under one line, which a click on one of them on the photo opens ([a photo's page](docs/user-guide.md#a-photos-page)).
+- **The Timeline goes by decade.** Buttons at the top jump to a decade, each decade has its heading and count, and
+  the months' names stay above the bars while the years scroll by. A year's events show when it is pointed at or
+  opened, for every year alike ([browsing](docs/user-guide.md#browsing)).
+- **The map is bigger.** What the circles and colors mean is folded under **How the map works**, beside its name, and
+  the years' bars and slider are closer together above it, so the map takes the rest of the screen. On a phone the
+  box of what is drawn is folded into **Layers** at the top right, where it covered half the map.
+- **The Family page starts with the tree.** **View in classic family tree style** and **A book of this family** are
+  beside the name at the top, the tree is framed as a part of its own, and **Read into the family tree**, for admins,
+  is near the foot, above family tree programs ([the family tree](docs/user-guide.md#the-family-tree)).
+- **Cleanup sorts its cards as their numbers come.** Every card starts under **Loading** and moves to **Needs
+  attention** or **No issues** once its number is worked out, so what needs doing is together and the page doesn't
+  shuffle as you read it. Recent changes, Kept and Removed are always under No issues ([cleanup](docs/user-guide.md#cleanup)).
+- **People picks out who has photos.** **With photos**, **No photos** and **All** beside the box to find someone
+  pick out either, with their numbers, and **×** in the box clears what is typed
+  ([naming faces](docs/user-guide.md#naming-faces)).
+- **An album is renamed from its name.** **✎** beside the album's name at the top changes its name, words and
+  category, in place of the Rename button. **Put them on the map** is gone from the top: **Select photos**, then
+  **Select all**, places every photo in it ([albums](docs/user-guide.md#albums-and-favorites)).
+
+### Fixed
+
+- **The † after a name stays beside it.** On the Family page's cards, the mark after the name of someone who has died
+  could wrap onto a line of its own.
+- **Buttons on a phone keep their words in the middle.** On a touch screen, links and folds drawn as buttons (Through
+  the years, A book of …, Edit) are made taller to tap, and their words stayed at the top.
+- **A phone's page fits its screen with photos of guessed dates.** The note under a group of photos that explains ≈
+  (a date guessed from a folder or file name) stayed on one line, so a phone showed the whole page wider than its
+  screen, or scrolling sideways.
+- **A place found by its name keeps it.** The list of towns that comes with LineageBox has none under 5,000 people,
+  so photos put on the map at a village found by its name (or an address there) were called after the nearest bigger
+  town, a few kilometers off, on the photo page, the map, an album's places and a journey's stops. Now they are called
+  by the name it was found by (an address by its town), as long as the pin stays in that place, and photos clicked
+  onto the map, or with GPS, within 2 km of it take that name too, unless a town in the list is nearer. Photos placed
+  before keep their old name until one of them is put there again by name. The export keeps the name
+  ([putting photos on the map](docs/user-guide.md#putting-photos-on-the-map)).
+- **A trip around one place draws its journey.** Photos taken near one another are one stop, and near meant 25 km to
+  begin with, so a week staying in one town with days out in the next was one stop, and no journey: not on the album,
+  the Albums page or the map. An album taken all within 25 km is now read at 5 km to begin with, if that makes a
+  journey of it.
+
 ## 1.16.1 (2026-12-10)
 
 **Catalog update** (migrations 049 and 050).
