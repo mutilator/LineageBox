@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from lineagebox import family, people, settings
 from lineagebox.web import app as webapp
+from lineagebox.web.common import name_choices
 from tests.conftest import LAN
 
 APP = {"X-Requested-With": "lineagebox"}
@@ -197,6 +198,17 @@ def test_the_life_by_age(site, cfg, con):
     assert by["age:4"].photos == 1 and by["age:4"].label == "Age 4" and by["age:4"].when == "2009–10"
     assert [e["label"] for e in by["age:0"].events] == ["Born"] and by["age:0"].photos == 0
     assert [e["label"] for e in by["age:3"].events] == ["Graduated"]
+    # a couple's, said as people do
+    family.link(con, cora, "ex-husband", p["Sam"])
+    couple = [events.save(con, None, tag=tag, couple=(cora, p["Sam"]), date_text="2009", kind=kind or "")
+              for tag, kind in (("ENGA", None), ("MARR", None), ("DIV", None), ("EVEN", "Opened a shop"))]
+    told = {e["id"]: e["label"] for x in life.life(con, cora).periods for e in x.events}
+    assert [told[e] for e in couple] == ["Engaged to Sam", "Married Sam", "Divorced from Sam", "Opened a shop with Sam"]
+    con.commit()
+    recorder = signed_in(cfg, con, site["who"]["Sam"]).get(f"/person/{cora}/stories").text  # what a story may be about
+    assert "Married Sam, 2009" in recorder and "Divorced from Sam, 2009" in recorder
+    for e in couple:
+        events.delete(con, e)
     images, total = life.photos(con, cora, "age:4")
     assert [i["id"] for i in images] == [ph["cora_bart.jpg"]] and total == 1
     assert life.photos(con, cora, "age:99")[1] == 0 and life.photos(con, cora, "nonsense") == ([], 0)
@@ -213,6 +225,44 @@ def test_the_life_by_age(site, cfg, con):
     con.execute("DELETE FROM event WHERE person_id = ? AND tag = 'BIRT'", (cora,))
     con.commit()
     assert [x.key for x in life.life(con, cora).periods] == ["year:2003", "year:2009", "year:2010"]
+
+
+def test_the_life_of_someone_whose_dates_are_known_loosely(site, cfg, con):
+    """"after 1910" is no death in 1910: nothing is after it. "before 1900" gives no age: by year, then."""
+    p, ph = site["people"], site["photos"]
+    rex, client = p["Rex"], signed_in(cfg, con, site["who"]["Sam"])  # rex.jpg is from 2011
+    heading = lambda: re.search(r'class="life-years">([^<]*)<', client.get(f"/person/{rex}").text)[1].strip()  # noqa: E731
+    say = lambda tag, when: events.save(con, None, tag=tag, person_id=rex, date_text=when)  # noqa: E731
+    say("BIRT", "1990")
+    say("DEAT", "after 2005")
+    say("RESI", "2009")
+    con.commit()
+    assert "after" not in [x.key for x in life.life(con, rex).periods] and heading() == "1990–after 2005"
+    (named,) = (n for n in name_choices(con) if n["id"] == rex)  # where a name is typed, to tell two of one name apart
+    assert named["about"].endswith("1990–after 2005")
+    say("BURI", "2010")  # by then, then
+    con.commit()
+    assert [x.key for x in life.life(con, rex).periods][-1] == "after" and heading() == "1990–2010"
+    con.execute("DELETE FROM event WHERE person_id = ? AND tag IN ('DEAT', 'BURI')", (rex,))
+    say("BIRT", "before 2000")
+    con.commit()
+    assert [x.key for x in life.life(con, rex).periods] == ["year:2000", "year:2009", "year:2011"]
+    assert heading() == "born before 2000"
+    img = con.execute("SELECT * FROM image WHERE id = ?", (ph["rex.jpg"],)).fetchone()
+    assert events.ages(con, img, [rex]) == {}  # as his page has it
+
+
+def test_a_baby_who_died_the_year_they_were_born(con):
+    """Known only by the year, the baptism and the death come after the birth in November, not before it."""
+    pid = people.person_id(con, "Baby Miller")
+    for tag, when in (("BIRT", "November 5, 1900"), ("BAPM", "1900"), ("DEAT", "1900"), ("RESI", "about 1898")):
+        events.save(con, None, tag=tag, person_id=pid, date_text=when)
+    told = life.life(con, pid)
+    assert (told.born, told.died, told.death) == ("1900", "1900", "1900")
+    assert [(x.key, sorted(e["tag"] for e in x.events)) for x in told.periods] == [
+        ("age:0", ["BAPM", "BIRT", "DEAT", "RESI"])]
+    events.save(con, None, tag="DEAT", person_id=pid, date_text="1899")  # one of the two is wrong
+    assert life.life_dates(con, pid) == ("1900-11-05", None)
 
 
 def test_a_page_lists_every_way_to_add_to_it_and_asks_for_what_it_lacks(site, cfg, con):
@@ -335,6 +385,13 @@ def test_photos_that_dont_fit_the_dates(site, cfg, con):
     con.commit()
     again = [i for i in family_check.check(con) if i.kind == "photos" and i.people == [p["Cora"]]]
     assert again and again[0].text.startswith("Cora: in 2 photos from 2009–2010")
+    # nor does "before 2011", or a death "after 2005", say she wasn't born, or he had died
+    events.save(con, None, tag="BIRT", person_id=p["Cora"], date_text="before 2011")
+    events.save(con, None, tag="DEAT", person_id=p["Rex"], date_text="after 2005")
+    assert not [i for i in family_check.check(con) if i.kind == "photos" and {p["Cora"], p["Rex"]} & set(i.people)]
+    events.save(con, None, tag="BIRT", person_id=p["Cora"], date_text="after 2011")
+    assert "Cora: in 2 photos from 2009–2010, before being born after 2011" in {
+        i.text for i in family_check.check(con)}
     # a file's time says nothing
     con.execute("UPDATE image SET taken_at_source = 'mtime' WHERE id IN (?, ?)", (ph["cora_bart.jpg"], ph["jim.jpg"]))
     con.commit()

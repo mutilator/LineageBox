@@ -18,9 +18,9 @@
 <p class="meta">{% trans count=photos|length, photos=photos|length|number %}{{ photos }} photo{% pluralize %}{{ photos }} photos{% endtrans %}{% if slides and slides[0].span %} · {{ slides[0].span }}{% endif %}
   {%- if album.category %} · <a href="/albums?category={{ album.category|urlencode }}" title="{{ _('The albums in this category') }}">{{ album.category }}</a>{% endif %}
   {%- if photos %} · {% if select %}<a href="/album/{{ album.id }}" data-key="s">{% trans %}Done selecting{% endtrans %}</a>{% else %}<a href="/album/{{ album.id }}?select=1" data-key="s" title="{{ _('Tick some of its photos to date them, put them on the map, tag them, add someone to them or take them out of the album') if mine else _('Tick some of its photos to date them, put them on the map, tag them or add someone to them') }}">{% trans %}Select photos{% endtrans %}</a>{% endif %}
-  · <a href="/album/{{ album.id }}?{% if select %}select=1&amp;{% endif %}facts={{ 0 if facts_on else 1 }}" aria-pressed="{{ 'true' if facts_on else 'false' }}" title="{{ _('Write where and when each photo was taken on it, to find those with no place or date, or out of order') }}">
+  · <a href="/album/{{ album.id }}?{% if select %}select=1&amp;{% endif %}facts={{ 0 if facts_on else 1 }}" title="{{ _('Write where and when each photo was taken on it, to find those with no place or date, or out of order') }}">
     {%- if facts_on %}{% trans %}Hide places and dates{% endtrans %}{% else %}{% trans %}Show places and dates{% endtrans %}{% endif %}</a>{% endif %}</p>
-{% if from_whom %}<p class="note">{% trans %}{{ from_whom }} shared this album with you.{% endtrans %}</p>{% endif %}
+{% if from_whom %}<p class="note">{% trans from_whom=(from_whom[:1]|upper) ~ from_whom[1:] %}{{ from_whom }} shared this album with you.{% endtrans %}</p>{% endif %}
 <p class="tour-actions">
   {%- if slides %}<button type="button" class="primary" data-play="#slides" data-seconds="{{ seconds }}" data-key="p" data-key-label="{{ _('Play the slideshow') }}">{% trans %}▶ Play{% endtrans %}</button>
   <a class="button quiet" href="/music" title="{{ _('The music behind slideshows: add your own') }}">{% trans %}♪ Music{% endtrans %}</a>{% endif %}

@@ -8,12 +8,10 @@ on its page.
 - POST /api/images/{id}/read-date: the AI reads the dates written on it now (about 20 seconds), kept for the list.
 - POST /api/images/{id}/date-ok: its date is right as it is; it leaves the list.
 """
-import json
-
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 
-from lineagebox import catalog, changes, dates, events, scan_dates, settings
+from lineagebox import catalog, changes, date_hints, dates, events, scan_dates, settings
 from lineagebox.web.common import MEMBER, from_app
 from lineagebox.web.deps import con, page, paging, site, viewer, writer
 from lineagebox.web.site import Site
@@ -40,16 +38,14 @@ def suggested_dates_page(request: Request, show: str = "documents", pg: int = Qu
     if show not in TABS:
         show = "documents"
     lists = found(s, v, c)
-    south, day_first = dates.south(c), events.day_first(c)
-    items = [{**item, "suggestions": scan_dates.suggestions(c, item, south, day_first)} for item in lists[show]]
+    south, day_first, known = dates.south(c), events.day_first(c), date_hints.Known(c)
+    items = [{**item, "suggestions": scan_dates.suggestions(c, item, south, day_first, known)} for item in lists[show]]
     items.sort(key=lambda i: not any(x["text"] for x in i["suggestions"]))  # stable: their files' order otherwise
     p = paging(request, "scan_dates", pg, per, "25")
     p.total = len(items)
-    p.pg = min(p.pg, p.pages)  # past the end (the last ones were just dated): its last page
     shown = items[p.offset:p.offset + p.size]
     for item in shown:  # what the AI read on it: None before it has been read
-        row = scan_dates.reading(c, item["id"])
-        item["read_dates"] = json.loads(row["dates"]) if row else None
+        item["read_dates"] = scan_dates.words_read(c, item["id"], south, day_first)
     return page(request, "cleanup_dates.html", nav="cleanup", show=show, tabs=TABS,
                 counts={k: len(x) for k, x in lists.items()}, items=shown, paging=p, page_query={"show": show},
                 ai_on=s.live(c).describe_enabled)

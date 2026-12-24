@@ -158,6 +158,12 @@ def test_ticking_on_every_list(big, client, con):
     year = client.get("/timeline/2002?select=1").text
     assert 'class="select-form"' in year and 'data-select-api="/api/images/remove"' in year
     assert "data-everything" in year
+    # on a phone the bar is Select all, Clear and the count: the rest is behind one button (app.css, app.js bulkTools)
+    bar = year[year.index('<div class="select-bar bulk">'):]
+    line, tools = bar[:bar.index('<div class="bulk-tools" id="bulk-tools">')], bar[bar.index('id="bulk-tools"'):]
+    assert 'data-bulk-more aria-expanded="false" aria-controls="bulk-tools"' in line
+    assert "<input" not in line and 'data-select="all"' in line and "data-ticked" in line
+    assert all(f'id="bulk-{what}"' in tools for what in ("tag", "person", "date", "album", "again"))
     assert 'href="/timeline/2002?select=1" data-key="s"' in client.get("/timeline/2002").text
     con.execute("INSERT INTO tag(name) VALUES ('kite')")
     con.executemany("INSERT INTO image_tag(image_id, tag_id, source) VALUES (?, (SELECT id FROM tag), 'user')",

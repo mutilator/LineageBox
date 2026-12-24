@@ -11,6 +11,7 @@ import hmac
 import ipaddress
 import json
 import secrets
+import sqlite3
 import threading
 import time
 import traceback
@@ -33,6 +34,7 @@ from lineagebox.web.common import (DATE_SOURCE_LABEL, HERE, PAGE_SIZES, ZIP_MOST
 SIGNED_IN_FOR = 10  # seconds a session's account is kept: a page asks for dozens of thumbnails, each signed in
 SLOW_PAGE = 1.0  # seconds: a request that took longer goes on the Status page (Site.slow)
 SLOW_KEPT = 40  # slow requests listed there, the newest
+ASK_EVERY = 60  # seconds between two passes the worker is asked for (Site.ask_worker)
 CODE_MISSES = 20  # wrong sign-in codes for one email in a day before its codes stop until the next
 # what takes as long as it is big, so isn't timed: pictures, videos, originals, downloads, uploads
 UNTIMED = ("/t/", "/t2/", "/p/", "/face/", "/frame/", "/play/", "/original/", "/download", "/api/upload", "/static/")
@@ -42,8 +44,10 @@ class Kept:
     """Answers that take a second or more on a big library (tag counts, faces to confirm, the Status page's numbers),
     kept a while under a key that names the viewer (Site.keep). Most are worked out again after any change made
     through the web app (changed()); those kept `through_changes` are not, for a page that reloads after each click
-    and takes what changed out of the kept answer itself (Cleanup → Faces). Each is worked out once at a time: what
-    asks for it meanwhile waits for that answer rather than working it out too (several name boxes on a page)."""
+    and takes what changed out of the kept answer itself (Cleanup → Faces). mark: what else an answer goes by, for
+    those (changes.last_undone: what an Undo brings back isn't in an answer worked out before it): one kept under
+    another mark is worked out again. Each is worked out once at a time: what asks for it meanwhile waits for that
+    answer rather than working it out too (several name boxes on a page)."""
     MOST = 500  # answers kept at once; beyond that the oldest fifth goes
 
     def __init__(self):
@@ -56,36 +60,37 @@ class Kept:
         with self.lock:
             self.generation += 1
 
-    def get(self, key, seconds: float, work, through_changes: bool = False):
-        found, _ = self.peek(key, seconds, through_changes)
+    def get(self, key, seconds: float, work, through_changes: bool = False, mark=None):
+        found, _ = self.peek(key, seconds, through_changes, mark)
         if found is not None:
             return found
         with self.lock:
             working = self.working.setdefault(key, threading.RLock())
         with working:
-            found, generation = self.peek(key, seconds, through_changes)  # worked out while this one waited
+            found, generation = self.peek(key, seconds, through_changes, mark)  # worked out while this one waited
             if found is not None:
                 return found
             value = work()
-            self.put(key, value, generation)
+            self.put(key, value, generation, mark)
         return value
 
-    def peek(self, key, seconds: float, through_changes: bool = False) -> tuple:
+    def peek(self, key, seconds: float, through_changes: bool = False, mark=None) -> tuple:
         """(the answer kept, or None; the generation to put a new one under). The generation is taken before the
         answer is worked out, so one worked out while a change was made is never kept as if it came after it."""
         with self.lock:
             found = self.kept.get(key)
-            if found and time.monotonic() - found[1] < seconds and (through_changes or found[2] == self.generation):
+            if (found and time.monotonic() - found[1] < seconds and found[3] == mark
+                    and (through_changes or found[2] == self.generation)):
                 return found[0], self.generation
             return None, self.generation
 
-    def put(self, key, value, generation: int) -> None:
+    def put(self, key, value, generation: int, mark=None) -> None:
         with self.lock:
             if len(self.kept) >= self.MOST:
                 for old in sorted(self.kept, key=lambda k: self.kept[k][1])[:self.MOST // 5]:
                     del self.kept[old]
                     self.working.pop(old, None)
-            self.kept[key] = (value, time.monotonic(), generation)
+            self.kept[key] = (value, time.monotonic(), generation, mark)
 
 
 class Site:
@@ -120,10 +125,12 @@ class Site:
         self.release = {"at": -1e9, "found": None}
         self.usage_asked = {"at": -1e9, "waiting": False}
         self.whisper_seen = {"at": -1e9, "url": None, "health": None}
-        self.asked_worker = {"at": -1e9}
+        self.asked_worker = {"at": -1e9, "again": None}  # when last, and the timer of an ask put off (ask_worker)
+        self.asking_lock = threading.Lock()
         self.pulling = threading.Lock()  # one Ollama model download at a time
         self.background = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lineagebox-later")  # later()
         self.waiting: dict = {}  # what later() was asked to do and hasn't finished: key -> its Future
+        self.beside_again = 0  # times who the unnamed faces may be was brought up to date here (browse.faces_to_confirm)
         self.waiting_lock = threading.Lock()
         self.templates = self._templates()
 
@@ -211,9 +218,12 @@ class Site:
         demo everyone's, its admins being anyone who clicked (demo.py)."""
         return v.limited or self.cfg.demo_enabled
 
-    def keep(self, v: access.Viewer, name: tuple, seconds: float, work, through_changes: bool = False):
-        """kept.get, under a key of the viewer's: an admin's answers are everyone's, a member's their own."""
-        return self.kept.get(("all" if v.admin else ("member", v.account_id), *name), seconds, work, through_changes)
+    def keep(self, v: access.Viewer, name: tuple, seconds: float, work, through_changes: bool = False, mark=None):
+        """kept.get, under a key of the viewer's: an admin's answers are every admin's, a member's their own. What
+        depends on who they are in the tree (what people are to them, their line of the family) differs between admins
+        too: v.me goes in its name."""
+        return self.kept.get(("all" if v.admin else ("member", v.account_id), *name), seconds, work, through_changes,
+                             mark)
 
     def note_if_slow(self, request: Request, seconds: float, status: int) -> None:
         """A request that took over SLOW_PAGE seconds, for the Status page and the container's log. Pictures, videos,
@@ -279,11 +289,32 @@ class Site:
         wait(pending, timeout)
 
     def ask_worker(self) -> None:
-        """New uploads: the worker starts a pass within 15 seconds (asked at most once a minute)."""
-        if time.monotonic() - self.asked_worker["at"] > 60:
+        """New uploads: the worker starts a pass within 15 seconds. Asked again within ASK_EVERY seconds, it is told
+        once they are over: a long upload doesn't start a pass for each file, and its last files, which came after
+        the pass had looked for new ones, don't wait for the next scheduled pass."""
+        with self.asking_lock:
+            if self.asked_worker["again"] is not None:
+                return  # it is told after this
+            wait_for = self.asked_worker["at"] + ASK_EVERY - time.monotonic()
+            if wait_for > 0:
+                again = self.asked_worker["again"] = threading.Timer(wait_for, self._ask_again)
+                again.daemon = True
+                again.start()
+                return
             self.asked_worker["at"] = time.monotonic()
-            with self.own_con() as c:
-                settings.put(c, "run_requested", datetime.now().isoformat(timespec="seconds"))
+        self._tell_worker()
+
+    def _ask_again(self) -> None:
+        with self.asking_lock:
+            self.asked_worker.update(at=time.monotonic(), again=None)  # what is asked from here on comes after it
+        try:
+            self._tell_worker()
+        except sqlite3.Error:  # the catalog busy for long, or gone: the scheduled pass is left
+            print(f"{datetime.now():%Y-%m-%d %H:%M:%S}  the worker could not be asked for a pass", flush=True)
+
+    def _tell_worker(self) -> None:
+        with self.own_con() as c:
+            settings.put(c, "run_requested", datetime.now().isoformat(timespec="seconds"))
 
     def _templates(self) -> Jinja2Templates:
         templates = Jinja2Templates(directory=HERE / "templates")

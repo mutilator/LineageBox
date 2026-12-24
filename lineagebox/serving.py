@@ -6,8 +6,10 @@ import os
 import threading
 import time
 
-from lineagebox import db, https, settings
+from lineagebox import db, https, settings, uploads
+from lineagebox.activity import log
 from lineagebox.config import Config
+from lineagebox.web.common import uploads_root
 
 CHECK_EVERY = 30         # seconds between looks at the certificate files, for a renewed one
 SETTLE = 1.0             # after a save: time for its answer to reach the browser before the server stops
@@ -55,6 +57,26 @@ def watch(cfg: Config, server) -> threading.Event:
 
     threading.Thread(target=look, name="https-watch", daemon=True).start()
     return changed
+
+
+def tidy(cfg: Config) -> None:
+    """Once now and once a day while the site runs, delete what uploads cut off by a restart left in the uploads folders
+    (uploads.clear_leftovers): here and not in the worker, which in Docker may only read the photo folders."""
+    def every_day():
+        while True:
+            try:
+                con = db.connect(cfg, migrate_schema=False)
+                try:
+                    now = settings.current(con, cfg)
+                    if now.folders and (n := uploads.clear_leftovers(con, cfg.share_root, uploads_root(now))):
+                        log(con, f"uploads: deleted {n} left half sent when LineageBox was stopped")
+                finally:
+                    con.close()
+            except Exception as e:  # the catalog busy, a folder away: again tomorrow
+                print(f"uploads: what was left half sent is still there ({e})", flush=True)
+            time.sleep(24 * 3600)
+
+    threading.Thread(target=every_day, name="tidy-uploads", daemon=True).start()
 
 
 def _state(cfg: Config) -> tuple:

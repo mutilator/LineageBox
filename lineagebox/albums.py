@@ -67,11 +67,12 @@ def get(con: sqlite3.Connection, album_id: int) -> dict | None:
 
 def by_name(con: sqlite3.Connection, name: str, viewer) -> dict | None:
     """The album of this name the viewer may add to, whatever the case of its letters: a member's own; for an admin,
-    the admins' own first, then anyone's (as changeable lists them)."""
+    their own first, then one that is nobody's own (made without accounts), then anyone's (as changeable lists
+    them)."""
     if viewer.admin:
         row = con.execute("""SELECT * FROM main.album WHERE lower(name) = lower(?)
-                             ORDER BY account_id IS NOT NULL, changed_at DESC, id DESC LIMIT 1""",
-                          (_words(name, NAME),)).fetchone()
+                             ORDER BY account_id IS NOT ?, account_id IS NOT NULL, changed_at DESC, id DESC LIMIT 1""",
+                          (_words(name, NAME), viewer.account_id)).fetchone()
     else:
         row = con.execute("""SELECT * FROM main.album WHERE lower(name) = lower(?) AND account_id = ?
                              ORDER BY changed_at DESC, id DESC LIMIT 1""",
@@ -80,15 +81,28 @@ def by_name(con: sqlite3.Connection, name: str, viewer) -> dict | None:
 
 
 def changeable(con: sqlite3.Connection, viewer) -> list[dict]:
-    """The albums the viewer may add photos to, newest changed first: an admin's are every album (the admins' own
-    first), a member's their own."""
+    """The albums the viewer may add photos to, newest changed first: an admin's are every album (their own
+    first, then those made without accounts), a member's their own."""
     if viewer.admin:
         rows = con.execute("""SELECT id, name, account_id FROM main.album
-                              ORDER BY account_id IS NOT NULL, changed_at DESC, id DESC""")
+                              ORDER BY account_id IS NOT ?, account_id IS NOT NULL, changed_at DESC, id DESC""",
+                           (viewer.account_id,))
     else:
         rows = con.execute("""SELECT id, name, account_id FROM main.album WHERE account_id = ?
                               ORDER BY changed_at DESC, id DESC""", (viewer.account_id,))
     return [dict(r) for r in rows]
+
+
+def called(con: sqlite3.Connection, album, viewer) -> str:
+    """An album as the message about photos put in it says it: “Christmas”, or "Cora's album “Christmas”" when it is
+    someone else's, as a name an admin types may be a relative's album. On a connection that sees everyone."""
+    name = f"“{album['name']}”"
+    if album["account_id"] is None or album["account_id"] == viewer.account_id:
+        return name
+    maker = con.execute("""SELECT coalesce(p.name, a.email) FROM main.account a
+                           LEFT JOIN main.person p ON p.id = a.person_id WHERE a.id = ?""",
+                        (album["account_id"],)).fetchone()
+    return f"{maker[0]}'s album {name}" if maker else name
 
 
 def listing(con: sqlite3.Connection) -> list[dict]:

@@ -2,6 +2,7 @@
 long notes and odd files in GEDCOM, dates no calendar has, how a child belongs to a
 parent changed from the page, a group named and taken back, kin words across adoption, fostering, step and former
 families, and the family book with loose dates, people without photos and a branch at its limit."""
+import re
 from collections import defaultdict
 
 import pytest
@@ -39,6 +40,20 @@ def test_a_utf16_gedcom_file_is_read(con):
     for encoding in ("utf-16", "utf-16-be"):
         data = ged.encode(encoding) if encoding == "utf-16" else b"\xfe\xff" + ged.encode(encoding)
         assert gedcom_import.read(data)["people"]["@I1@"]["names"][0]["full"] == "Zoë Müller"
+
+
+def test_one_cut_letter_leaves_the_other_names_whole(con):
+    """Some programs cut long notes by bytes, so that a letter of a UTF-8 file ends up half on one line and half on
+    the next; the letter is put together, and an odd one elsewhere changes its own line only."""
+    ged = ("0 HEAD\n1 GEDC\n2 VERS 5.5.1\n1 CHAR UTF-8\n0 @I1@ INDI\n1 NAME Zoë /Müller/\n1 NOTE Born in M|"
+           "ünchen.\x0bA later line.\n0 @I2@ INDI\n1 NAME Søren /Berg/\n1 NOTE a~b\n0 TRLR\n").encode()
+    head, tail = ged.split(b"|")
+    ged = (head + tail[:1] + b"\r\n2 CONC " + tail[1:]).replace(b"~", b"\xe9")  # cut within the ü; an ANSI é
+    people = gedcom_import.read(ged)["people"]
+    assert [p["names"][0]["full"] for p in people.values()] == ["Zoë Müller", "Søren Berg"]
+    assert [p["note"] for p in people.values()] == ["Born in München.\x0bA later line.", "aéb"]
+    ansi = "0 HEAD\n1 CHAR ANSI\n0 @I1@ INDI\n1 NAME Zoë /Müller/\n0 TRLR\n".encode("cp1252")
+    assert gedcom_import.read(ansi)["people"]["@I1@"]["names"][0]["full"] == "Zoë Müller"
 
 
 def test_dates_no_calendar_has_are_kept_as_written(con, cfg):
@@ -182,12 +197,12 @@ def test_a_book_of_someone_known_only_loosely(con, cfg):
     con.commit()
     made = book.book(con, ruth)
     (chapter,) = made["chapters"]
-    assert chapter["years"] == "1950–2001" and chapter["photos"] == [] and chapter["portrait"] is None
+    assert chapter["years"] == "1950–before 2001" and chapter["photos"] == [] and chapter["portrait"] is None
     assert [e["when"] for e in chapter["life"]] == ["about 1950", "before 2001", ""]
     assert book.years(con, alone) == ""
     client = TestClient(webapp.create_app(cfg), client=LAN)
     page = client.get(f"/book/person/{ruth}").text
-    assert "1950–2001" in page and "about 1950" in page and "Teacher" in page
+    assert "1950–before 2001" in page and "about 1950" in page and "Teacher" in page
     assert "Nothing more is known of Nobody Known here yet." in client.get(f"/book/person/{alone}").text
     assert client.get(f"/book/branch/{alone}").status_code == 200  # a branch of one
     assert client.get("/book/person/999").status_code == 404
@@ -215,6 +230,47 @@ def test_a_branch_book_at_its_limit(con, cfg, monkeypatch):
     assert len(made["chapters"]) == 4 and made["left_out"] == 2
     page = TestClient(webapp.create_app(cfg), client=LAN).get(f"/book/branch/{ids['Old Miller']}").text
     assert "2 more descendants would make the book too long" in page and "in 3 generations" in page
+    # who has them: Ben, whose Dot isn't in it, and Cal, whose Eve isn't; not Ann, whose Cal is
+    where = page.split("have more of them:")[1].split("</p>")[0]
+    assert re.findall(r'href="/book/branch/(\d+)">([^<]*)<', where) == [
+        (str(ids["Ben Miller"]), "Ben Miller"), (str(ids["Cal Miller"]), "Cal Miller")]
+    # a generation cut short: those left out are in nobody else's book, and it doesn't say so
+    monkeypatch.setattr(book.descendants, "__defaults__", (2,))
+    family.unlink(con, "parent", ids["Dot Miller"], ids["Ben Miller"])
+    con.commit()
+    page = TestClient(webapp.create_app(cfg), client=LAN).get(f"/book/branch/{ids['Old Miller']}").text
+    assert "3 more descendants would make the book too long, and are left out." in page
+    assert "have more of them" not in page
+
+
+def test_the_book_of_brothers_and_sisters_whose_parents_arent_entered(con, cfg):
+    """The Family page's book starts from the top of the tree, which may be parents nobody has entered yet: the
+    brothers and sisters are its first generation."""
+    ana, leo, kid = (people.person_id(con, n) for n in ("Ana Miller", "Leo Miller", "Kid Miller"))
+    family.link(con, ana, "brother", leo)
+    family.link(con, kid, "father", leo)
+    con.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('me', ?)", (str(ana),))
+    con.commit()
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    href = re.search(r'href="(/book/branch/[^"]+)"', client.get("/family").text)[1]
+    page = client.get(href)
+    assert page.status_code == 200 and "The family of Ana Miller and Leo Miller" in page.text
+    assert "3 people in 2 generations" in page.text and f'id="p{kid}"' in page.text
+    assert f'href="/book/person{href.removeprefix("/book/branch")}"' not in page.text  # nobody's alone
+    assert client.get("/book/branch/-999").status_code == client.get("/book/person/-1").status_code == 404
+
+
+def test_the_book_says_who_is_family_another_way(con):
+    ids = {n: people.person_id(con, n) for n in ("Kid", "Mom", "Dad", "Fay", "Hal", "Abe", "Amy")}
+    for child, word, other in (("Kid", "mother", "Mom"), ("Kid", "father", "Dad"), ("Kid", "foster mother", "Fay"),
+                               ("Hal", "mother", "Mom"), ("Hal", "father", "Abe"), ("Amy", "adoptive father", "Dad")):
+        family.link(con, ids[child], word, ids[other])
+    events.save(con, None, tag="BIRT", person_id=ids["Fay"], date_text="1950")
+    g = family.load(con)
+    assert dict(book.kin(g, con, ids["Kid"])) == {"Parents": ["Mom", "Dad", "Fay (born 1950, foster)"],
+                                                  "Brothers and sisters": ["Amy", "Hal (half)"]}
+    assert dict(book.kin(g, con, ids["Dad"]))["Children"] == ["Amy (adopted)", "Kid"]
+    assert dict(book.kin(g, con, ids["Amy"]))["Parents"] == ["Dad (adoptive)"]
 
 
 # ---- dates for photos without one of their own ------------------------------------------------------------------------
@@ -256,6 +312,14 @@ def test_a_scans_date_from_its_folder_and_who_is_in_it(con):
     hint = date_hints.suggest(con, alone)
     assert hint["text"] == "between 2014 and 2016" and hint["label"] == "Probably between 2014 and 2016"
     assert hint["why"] == ["Owen Miller, in it, was born in 2014.", "Ruth Baker, in it, died in 2016."]
+    # a birth known roughly bounds it roughly
+    for written, sort, says in (("ABT 2014", "2014", ["Owen Miller, in it, was born about 2014."]),
+                                ("BEF 2014", "2014", [])):
+        con.execute("UPDATE event SET date = ?, sort_date = ? WHERE person_id = ? AND tag = 'BIRT'",
+                    (written, sort, kid))
+        lower, _upper, why = date_hints.from_people(con, alone)
+        assert (lower, why[:-1]) == (2009 if says else None, says)
+    con.rollback()
     # a death before a birth: a wrong name or date, so who is in it says nothing, and the folder is heard again
     con.execute("UPDATE event SET date = '2013', sort_date = '2013' WHERE person_id = ? AND tag = 'DEAT'", (gran,))
     con.commit()

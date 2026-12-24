@@ -7,7 +7,7 @@ from datetime import date
 import pytest
 from fastapi.testclient import TestClient
 
-from lineagebox import changes, documents, events, llm, people, scan_dates, settings
+from lineagebox import changes, date_hints, documents, events, historical, llm, people, scan_dates, settings
 from lineagebox.web import app as webapp
 from tests.conftest import LAN
 from tests.test_face_checks import A, B, born, face, like, photo
@@ -58,6 +58,11 @@ def test_which_scans_are_listed(con):
     # a document dated by its folder, with nothing to say it was scanned: the folder's date is someone's word
     con.execute("UPDATE file SET path = 'lib/2014/Feb/x1.jpg' WHERE image_id = ?", (ids["ultrasound"],))
     assert ids["ultrasound"] not in {d["id"] for d in scan_dates.scans(con)["documents"]}
+    # nor is one the AI read as a paper listed for that: only a person's word is
+    historical.make(con, ids["ultrasound"], "Other", "A page")
+    historical.make(con, ids["receipt"], "Receipt", "A receipt")
+    assert {d["id"]: d["found"] for d in scan_dates.scans(con)["documents"]} == {
+        ids["letter"]: "folder", ids["flatbed"]: "scanner", ids["certificate"]: "marked", ids["undated"]: "no date"}
     # a phone's photo of a receipt is dated right; a date set by hand is the family's; a beach photo isn't a scan
     assert [p["id"] for p in found["photos"]] == [ids["print"]]
     assert scan_dates.counts(con) == {"documents": 4, "photos": 1, "young": 0}
@@ -71,6 +76,9 @@ def test_which_scans_are_listed(con):
     ("Dear Ruth, it was June 3, 1952. Love, 1938", ["Jun 3, 1952"]), ("printed 1938", ["1938"]),
     ("born 1920 died 1999", []),  # two years alone: a life's span, not the document's date
     ("no date here", []), ("June 2099", []),  # to come
+    ("CA 9999", []),  # a number plate
+    ("13/6/1952", ["Jun 13, 1952"]),  # only the other way round
+    ("scanned 2004/07/12", ["Jul 12, 2004"]),
 ])
 def test_dates_found_in_words(text, want):
     assert [s.text for s in scan_dates.found_dates(text)] == want
@@ -79,6 +87,34 @@ def test_dates_found_in_words(text, want):
 def test_day_first_where_the_family_writes_dates_so():
     assert [s.text for s in scan_dates.found_dates("3/6/1952", day_first=True)] == ["Jun 3, 1952"]
     assert [s.text for s in scan_dates.found_dates("3/6/1952")] == ["Mar 6, 1952"]
+
+
+@pytest.mark.parametrize("written, want", [
+    ("JUL 63", "July 1963"), ("6/3/52", "Jun 3, 1952"), ("Jan. 5, '52", "Jan 5, 1952"), ("Aug 87", "August 1987"),
+    ("3 JUN 52", "Jun 3, 1952"), ("13/6/1952", "Jun 13, 1952"), ("2004/07/12", "Jul 12, 2004"),
+    ("Dayton, 6/3/52", "Jun 3, 1952"), ("JUN 72 Kodak", "June 1972"), ("Aug 30", None),  # the 30th, or 1930
+    ("9/25", None), ("born 1920 died 1999", None), ("printed 1938", "1938"), ("June 3rd, 1952", "Jun 3, 1952"),
+])
+def test_a_date_the_ai_copied(written, want):
+    """What the AI copied from a scan is a date, or little more: a year of two digits counts, as on a print's back,
+    and is never after the day it was scanned."""
+    span = scan_dates.written_date(written, date(2026, 11, 7))
+    assert (span.text if span else None) == want
+
+
+def test_a_prints_border_stamp_dates_it(con, cfg):
+    """The month and two-digit year most prints were stamped with; words that are no date are shown as read."""
+    ids = library(con)
+    con.execute("INSERT INTO scan_reading(image_id, model, version, read_at, dates) VALUES (?, 'm', 1, '', ?)",
+                (ids["print"], json.dumps([{"written": "JUL 63", "what": "printed on the photo's border"},
+                                           {"written": "Aug 30", "what": "written by hand"}])))
+    con.commit()
+    item = scan_dates.scans(con)["photos"][0]
+    assert scan_dates.suggestions(con, item) == [{"text": "July 1963", "label": "July 1963",
+                                                  "why": "It says “JUL 63” (printed on the photo's border)."}]
+    page = TestClient(webapp.create_app(cfg), client=LAN).get("/cleanup/dates", params={"show": "photos"}).text
+    assert "Date it July 1963" in page and "The AI read “Aug 30” on it" in page and "The AI read “JUL 63”" not in page
+    assert "The AI found no date" not in page
 
 
 def test_what_tells_a_scans_date(con):
@@ -220,11 +256,18 @@ def test_the_suggested_dates_page(con, cfg, monkeypatch):
     assert "Suggested dates" in card and '<span class="num">6</span>' in card and "5 documents,\n1 photo,\n0 photos" in card
     # dated from the list: by hand, undoable, off the list
     r = client.post(f"/api/images/{ids['letter']}/date", json={"date": "Jun 3, 1952"}, headers=APP)
-    assert r.status_code == 200
+    assert r.status_code == 200 and r.json()["message"] == "Dated Jun 3, 1952."
+    undone = r.json()["undo"]  # the page shows it with the message
     taken = con.execute("SELECT taken_at, taken_at_source, date_text FROM image WHERE id = ?",
                         (ids["letter"],)).fetchone()
     assert tuple(taken) == ("1952-06-03T14:30:00", "user", "Jun 3, 1952")  # the day given, the scan's time kept
     assert 'id="sd1"' not in client.get("/cleanup/dates").text
+    assert client.post(f"/api/changes/{undone}/undo-own", headers=APP).status_code == 200
+    assert 'id="sd1"' in client.get("/cleanup/dates").text
+    assert client.post(f"/api/images/{ids['letter']}/date", json={"date": "1952"}, headers=APP).status_code == 200
+    r = client.post(f"/api/images/{ids['letter']}/date", json={"date": ""}, headers=APP).json()
+    assert r["message"] == "Back to its automatic date." and r["undo"]
+    assert client.post(f"/api/images/{ids['letter']}/date", json={"date": ""}, headers=APP).json() == {}  # nothing changed
     # its date is right: off the list
     assert client.post(f"/api/images/{ids['flatbed']}/date-ok").status_code == 403  # needs the app's header
     assert client.post(f"/api/images/{ids['flatbed']}/date-ok", headers=APP).status_code == 200
@@ -246,15 +289,34 @@ def test_the_suggested_dates_page(con, cfg, monkeypatch):
     assert "No scanned photo is waiting" in client.get("/cleanup/dates", params={"show": "photos"}).text
 
 
+def test_each_scan_said_to_be_right_can_be_undone(con, cfg):
+    """The scans said to be dated right are one list in the settings: undoing one takes that one off it, whichever
+    others were added since."""
+    ids = library(con)
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    ok = lambda key: client.post(f"/api/images/{ids[key]}/date-ok", headers=APP).json()["undo"]  # noqa: E731
+    undo = lambda change: client.post(f"/api/changes/{change}/undo-own", headers=APP)  # noqa: E731
+    first, second, third = ok("letter"), ok("flatbed"), ok("print")
+    assert undo(first).status_code == 200
+    assert settings.get(con, scan_dates.OK_KEY) == [ids["print"], ids["flatbed"]] == [2, 3]
+    assert 'id="sd1"' in client.get("/cleanup/dates").text
+    assert ok("flatbed") is None  # said already: no change
+    assert undo(second).status_code == 200 and settings.get(con, scan_dates.OK_KEY) == [ids["print"]]
+    settings.put(con, scan_dates.OK_KEY, [])  # taken off some other way
+    assert undo(third).status_code == 409
+
+
 def test_a_worker_pass_reads_document_dates(con, cfg, monkeypatch):
     """The worker reads the dates in the describing hours, when the model can look at pictures."""
-    from lineagebox import worker
+    from lineagebox import faces, worker
     library(con)
     calls = []
     monkeypatch.setattr(scan_dates, "read_waiting", lambda con, cfg, client, stop=None: calls.append(stop) or 3)
     monkeypatch.setattr(llm.Ollama, "reachable", lambda self: True)
     monkeypatch.setattr(llm.Ollama, "model_problem", lambda self: None)
     monkeypatch.setattr(worker, "describe", lambda *a, **k: None)
+    monkeypatch.setattr(worker, "parse_folders", lambda con, client, about="": (0, 0))
+    monkeypatch.setattr(worker, "detect", lambda con, cfg, show_progress: faces.FaceStats())  # no face models in tests
     worker.run_once(con, cfg)
     assert len(calls) == 1 and callable(calls[0])
     assert "document dates: the AI read the dates on 3 scanned documents" in json.dumps(
@@ -286,6 +348,27 @@ def test_the_scans_beside_one_dated_by_hand(con):
     face(con, album[5], like(A), kid, "user")
     con.commit()
     assert [s["label"] for s in scan_dates.suggestions(con, listed[album[5]])] == ["Not before 1995"]
+
+
+def test_a_big_folder_of_scans_is_read_once(con, cfg, monkeypatch):
+    """The page works out the suggestions of every scan on the list: the family's births and the files of their folder
+    are read once for all of them, or thousands of scans in one folder would take a minute."""
+    for n in range(1, 41):
+        photo(con, n, "2026-11-07T10:00:00", folder=5, path=f"lib/ScannedPhotos/IMG_{n:03d}.jpg")
+    con.commit()
+    made = []
+
+    class Counted(date_hints.Known):
+        def __init__(self, c):
+            super().__init__(c)
+            self.read = []
+            made.append(self)
+            c.set_trace_callback(lambda sql: self.read.append(sql) if "f.folder_id = " in sql else None)
+
+    monkeypatch.setattr(date_hints, "Known", Counted)
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    assert "Scanned photos <small>40</small>" in client.get("/cleanup/dates", params={"show": "photos"}).text
+    assert len(made) == 1 and len(made[0].read) == 1
 
 
 def test_a_document_with_no_date_takes_the_photos_beside_it(con):
@@ -340,6 +423,37 @@ def test_someone_looks_too_young_for_the_date(con):
     why = scan_dates.suggestions(con, lists["young"][0])[0]["why"]
     assert why == "Most like Owen Miller's photos from about 1986, aged about 6; its date makes Owen Miller 40."
     assert "between 1980 and 1992" in [s["text"] for s in scan_dates.suggestions(con, lists["young"][1])]
+
+
+@pytest.mark.parametrize("prints, evenings", [(5, 1), (20, 1), (20, 3)])
+def test_an_album_photographed_in_one_go(con, prints, evenings):
+    """A phone's photos of one person's childhood prints look most like each other, and are all dated when that person
+    was grown up: each is listed all the same. One party's photos of the person grown up aren't."""
+    owen = childhood(con)
+    album = [photo(con, 40 + n, f"2021-03-{1 + 9 * (n % evenings):02d}T10:00:00", folder=3, camera="Google Pixel")
+             for n in range(prints)]
+    for image_id in album:
+        face(con, image_id, like(A, 0.2), owen, "auto", age=24)
+    party = like(B, 0.5)
+    for n in range(10):
+        face(con, photo(con, 80 + n, "2021-03-02T10:00:00", folder=3), like(party, 0.2), owen, "auto", age=33)
+    con.commit()
+    found = scan_dates.young(con)
+    assert sorted(found) == album
+    assert {f["day"].year for faces in found.values() for f in faces} <= set(range(1984, 1989))
+
+
+def test_photos_of_one_party_only_dont_look_young(con):
+    """Someone's photos as a child, and grown up only from one day: those look more like each other than like the
+    child, though no other photo says how the person looks grown up."""
+    owen = people.person_id(con, "Owen Miller")
+    born(con, owen, "1980-04-02")
+    for n in range(4):
+        face(con, photo(con, n + 1, f"{1984 + n}-06-01T10:00:00", folder=2), like(A, 0.2), owen, "user", age=25)
+    for n in range(10):
+        face(con, photo(con, n + 20, "2012-07-04T10:00:00", folder=2), like(A + B, 0.2), owen, "user", age=31)
+    con.commit()
+    assert scan_dates.young(con) == {}
 
 
 def test_the_looks_too_young_list(con, cfg):

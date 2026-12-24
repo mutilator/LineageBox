@@ -133,9 +133,7 @@ def years(con: sqlite3.Connection, pid: int, preview_size: int, portraits: bool 
         WHERE f.person_id = :p AND f.assigned_by IN ('user', 'auto') AND f.frame IS NULL AND f.landmarks IS NOT NULL
           AND i.media = 'photo' AND {VISIBLE} AND i.taken_at IS NOT NULL AND i.taken_at_source != 'mtime'
           {_PORTRAITS if portraits else ""}""", {"p": pid, "alone": ALONE}).fetchall()
-    birth = con.execute("SELECT sort_date FROM event WHERE person_id = ? AND tag = 'BIRT' AND sort_date IS NOT NULL",
-                        (pid,)).fetchone()
-    births = {pid: birth[0]} if birth else {}
+    births = events.births(con, pid)
     by_year: dict[str, list[dict]] = {}
     for r in rows:
         year, measured = _year(r), measure(r["landmarks"], r["width"], r["height"], preview_size)

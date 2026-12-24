@@ -33,16 +33,16 @@ There is no sign-in. Everyone on the home network is an admin.
   the token's SHA-256, with the account, when it was made and last used, the IP and the browser. A session lasts
   `session_days` (90) from last use. Disabling or removing an account ends its sessions.
 - **Passkeys** (`passkeys.py`, WebAuthn through the `webauthn` package): discoverable credentials (resident keys) with
-  user verification required, since the passkey alone signs in; attestation `none`. The relying party ID is the host
-  of `public_url`, and the only origin accepted is `public_url`'s. Each answer's challenge (used once, kept in memory
-  for 6 minutes and tied to the browser by a cookie), origin, RP ID hash, user presence and verification flags,
-  signature and sign count (when not 0: synced passkeys send 0) are checked, and the user handle must be the
-  account's, a random 32 bytes (never the email or the account's number, which SQLite can give again). Passkeys are
-  made only when HTTPS is on, `public_url` is a name and that name is listed exactly in `allowed_hosts`, with no
-  wildcard. The first one comes from an admin's link: one use, 7 days (24 hours for an admin's account), only its
-  SHA-256 kept, and its token after the `#`, which never reaches a server's log. More are added by someone signed in
-  within 15 minutes of signing in (3 hours after the account's first sign-in). Taking a passkey away ends the
-  sessions it started. 30 starts per address in 15 minutes.
+  user verification required, since the passkey alone signs in; attestation `none`. The relying party ID is the host of
+  `public_url`, and the only origin accepted is `public_url`'s. Each answer's challenge (used once: kept for 6 minutes
+  in a signed cookie in the browser, and remembered in memory once used), origin, RP ID hash, user presence and
+  verification flags, signature and sign count (when not 0: synced passkeys send 0) are checked, and the user handle
+  must be the account's, a random 32 bytes (never the email or the account's number, which SQLite can give again).
+  Passkeys are made only when HTTPS is on, `public_url` is a name and that name is listed exactly in `allowed_hosts`,
+  with no wildcard. The first one comes from an admin's link: one use, 7 days (24 hours for an admin's account), only
+  its SHA-256 kept, and its token after the `#`, which never reaches a server's log. More are added by someone signed in
+  within 15 minutes of signing in (3 hours after the account's first sign-in). Taking a passkey away ends the sessions
+  it started. 30 starts per address in 15 minutes.
 - **Local codes for admins:** TOTP (RFC 6238, 6 digits, 30 s), for signing in when Google can't be reached. Only from
   an `allowed_networks` address, only for admins. At most 5 tries per address and email in 15 minutes, and 10 per
   email from all addresses together, so many devices on the home network can't share out the guessing.
@@ -104,8 +104,12 @@ friends and other relationships are outside the tree unless the member added the
 The photos are those with a face of a visible person (named by hand or by recognition, not merely suggested), or a
 visible person added to the photo by hand, plus the member's own uploads, minus photos and folders an admin hid. A
 historical paper (`historical.py`) is one more photo: seen also when it names a visible person, as its card linked
-them (`paper_person` 'auto', as recognition does) or someone confirmed; its later pages (`image.page_of`) come with
-it, as a Live Photo's clip comes with its still. Then come the photos other accounts shared with them (below).
+them (`paper_person` 'auto', as recognition does) or someone confirmed, or when a visible person is on any of its
+pages; its later pages (`image.page_of`) come with it, as a Live Photo's clip comes with its still, and are hidden with
+it. A page hidden on its own is not there for a member: neither its picture nor its words, on the paper or in a
+search, and the AI sums the paper up again from the other pages (`paper_cards.hiding`). Someone who is only on a
+hidden page is not named as being on the paper, nor makes it theirs. The back of a print is hidden with its front.
+Then come the photos other accounts shared with them (below).
 Everything else follows from these two sets: tags, places, events, documents and their pages and words, tours,
 search and counts.
 
@@ -142,6 +146,10 @@ shares is still that account's to share. For a member, that means a folder in th
 uploaded (in that folder, or recorded in `upload`) and their own tour or album. This is checked every time a view is worked out,
 not only when the share is made, so a share outlives neither a change of role nor an upload an admin moved into the
 library. Photos an admin hid are taken out of what is shared, the sharer's own uploads included.
+
+Who shared something, and whose an uploads folder is, a member is told by name only for someone in their part of the
+family (`sharing.with_me`, `upload_labels`); an admin outside it is "an admin", anyone else "someone outside your part
+of the family".
 
 A tour picks its photos afresh each time it opens, from what its maker sees. Those it is shared with see its photos as
 picked for the maker. They are worked out on a connection scoped to the maker's view *without* what was shared with the
@@ -207,7 +215,8 @@ account it acts as, and turns away a request without a good one (`401`, with whe
 other site's page can use them through a signed-in browser, which is what `from_app` is for on the site's own
 changes; `tests/test_access_web.py` takes a token (`api.bearer`) in its place there. With the account set, everything
 else is as for its pages: the same `viewer`, `con` and `writer`, the same route classes (`admin` tools are `404` to a
-member's app and left out of `tools/list`), the same id checks, and `changes.tracking` for every change.
+member's app and left out of `tools/list`), the same id checks, and `changes.tracking` for the changes the site keeps
+that way (not an import, a file put in, or a tree problem marked fine).
 
 A token is `read` or `write`, as the person chose when they let the app in; a `read` token's change is refused
 (`api_tools.run`) before anything is done. Letting an app in or making a token is a lasting way in, so it needs a recent
@@ -291,10 +300,19 @@ sends them through the usual upload (which needs a session); signing out forgets
 
 ### Members' changes
 
-- Every change goes through `changes.tracking`: a member's, an admin's, and anyone's at home without accounts. It
-  records what was replaced (`change_log`), so an admin can undo it from Cleanup → Recent changes. An undo that would
-  overwrite a later change is skipped, and says so. A member can undo their own change themselves for 30 minutes
-  (`/api/changes/{id}/undo-own`, `changes.undo_own`); after that, and for anyone else's, it is an admin's.
+- What people say of the family, its photos and papers goes through `changes.tracking`: a member's changes, an
+  admin's, and anyone's at home without accounts; and so does who sees what (shares, photos and folders hidden from
+  family members, an account's exceptions). It records what was replaced (`change_log`), so an admin can undo it from
+  Cleanup → Recent changes. An undo that would overwrite a later change is skipped, and says so; what only the worker
+  did since (a card made, a face recognized, a date written into its file) doesn't stop one. A member can undo their
+  own change themselves for 30 minutes (`/api/changes/{id}/undo-own`, `changes.undo_own`); after that, and for anyone
+  else's, it is an admin's.
+- Not recorded there, as each is changed back where it was made: accounts and signing in, settings, connected apps and
+  photo frames; tours; an album's name, order, cover and captions; hearts; turning a photo; files moved to Removed
+  (put back from there) and **Keep** (Cleanup → Kept); a place name fixed or confirmed, which holds for every photo of
+  that place; saying that two people are different, or that a check or a photo's faces are right; asking for a page, a
+  photo or its faces to be read again; the music behind slideshows. A family tree brought in, a text read into the
+  family tree and a reorganization of the folders have pages of their own.
 - Anyone who sees a photo may write its caption or a comment; a comment is changed or taken away only by whoever wrote
   it, or an admin (`comments.may_change`).
 - Anyone who sees a photo or a person may record a story about it (or one of the person's life events, checked on
@@ -358,8 +376,8 @@ sends them through the usual upload (which needs a session); signing out forgets
 
 ### Uploads
 
-- One file per request, streamed to disk as `.<name>.part` and renamed once complete. The scan only takes known
-  extensions, so a half-written file is never ingested.
+- One file per request, streamed to disk as a hidden `.part` file of its own and renamed once complete. The scan only
+  takes known extensions, so a half-written file is never ingested.
 - The extension must be a known photo or video type, and the first bytes must match it. Names are cleaned part by
   part: no path separators, no `..`, no control characters, at most 200 characters. Files are limited to
   `upload_max_gb`, and the share keeps a margin of free space.

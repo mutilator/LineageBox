@@ -62,7 +62,8 @@ SELECTING = (N_("Ticking photos: click a photo (or Tab to it and press Space) to
                 "describe them again, or moves them to the "
                 "Removed folder, from which they can be put back. Hold Shift and click another photo to tick every "
                 "photo between the two. Ticks stay as more photos load and on the list's other pages, until you press "
-                "Clear; Select all ticks the whole list, also the photos further down."))
+                "Clear; Select all ticks the whole list, also the photos further down. On a phone, Do something with "
+                "them opens the rest of the bar over the photos."))
 
 # a long page of photos (a folder, a year, a tag, a tour) loads as it is scrolled (pieces.py)
 IN_PIECES = (N_("Its photos load as you scroll down. The years and months at the side (along the top on a phone) jump "
@@ -140,10 +141,10 @@ PAGES = {
     "connect_approve": Page(N_("Letting an app in"), (
         N_("An AI assistant or a program you are connecting to LineageBox sent you here. It would work as you, and do "
            "no more than you can: a family member's sees only their part of the family."),
-        N_("Look only lets it read the family tree, the papers and what is known about the photos. Look and make "
-           "changes lets it also add and change people, life events, family links and papers, and add files: each "
-           "change shows on Cleanup, Recent changes, where it can be undone. Say No to an app you didn't just start "
-           "connecting yourself."))),
+        N_("Look only lets it read what you see of the family tree, the papers and the names of the photo files. Look "
+           "and make changes lets it also add and change people, life events, family links and papers, and add files: "
+           "an admin can undo these changes later, but not take out files it adds. Say No to an app you didn't just "
+           "start connecting yourself."))),
     "connected_apps": Page(N_("Connected apps"), (
         N_("The AI assistants and programs you let in to LineageBox, through its API and its MCP endpoint. Take one "
            "back and it stops reaching LineageBox at once."),
@@ -169,7 +170,7 @@ PAGES = {
            "Add to Home screen), share photos from the gallery and pick LineageBox: they come here and go up at "
            "once."))),
     "cleanup_damaged": Page(N_("Damaged files"), (
-        N_("Files a disk spoilt: cut short, with a blank stretch where a block couldn't be read, or with other bytes "
+        N_("Files a disk damaged: cut short, with a blank stretch where a block couldn't be read, or with other bytes "
            "than when they were cataloged, though nobody changed them. The worker reads every file whole once, a "
            "while each pass, then each new file."),
         N_("Tick and move them to the Removed folder, or put a good copy over the damaged file (from a backup): the "
@@ -200,8 +201,8 @@ PAGES = {
         N_("Its clock gained or lost time as it went? Click another of those photos further on and date it too: the "
            "photos between the two move in step. The panel for a photo put right can also start or end the wrong "
            "dates there, forget a date you gave, or put them all back."),
-        N_("Dates set by hand stay. Photos of that camera read later are moved the same way. Recent changes can undo "
-           "each change."))),
+        N_("Dates set by hand stay. Photos of that camera read later are moved the same way, until one would be in the "
+           "future: its clock was set right again by then. Recent changes can undo each change."))),
     "cleanup_dates": Page(N_("Suggested dates"), (
         N_("A scanner, or a phone's scanning app, dates what it scans by the day it was scanned: an obituary from 1952 "
            "scanned this year is dated this year. Documents lists the scanned documents (and documents with no date "
@@ -237,7 +238,8 @@ PAGES = {
            "begin with), the back then goes to the Removed folder (Cleanup → Removed puts it back); untick it to keep "
            "the back. Either way it leaves the list."),
         N_("Only a date: backs with nothing on them but the date. More written: backs with a name, a place or other "
-           "words besides the date. They are always kept, and what they say shows on the photo's page. Nothing "
+           "words besides the date, or a day with no year (\"June 12\"), which can't date a photo. They are always "
+           "kept, and what they say shows on the photo's page. Nothing "
            "written: backs with nothing written by hand, or only a photo lab's numbers, which don't count as "
            "writing."))),
     "accounts": Page(N_("Family accounts"), (
@@ -294,7 +296,8 @@ PAGES = {
         ("← →", N_("the year before or after")),)),
     "map": Page(N_("Map"), (
         N_("Where photos were taken (by their GPS, or the place in their folder's name) and where family events "
-           "happened. The bars show photos per year: dark for those with a place, light for those without."),
+           "happened. The bars show photos per year: dark where the camera or the folder says when, light where only the "
+           "file's time does."),
         N_("Pick the years to see: drag either end of the slider, or click a year's bar to see that year alone and "
            "shift-click another to take in the years between. All years shows every one again. Click a dot for its "
            "photos and events."),
@@ -387,8 +390,8 @@ PAGES = {
         N_("Hide from family members: no family member sees the ticked photos again, whoever is in them, on any page, "
            "share or photo frame; whoever uploaded one still does, and admins do. Fine to show: not listed again. Undo, "
            "or Recent changes, puts either back, and a hidden photo's page has Show to family members again. Move to "
-           "Removed takes the ticked photos out of the library, to the Removed folder, from which an admin can put "
-           "them back."),
+           "Removed (admins) takes the ticked photos out of the library, to the Removed folder, from which they can be "
+           "put back."),
         N_("Only what the AI described is found, and some photos here are something else. What the AI read off a photo "
            "isn't shown here, only what kind of thing it looked like (a number set out like a Social Security "
            "number). Certificates of people who have all died aren't listed: they are family history. Admins are told "
@@ -731,10 +734,10 @@ PAGES = {
            "show it. Albums, near the foot: the albums it is in, and a box to add it to one (a new name makes a new "
            "album)."),
         N_("Stories: record what you remember about the photo, in your own words, under its comments (Record a story). "
-           "On a phone the button opens its recorder; on a computer the page records with the microphone when the site "
-           "is opened by its secure (https) address. What is said is written down automatically, when that is set up, "
-           "and search finds it. Whoever recorded a story, or an admin, can correct its words or take it away (Undo "
-           "brings it back)."),
+           "Over the site's secure (https) address the page records with the microphone; over plain http, use Or pick "
+           "a recording, which on a phone opens its recorder. What is said is written down automatically, when that "
+           "is set up, and search finds it. Whoever recorded a story, or an admin, can correct its words or take it "
+           "away (Undo brings it back)."),
         N_("Videos and sound recordings: what is said is written out under the player, each line a link to its moment. "
            "A line heard wrong can be put right with “fix” (left empty, it is taken out); corrections are kept and "
            "searched. A long video, such as a digitized tape, lists its chapters: where each recording on it "
@@ -767,7 +770,8 @@ PAGES = {
     "cleanup_family": Page(N_("Family tree"), (
         N_("What looks wrong or unfinished in the family tree: someone with one parent entered (with the parent's "
            "partners offered as the other), brothers and sisters with no parents, dates that can't be right, one "
-           "person perhaps entered twice, parents with no sex set, and a child's parents not entered as partners."),
+           "person perhaps entered twice, parents with no sex set, a child's parents not entered as partners, and what "
+           "merging two entries of one person may leave: more than two parents by birth, two current partners."),
         N_("Photos that don't fit the dates: someone named in photos taken before they were born, or more than a year "
            "after they died, or in a photo from before a parent was born. The name may be wrong, or the photo's date "
            "(a scan often has the day it was scanned): see the photos opens them."),
@@ -801,8 +805,8 @@ PAGES = {
            "line at the top says so when a copy failed, or none has been made for two days."),
         N_("Slow pages lists the pages that took more than a second to answer since LineageBox last started: where to "
            "look when the site feels slow."),
-        N_("Alerts, at the top when there are any: files found damaged, a disk nearly full, a service with a problem "
-           "and a newer version, as on New for you (the bell)."))),
+        N_("Alerts, at the top when there are any: photos that look like private papers, files found damaged, a disk "
+           "nearly full, a service with a problem and a newer version, as on New for you (the bell)."))),
     "settings": Page(N_("Settings"), (
         N_("The menu at the side shows one part of Settings at a time (on a phone, it is above): the watched folders, "
            "how they are read and their paths on your network; when the worker runs; the AI (Ollama), speech (Whisper) "
@@ -856,11 +860,13 @@ PAGES = {
            "→ Folders): LineageBox then finds and reads the photos in it, and Status shows how far it is."),)),
     "news": Page(N_("New for you"), (
         N_("What happened lately that you may want to see: something shared with you, a face someone asked about in a "
-           "photo you can see (Who is this?), new photos of your family once their faces are found, and words someone "
-           "wrote on a photo you uploaded, are in or wrote on before. Only what you can see now is listed."),
+           "photo you can see (Who is this?), new photos of your family once their faces are found, new documents of "
+           "your family's history in Historical once they are read, and words someone wrote on a photo you uploaded, "
+           "are in or wrote on before. Only what you can see now is listed."),
         N_("The bell at the top says how many are new. Opening this page marks them all as seen."),
-        N_("Admins also see alerts: files found damaged, a disk nearly full, a service with a problem (the AI, speech, "
-           "videos, backups), and a newer version of LineageBox. They are on the Status page too."),
+        N_("Admins also see alerts: photos that look like private papers, files found damaged, a disk nearly full, a "
+           "service with a problem (the AI, speech, videos, backups), and a newer version of LineageBox. They are on "
+           "the Status page too."),
         N_("Nothing is sent anywhere, by email or otherwise: it is all on this page."))),
     "news_photos": Page(N_("New photos"), (
         N_("The new photos one line of New for you is about, those you can see, newest first by the day they were "

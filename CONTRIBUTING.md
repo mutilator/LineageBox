@@ -30,7 +30,8 @@ A few rules shape most of the code ([details](docs/development.md#conventions)):
 
 - what a person set by hand is never overwritten by a re-run;
 - nothing is specific to one family's library: no hard-coded names, places, years or tags;
-- the photo folders are only read, except by Cleanup, uploads, 720p copies and confirmed rotations;
+- the photo folders are only read, except by Cleanup, Reorganize folders, uploads, 720p copies, XMP sidecars, and what
+  someone confirms or turns on to be written into files;
 - UI text is written for non-technical family members.
 
 ## NAS profiles

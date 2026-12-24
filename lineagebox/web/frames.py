@@ -179,7 +179,8 @@ def memory_photos(c, today: date, blurry: float | None) -> list[dict]:
         middle = memories.same_day(today, year)
         spec = tours.clean({"title": "", "media": "both", "pick": {"mode": "all", "max": 100},
                             "when": {"mode": "range", "from": (middle - timedelta(days=memories.AROUND)).isoformat(),
-                                     "to": (middle + timedelta(days=memories.AROUND)).isoformat()}})
+                                     "to": (middle + timedelta(days=memories.AROUND)).isoformat(),
+                                     "to_the_day": True}})
         chosen += tours.photos(c, spec, blurry)
     if len(chosen) < FILL:
         have = {p["id"] for p in chosen}

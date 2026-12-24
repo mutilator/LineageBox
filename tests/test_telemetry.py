@@ -199,6 +199,12 @@ def test_config_gives_the_parts_to_begin_with(monkeypatch, tmp_path):
         config.load()
 
 
+def test_compose_passes_the_usage_report_settings_from_env():
+    text = (Path(__file__).resolve().parent.parent / "compose.manual.yaml").read_text(encoding="utf-8")
+    for name in ("LINEAGEBOX_TELEMETRY_ENABLED", "LINEAGEBOX_TELEMETRY_SEND"):
+        assert f"    {name}: ${{{name}:-}}" in text  # a line in .env reaches the containers
+
+
 def test_the_usage_reports_page(cfg, con):
     client = TestClient(webapp.create_app(cfg), client=LAN)
     menu = client.get("/settings").text

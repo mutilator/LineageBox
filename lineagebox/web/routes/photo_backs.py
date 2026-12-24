@@ -60,7 +60,6 @@ def backs_page(request: Request, show: str = "dated", pg: int = Query(1, alias="
     counts = photo_backs.counts(c)
     p = paging(request, "photo_backs", pg, per, "25")
     p.total = counts[show]
-    p.pg = min(p.pg, p.pages)  # past the end (the last ones were just removed): its last page
     now = s.live(c)
     return page(request, "cleanup_backs.html", nav="cleanup", show=show, tabs=TABS, counts=counts,
                 backs=photo_backs.listed(c, show, p.size, p.offset), paging=p, page_query={"show": show},

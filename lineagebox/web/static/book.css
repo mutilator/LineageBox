@@ -10,6 +10,7 @@
 .book h3 { font-size: 1.1rem; margin: 1.25rem 0 .4rem; border-bottom: 1px solid var(--line); padding-bottom: .2rem; }
 .book h4 { font-size: 1rem; margin: .8rem 0 .3rem; color: var(--muted); }
 .book .years, .book .also, .book .made { color: var(--muted); margin: .2rem 0; }
+.book .years { display: revert; }  /* app.css lays the Timeline's .years out as a grid: beside a name it is only words */
 
 .book-cover { text-align: center; padding: 3rem 1.5rem !important; }
 .book-cover h1 { font-size: 2.2rem; margin: 1rem 0 .3rem; }
@@ -18,18 +19,19 @@
 .book-contents li { margin: .2rem 0; }
 
 .book-person header { display: flex; gap: 1.25rem; align-items: center; }
-/* a square cut from the photo around the face (book.portrait gives the photo's size and place in percent) */
-.portrait {
+/* a square cut from the photo around the face (book.portrait gives the photo's size and place in percent). Every page
+   has app.css too, whose .portrait is the round face on a person's page: its size and layout are set again here. */
+.book .portrait {
   position: relative; display: inline-block; flex: none; overflow: hidden; border-radius: 4px; background: var(--tile);
-  width: 4.5cm; aspect-ratio: 1;
+  width: 4.5cm; height: auto; aspect-ratio: 1;
 }
-.portrait img { position: absolute; max-width: none; height: auto; }
-.portrait.large { width: 8cm; }
+.book .portrait img { position: absolute; max-width: none; height: auto; }
+.book .portrait.large { width: 8cm; }
 .book-story { white-space: pre-line; margin: 1rem 0; line-height: 1.5; }
 .book-life { padding-left: 1.2rem; margin: .3rem 0; }
 .book-life li { margin: .2rem 0; }
 .book-note { display: block; color: var(--muted); font-size: .95rem; }
-.book-family { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; margin: .3rem 0; }
+.book-family { display: grid; grid-template-columns: minmax(0, max-content) minmax(50%, 1fr); gap: .25rem 1rem; margin: .3rem 0; }
 .book-family dt { color: var(--muted); }
 .book-family dd { margin: 0; }
 .book-docs, .book-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(5cm, 1fr)); gap: .8rem; }
@@ -42,7 +44,7 @@
 @media (max-width: 600px) {
   .book > section { padding: 1rem; }
   .book-person header { flex-direction: column; align-items: flex-start; }
-  .portrait.large { width: 70vw; }
+  .book .portrait.large { width: 70vw; }
 }
 
 @media print {

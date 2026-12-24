@@ -64,10 +64,11 @@ WEDDING_GENERATIONS = (1, 2)  # the viewer's parents' and grandparents' generati
 # The wars a family's service most often falls in, by their years: a search for "the Civil War" finds service then,
 # and a moment of service in those years says which war it was likely in
 WARS = (("Revolutionary War", 1775, 1783, r"revolution"), ("War of 1812", 1812, 1815, r"\b1812\b"),
-        ("Mexican War", 1846, 1848, r"mexican"), ("Civil War", 1861, 1865, r"civil war|union army|confedera"),
+        ("Mexican War", 1846, 1848, r"mexican(?:\W+american)?"),
+        ("Civil War", 1861, 1865, r"civil war|union army|confedera"),
         ("Spanish-American War", 1898, 1898, r"spanish"),
-        ("World War I", 1914, 1918, r"world war i\b|world war one|\bww ?(?:1|i)\b|great war|first world war"),
-        ("World War II", 1939, 1945, r"world war ii|world war two|\bww ?(?:2|ii)\b|second world war"),
+        ("World War I", 1914, 1918, r"world war (?:i|1|one)\b|\bww ?(?:1|i)\b|great war|first world war"),
+        ("World War II", 1939, 1945, r"world war (?:ii|2|two)\b|\bww ?(?:2|ii)\b|second world war"),
         ("Korean War", 1950, 1953, r"korea"), ("Vietnam War", 1955, 1975, r"vietnam"),
         ("Gulf War", 1990, 1991, r"gulf war|desert storm"))
 LINK = re.compile(r"(?:\b(?:Obituary|Source|See):\s*)?https?://\S+", re.I)
@@ -270,7 +271,7 @@ def timeline(found: dict, theme: str = "", whose: int | None = None, direct: boo
 def search(found: dict, q: str, most: int = 24) -> tuple[list[str], list[dict]]:
     """What a search of the papers finds among the moments: (the themes the words ask for, the moments): a theme's
     moments when the words name it ("immigration", "the war", "weddings"), then moments whose words, place or
-    people have every word searched for."""
+    people have every word searched for (a war's name however it is said)."""
     words = [w for w in re.findall(r"\w+", q.lower()) if len(w) > 1]
     if not words:
         return [], []
@@ -279,12 +280,16 @@ def search(found: dict, q: str, most: int = 24) -> tuple[list[str], list[dict]]:
     if war:  # "the Civil War": service in its years, or that names it
         asked = ["service"]
         out = [m for m in found["by_theme"]["service"] if m["war"] == war[0]]
-        words = [w for w in words if not re.search(war[3], w, re.I) and w not in ("war", "the", "civil")]
+        # and the words besides its name ("the Great War", "WWII"), without the "of" of the War of 1812
+        rest = re.sub(rf"\w*(?:{war[3]})\w*", " ", q.lower())
+        words = [w for w in re.findall(r"\w+", rest) if len(w) > 1
+                 and w not in ("war", "the", "in", "of", *re.findall(r"\w+", war[0].lower()))]
     else:
         out = [m for key in asked for m in found["by_theme"][key]]
     for m in found["all"]:
         hay = " ".join([m["label"], m["what"], m["place"], *m["names"]]).lower()
-        if all(w in hay for w in words) and m not in out:
+        # a war's name alone leaves no words, which every moment has: it must say the war too ("Hue, Vietnam")
+        if all(w in hay for w in words) and (not war or re.search(war[3], hay)) and m not in out:
             out.append(m)
     seen, unique = set(), []
     for m in out:

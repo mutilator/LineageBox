@@ -4,6 +4,7 @@ without stopping the pass, and Ollama or Whisper away."""
 import dataclasses
 import io
 import sqlite3
+import subprocess
 import tempfile
 import time
 import wave
@@ -24,6 +25,7 @@ from lineagebox.folders import FolderIndex
 from lineagebox.ingest import NOTHING_TO_SEE, STAGE_INGEST as INGESTED, ingest
 from lineagebox.scan import scan
 from lineagebox.web import app as webapp
+from tests import family_fixture as fx
 from tests.conftest import LAN, rel
 from tests.test_meaning import lib, meaning  # noqa: F401 (fixtures)
 from tests.test_video import make_video
@@ -82,7 +84,7 @@ def test_a_story_an_undo_can_bring_back_keeps_its_file(cfg, con, photo):
 def test_stories_wait_while_whisper_is_away_and_only_a_refusal_is_kept(cfg, con, photo, monkeypatch):
     ids = [stories.save(con, cfg, wav(), None, image_id=photo, title=f"Story {n}") for n in range(4)]
     con.commit()
-    monkeypatch.setattr(speech.video, "audio_wav", lambda path: wav())
+    monkeypatch.setattr(speech.video, "audio_wav", lambda *a: wav())
     sent = []
 
     def away(self, data):
@@ -102,7 +104,7 @@ def test_stories_wait_while_whisper_is_away_and_only_a_refusal_is_kept(cfg, con,
 
     read = []
 
-    def second_unreadable(path):
+    def second_unreadable(path, folder):
         read.append(path)
         if len(read) == 2:
             raise OSError("the data folder isn't there just now")
@@ -159,6 +161,36 @@ def test_a_slideshow_with_a_clip_keeps_its_sound_and_leaves_nothing_behind(con, 
     # the title card, two photos of a second, the 3 s clip, and three crossfades
     assert abs(p.duration - (slideshow.TITLE_SECONDS + 2 + 3 + 3 * slideshow.FADE)) < 0.6
     assert [f.name for f in slideshow.folder(cfg).iterdir()] == [made["file"]] and not list(spare.iterdir())
+
+
+def test_a_widescreen_camcorder_video_keeps_its_shape(cfg, tmp_path):
+    """Stored 1440 wide and shown as 1920, as camcorders and DVDs do: a square in it is a square in the slideshow."""
+    if not video.available():
+        pytest.skip("needs ffmpeg and ffprobe")
+    path = tmp_path / "wide.mp4"
+    subprocess.run([video.tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "color=black:size=1440x1080:rate=10,drawbox=x=570:y=340:w=300:h=400:color=white:t=fill,setsar=4/3",
+                    "-t", "1", "-pix_fmt", "yuv420p", str(path)], check=True)
+    with slideshow._Clip(path, {}) as shown:
+        ys, xs = np.where(shown.first()[..., 0] > 128)
+    assert abs(np.ptp(xs) / np.ptp(ys) - 1) < 0.05
+
+
+def test_the_music_gives_way_only_to_videos_that_have_sound(con, cfg, clip, library, monkeypatch):
+    """A digitized silent film leaves the music as it is, in the saved video and in the player on the page."""
+    make_video(library / "2016" / "silent.mp4", seconds=2, audio=False)
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    silent = con.execute("SELECT image_id FROM file WHERE path = ?", (rel("2016", "silent.mp4"),)).fetchone()[0]
+    spans = []
+    monkeypatch.setattr(slideshow, "_with_music", lambda pictures, sound, tracks, given, seconds, final: (
+        spans.extend(given), final.write_bytes(b"x")))
+    slides = [_slides(con, silent)[-1], _slides(con, clip)[-1]]
+    slideshow.ask(con, None, "tour", _tour(con), "Films", slides, 1, music=["b:slideshow3.mp3"])
+    assert slideshow.make_waiting(con, cfg) == 1
+    assert [(round(a), round(b)) for a, b in spans] == [(2, 2 + slideshow.FADE + 3)]  # only the second plays sound
+    shown = {s["id"]: s["sound"] for s in tours.slides(con, tours.picked(con, [silent, clip]))}
+    assert shown == {silent: False, clip: True}
 
 
 def test_music_under_a_slideshow_with_a_clip(con, cfg, clip):
@@ -218,8 +250,38 @@ def test_ffmpeg_failing_midway_fails_that_video_only(con, cfg, photo, monkeypatc
     assert slideshow.make_waiting(con, cfg) == 1
     states = dict(con.execute("SELECT id, state FROM slideshow_video"))
     assert states == {first: "failed", second: "done"}
+    file = con.execute("SELECT file FROM slideshow_video WHERE id = ?", (second,)).fetchone()[0]
     assert con.execute("SELECT message FROM slideshow_video WHERE id = ?", (first,)).fetchone()[0]
-    assert [f.name for f in slideshow.folder(cfg).iterdir()] == [f"{second}.mp4"]  # no half-made one left
+    assert [f.name for f in slideshow.folder(cfg).iterdir()] == [file]  # no half-made one left
+
+
+def test_a_video_asked_for_while_another_is_made_is_its_own(con, cfg, photo, monkeypatch):
+    """Ada deletes her tour while its video is being made, and Ben asks for one of his, which gets the same id in the
+    catalog: his video is his, and hers is left, unfinished."""
+    if not video.available():
+        pytest.skip("needs ffmpeg and ffprobe")
+    accounts = [fx.account(con, con.execute("INSERT INTO person(name) VALUES (?)", (name,)).lastrowid,
+                           f"{name.lower()}@example.com")["id"] for name in ("Ada", "Ben")]
+    hers, his = _tour(con), _tour(con)
+    slides = _slides(con)
+    first = slideshow.ask(con, accounts[0], "tour", hers, "Ada's", slides * 4, 1)
+    con.commit()
+    real, drawn = slideshow._slide, []
+
+    def slide(con_, cfg_, slide_, *rest):
+        drawn.append(slide_)
+        if len(drawn) == 2:
+            con_.execute("DELETE FROM tour WHERE id = ?", (hers,))
+            assert slideshow.ask(con_, accounts[1], "tour", his, "Ben's", slides, 1) == first
+            con_.commit()
+        return real(con_, cfg_, slide_, *rest)
+
+    monkeypatch.setattr(slideshow, "_slide", slide)
+    assert slideshow.make_waiting(con, cfg) == 1
+    made = slideshow.latest(con, accounts[1], "tour", his)
+    assert (made["state"], made["name"]) == ("done", "Ben's")
+    assert len(drawn) == 5 + 3  # hers up to where the worker looked again, then all of his
+    assert [f.name for f in slideshow.folder(cfg).iterdir()] == [made["file"]]
 
 
 def test_a_video_that_cant_be_made_never_holds_up_the_others(con, cfg, photo, monkeypatch):
@@ -613,13 +675,42 @@ def test_asking_for_a_slideshow_video_starts_a_pass_and_stops_a_long_one(con, cf
     assert reasons == ["scheduled", "a slideshow video was asked for"]
 
 
+def test_the_worker_carries_on_after_an_error_and_when_ollama_is_back(con, cfg, monkeypatch, capsys):
+    """A pass that raises is logged and tried again in five minutes, and one that ended without Ollama is followed by
+    another as soon as it answers: long before the next is due."""
+    passes, clock, answers = [], [0.0], iter((False, True))
+
+    def a_pass(con_, cfg_, stop):
+        passes.append((clock[0], settings.get(con_, "worker")["pass_reason"]))
+        if len(passes) == 1:
+            raise RuntimeError("an odd answer")
+        if len(passes) == 3:
+            raise _Done
+        return worker.PassResult(waiting_for="ollama")
+
+    monkeypatch.setattr(worker, "run_once", a_pass)
+    monkeypatch.setattr(worker.Ollama, "reachable", lambda self: next(answers))
+    monkeypatch.setattr(worker.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(worker.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    with pytest.raises(_Done):
+        worker.run_forever(con, cfg)
+    assert [reason for _, reason in passes] == ["scheduled", "scheduled", "Ollama is answering again"]
+    first, again, back = (at for at, _ in passes)
+    assert 300 <= again - first <= 300 + worker.TICK
+    assert 2 * worker.OLLAMA_RETRY <= back - again <= 2 * (worker.OLLAMA_RETRY + worker.TICK)  # the second look
+    assert back - again < cfg.worker_interval_minutes * 60
+    assert "worker: RuntimeError: an odd answer; trying again in 5 min" in capsys.readouterr().out
+    state = settings.get(con, "worker")
+    assert state["ollama"] and state["pass_reason"] == "Ollama is answering again"
+
+
 def test_a_pass_transcribes_stories_and_says_so(con, cfg, photo, monkeypatch, capsys):
     stories.save(con, cfg, wav(), None, image_id=photo)
     con.commit()
     monkeypatch.setattr(worker, "detect", lambda con, cfg, show_progress: FaceStats())
     monkeypatch.setattr(speech.Whisper, "reachable", lambda self: True)
     monkeypatch.setattr(video, "available", lambda: True)  # the sound is taken out by a fake: no ffmpeg needed
-    monkeypatch.setattr(speech.video, "audio_wav", lambda path: wav())
+    monkeypatch.setattr(speech.video, "audio_wav", lambda *a: wav())
     monkeypatch.setattr(speech.Whisper, "transcribe", lambda self, data: {
         "model": "fake", "duration": 1.0, "segments": [{"start": 0, "end": 1, "text": "We met at the dance hall"}]})
     worker.run_once(con, dataclasses.replace(cfg, describe_enabled=False, whisper_url="http://whisper.invalid"))
@@ -639,5 +730,5 @@ def test_a_video_cut_off_by_a_restart_is_made_again_and_its_leftovers_go(con, cf
     (left / "picture.mp4").write_bytes(b"\x00" * 1000)
     (left / "sound.wav").write_bytes(b"\x00" * 1000)
     assert slideshow.make_waiting(con, cfg) == 1
-    assert con.execute("SELECT state FROM slideshow_video WHERE id = ?", (asked,)).fetchone()[0] == "done"
-    assert [f.name for f in slideshow.folder(cfg).iterdir()] == [f"{asked}.mp4"]
+    state, file = con.execute("SELECT state, file FROM slideshow_video WHERE id = ?", (asked,)).fetchone()
+    assert state == "done" and [f.name for f in slideshow.folder(cfg).iterdir()] == [file]

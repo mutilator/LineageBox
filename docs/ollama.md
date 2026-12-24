@@ -91,7 +91,7 @@ How it works:
    New-NetFirewallRule -DisplayName 'Ollama (TCP 11434)' -Direction Inbound -Protocol TCP -LocalPort 11434 -Profile Private -RemoteAddress 192.168.1.0/24 -Action Allow
    ```
 4. **Point LineageBox at it:** `OLLAMA_URL=http://<that machine's address>:11434` in `.env`, or the **Address** on the Settings page.
-5. **Download the model:** **Download qwen3.5:4b to Ollama** on the Settings page, or `ollama pull qwen3.5:4b` on that machine. The Status page's **Downloads** shows progress for downloads started from LineageBox.
+5. **Download the model:** **Download qwen3.5:4b to Ollama** on the Settings page, or `ollama pull qwen3.5:4b` on that machine; and `nomic-embed-text` the same way, for [search by meaning](#search-by-meaning). The Status page's **Downloads** shows progress for downloads started from LineageBox.
 
 Good to know:
 
@@ -109,7 +109,7 @@ The [setup wizard](install.md#the-setup-wizard) writes Ollama into its compose f
    COMPOSE_FILE=compose.manual.yaml:compose.ollama.yaml
    ```
 2. `docker compose up -d`. LineageBox uses this Ollama, at `http://ollama:11434`, unless an address was already saved on the Settings page. If one was, change it there to `http://ollama:11434`.
-3. **Download the model:** press **Download qwen3.5:4b to Ollama** on the Settings page and follow it under **Downloads** on the Status page. Or run `docker compose exec ollama ollama pull qwen3.5:4b`. The models are kept in the Docker volume `lineagebox_ollama`.
+3. **Download the model:** press **Download qwen3.5:4b to Ollama** on the Settings page and follow it under **Downloads** on the Status page. Or run `docker compose exec ollama ollama pull qwen3.5:4b`. Do the same for `nomic-embed-text`, the small model for [search by meaning](#search-by-meaning). The models are kept in the Docker volume `lineagebox_ollama`.
 
 This Ollama is not published on your network; only LineageBox's containers can reach it. To use it from other machines too, add `ports: ["11434:11434"]` to it in `compose.ollama.yaml`.
 
@@ -128,6 +128,25 @@ This Ollama is not published on your network; only LineageBox's containers can r
 **With an AMD graphics card** (x86-64, a card Ollama supports with ROCm), add `compose.ollama-amd.yaml` instead.
 
 **Updating Ollama:** set `OLLAMA_VERSION` in `.env` to a newer version from [Ollama's releases](https://github.com/ollama/ollama/releases), then `docker compose up -d`.
+
+## More than one graphics card
+
+Ollama uses whichever card has room. To keep it on one NVIDIA card, set two variables on the Ollama machine, the same way as `OLLAMA_HOST`, and restart Ollama:
+
+- `CUDA_VISIBLE_DEVICES`: the card's UUID, from `nvidia-smi -L` (`GPU-1a2b3c4d-...`). Use the UUID rather than a number: Ollama and `nvidia-smi` can number the cards differently.
+- `OLLAMA_VULKAN=0`: without it, Ollama finds the other card again through Vulkan.
+
+Ollama's log then lists only that card ("inference compute").
+
+On Windows, `CUDA_VISIBLE_DEVICES` set for your account applies to every program that uses CUDA, not only Ollama. To set it for Ollama alone, put it in the shortcut that starts Ollama when you log on: press Windows+R, open `shell:startup`, and in the properties of **Ollama** change **Target** to this, with your card's UUID:
+
+```bat
+cmd.exe /c "set CUDA_VISIBLE_DEVICES=GPU-1a2b3c4d-...&& start "" "%LOCALAPPDATA%\Programs\Ollama\ollama app.exe" hidden"
+```
+
+Then quit Ollama and open that shortcut. Opened from the Start menu instead, Ollama uses every card again.
+
+The speech-to-text service has its own option, `--gpu` ([whisper.md](whisper.md#on-a-windows-pc-with-an-nvidia-graphics-card)).
 
 ## Turning it off
 

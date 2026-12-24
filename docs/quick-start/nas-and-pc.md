@@ -27,7 +27,8 @@ A graphics card with 8 GB or more describes a photo in a few seconds, against a 
    ```
 4. **Get the model:** `ollama pull qwen3.5:4b`. You can also press a button for it in LineageBox later. With 8 GB or
    more of graphics memory, `qwen3.5:9b` reads family notices into the tree better: pull that instead, and set it as
-   **Model** on LineageBox's Settings page later ([Choosing an AI model](../models.md)).
+   **Model** on LineageBox's Settings page later ([Choosing an AI model](../models.md)). Get the small model for
+   search by meaning too: `ollama pull nomic-embed-text`.
 5. Note the PC's address on your network (e.g. `192.168.1.10`). A fixed address, set on your router, saves trouble
    later.
 
@@ -79,7 +80,8 @@ it is done), then on the **Settings** page:
 
 1. **Watched folders → Watch another folder:** open `local`, go to your photos and press **Watch**.
 2. **AI (Ollama):** press **Check the connection**. It should find the PC and say the model can look at pictures. If
-   the model is missing, press **Download qwen3.5:4b to Ollama**.
+   a model is missing, press its button: **Download qwen3.5:4b to Ollama**, and **Download nomic-embed-text to Ollama**
+   for search by meaning.
 
    ![Settings, AI (Ollama): where Ollama is, the model, Check the connection and Download](../screenshots/settings-ai.png)
 
@@ -97,6 +99,6 @@ describes them. New photos are always described before the backlog.
   [network shares](../install.md#a-network-share-smbcifs).
 - **"Copy network path"** on each photo can give the path people paste into File Explorer. Set it under
   **Settings → On the network**.
-- **Next:** name people on the **People** page, start the family tree from your own person's page (or bring one in
-  as GEDCOM), and [invite the family](../family-accounts.md) once LineageBox has a public name with HTTPS. The
+- **Next:** name people with **Name faces** (in the menu), start the family tree from your own person's page (or bring
+  one in as GEDCOM), and [invite the family](../family-accounts.md) once LineageBox has a public name with HTTPS. The
   [user guide](../user-guide.md) covers every page.

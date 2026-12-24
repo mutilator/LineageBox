@@ -75,10 +75,12 @@ class Found:
     keywords: list[str] = field(default_factory=list)
     caption: str | None = None
     taken_at: str | None = None
+    made_at: str | None = None               # when the file was made: for a print scanned years later, that day
     gps: tuple[float, float] | None = None
 
     def empty(self) -> bool:
-        return not (self.regions or self.people or self.keywords or self.caption or self.taken_at or self.gps)
+        return not (self.regions or self.people or self.keywords or self.caption or self.taken_at or self.made_at
+                    or self.gps)
 
     def add(self, other: "Found") -> None:
         """Another source's findings: names and keywords from both, the first one's caption, date and place."""
@@ -92,6 +94,7 @@ class Found:
         self.keywords += [k for k in other.keywords if k.casefold() not in seen]
         self.caption = self.caption or other.caption
         self.taken_at = self.taken_at or other.taken_at
+        self.made_at = self.made_at or other.made_at
         self.gps = self.gps or other.gps
 
 
@@ -239,9 +242,10 @@ def _read_description(desc: ET.Element, found: Found) -> None:
         found.caption = found.caption or caption.strip()
     found.keywords += [k.strip() for k in _items(_prop(desc, DC, "subject")) if k.strip()]
     found.people += [p.strip() for p in _items(_prop(desc, IPTC_EXT, "PersonInImage")) if p.strip()]
-    for ns, name in ((EXIF, "DateTimeOriginal"), (PHOTOSHOP, "DateCreated"), (XMP, "CreateDate")):
+    for ns, name in ((EXIF, "DateTimeOriginal"), (PHOTOSHOP, "DateCreated")):
         if not found.taken_at and (when := read_date(_text(_prop(desc, ns, name)))):
             found.taken_at = when
+    found.made_at = found.made_at or read_date(_text(_prop(desc, XMP, "CreateDate")))
     lat, lon = _coordinate(_text(_prop(desc, EXIF, "GPSLatitude"))), _coordinate(_text(_prop(desc, EXIF,
                                                                                              "GPSLongitude")))
     if lat is not None and lon is not None and -90 <= lat <= 90 and -180 <= lon <= 180 and (lat, lon) != (0, 0) \
@@ -407,12 +411,12 @@ def _coordinate(text: str | None) -> float | None:
 def embedded(path: Path) -> tuple[Found, int]:
     """The XMP and IPTC in a photo file, and its EXIF orientation (1 when it has none). Only the start of the file is
     read: Pillow reads a file's headers when it opens it, and the picture only when asked."""
-    from PIL import Image, IptcImagePlugin
+    from PIL import IptcImagePlugin
 
-    from lineagebox import media  # noqa: F401  (opens HEIC through pillow-heif)
+    from lineagebox import media  # opens HEIC through pillow-heif
     found, orientation = Found(), 1
     try:
-        with Image.open(path) as im:
+        with media.open_picture(path) as im:
             raw = im.info.get("xmp") or im.info.get("XML:com.adobe.xmp")
             if not raw and hasattr(im, "tag_v2"):
                 raw = im.tag_v2.get(700)

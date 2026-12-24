@@ -22,8 +22,11 @@
   </div>
 </section>
 {% elif reading.state == "failed" or stopped %}
-<p class="note problem">{% trans value=_("The reading stopped: LineageBox was restarted while the AI was at it.") if stopped else reading.error %}{{ value }}
-  Correct the text below if need be, then read it again.{% endtrans %}</p>
+<p class="note problem">{{ _("The reading stopped: LineageBox was restarted while the AI was at it.") if stopped else reading.error }}
+  {% if photos_left %}{% trans count=photos_left %}The photo whose text isn't copied out yet is kept: read it again to go on
+  with it.{% pluralize %}The {{ count }} photos whose text isn't copied out yet are kept: read it again to go on with them.{% endtrans %}
+  {%- elif reading.text %}{% trans %}Correct the text below if need be, then read it again.{% endtrans %}
+  {%- else %}{% trans %}There is no text to read: type it below, or start again with the photos.{% endtrans %}{% endif %}</p>
 {% endif %}
 
 {% if applied %}
@@ -60,9 +63,10 @@
   <p class="hint">{% trans %}The family checks (Cleanup → Family tree) look the result over.{% endtrans %}</p>
 </section>
 {% elif proposal %}
+{%- set run = "?run=" ~ found.run if found.run else "" %}{# which reading of the text this page shows #}
 {% set placed = proposal.people|rejectattr("skip")|rejectattr("unplaced")|list %}
 {% set here = placed|selectattr("match.choice")|list %}
-<p class="meta">{% trans count=found.people|length, here=here|length, placed=placed|length - here|length %}{{ count }} person named:
+<p class="meta">{% trans count=found.people|length + found.left_out|default([])|length, here=here|length, placed=placed|length - here|length %}{{ count }} person named:
   {{ here }} in the tree, {{ placed }} to add{% pluralize %}{{ count }} people named:
   {{ here }} in the tree, {{ placed }} to add{% endtrans %}{% if proposal.unplaced %}{% trans unplaced=proposal.unplaced|length %},
   {{ unplaced }} not placed{% endtrans %}{% endif %}{% trans changes=proposal.changes|selectattr("on")|list|length, changes2=proposal.changes|length %}.
@@ -81,10 +85,10 @@
 <p class="meta">{% trans %}Check who each person is in the tree first: changing it lists their changes again. Then tick what is
 right, and untick what isn't. Ticked changes add what the tree lacks; where the text and the tree differ, the change
 is unticked, with what the tree has. A change for someone new is made only with them. Your ticks are kept as you go.{% endtrans %}</p>
-<form id="who" data-api="/api/family/read/{{ reading.id }}/choices" data-settings data-reload hidden>
+<form id="who" data-api="/api/family/read/{{ reading.id }}/choices{{ run }}" data-settings data-reload hidden>
   <button type="submit">{% trans %}Save who is who{% endtrans %}</button></form>
-<form class="read-review" data-api="/api/family/read/{{ reading.id }}/apply" data-settings data-reload
-  data-ticks="/api/family/read/{{ reading.id }}/ticks" autocomplete="off">
+<form class="read-review" data-api="/api/family/read/{{ reading.id }}/apply?run={{ found.run }}&amp;who={{ who }}" data-settings data-reload
+  data-ticks="/api/family/read/{{ reading.id }}/ticks{{ run }}" autocomplete="off">
   {%- for row in placed %}
   {%- set m = row.match %}
   <section class="read-person how-{{ m.how }}">
@@ -126,8 +130,8 @@ is unticked, with what the tree has. A change for someone new is made only with 
   {%- endfor %}
   {%- if proposal.unplaced %}
   <h3>{% trans %}Named, but not added{% endtrans %} <small>{{ proposal.unplaced|length }}</small></h3>
-  <p class="meta">{% trans %}The text doesn't say enough to put them in the tree. Add them on a relative's page when you know
-    more.{% endtrans %}</p>
+  <p class="meta">{% trans %}The text doesn't say enough to put them in the tree, or has them as someone who isn't family. Add them on
+    a relative's page when you know more.{% endtrans %}</p>
   <ul class="read-unplaced">{% for u in proposal.unplaced %}<li>{{ u.name }} <span class="hint inline">{{ u.why }}</span></li>{% endfor %}</ul>
   {%- endif %}
   {%- set left_out = proposal.people|selectattr("skip")|list %}

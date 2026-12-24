@@ -69,6 +69,82 @@ def test_family_tree_problems(con, cfg):
     assert key not in left and f"one_parent:{gina}" not in left and f"one_parent:{lyle}" not in left
 
 
+def _texts(con, kind="dates"):
+    return [i.text for i in family_check.check(con) if i.kind == kind]
+
+
+def test_a_date_known_as_before_or_after_is_not_that_very_year(con):
+    """Someone who died "after 1910" was alive in 1910, and born "before 1900" may be long before: only what can't be
+    right whatever the dates mean is a problem."""
+    pa, kid = people.person_id(con, "Pa Miller"), people.person_id(con, "Kid Miller")
+    family.link(con, kid, "father", pa)
+    say = lambda pid, tag, when, **more: events.save(con, None, tag=tag, person_id=pid, date_text=when, **more)  # noqa: E731
+    say(pa, "BIRT", "before 1900")
+    say(pa, "DEAT", "after 1910")
+    say(pa, "RESI", "1920", place="Salem, Oregon")
+    say(kid, "BIRT", "1905")
+    assert _texts(con) == []
+    # what can't be right however they are read still is
+    say(pa, "BIRT", "after 1899")
+    say(pa, "DEAT", "between 1908 and 1912")
+    say(kid, "BIRT", "about 1908")
+    assert _texts(con) == [
+        "Kid Miller: born about 1908, when Pa Miller (born after 1899) was at most 11",
+        "Pa Miller: lived in Salem in 1920, after dying between 1908 and 1912"]
+    say(pa, "BIRT", "before 1830")
+    assert _texts(con)[0] == "Kid Miller: born about 1908, when Pa Miller was at least 76"
+
+
+def test_the_events_of_a_wrong_date_are_said_in_words(con):
+    """"graduated in 1969", never the file's code for it; a memorial (an "other event") may come after a death."""
+    ed, flo = people.person_id(con, "Ed Miller"), people.person_id(con, "Flo Miller")
+    family.link(con, ed, "wife", flo)
+    for tag, when in (("BIRT", "1947"), ("DEAT", "1890"), ("GRAD", "1969"), ("RESI", "1899"), ("CENS", "1950"),
+                      ("OCCU", "1970")):
+        events.save(con, None, tag=tag, person_id=ed, date_text=when)
+    events.save(con, None, tag="EVEN", person_id=ed, date_text="1991", kind="Memorial service")
+    events.save(con, None, tag="MARL", couple=(ed, flo), date_text="1968")
+    after = ", after dying in 1890"
+    assert _texts(con) == ["Ed Miller: died in 1890, before being born in 1947", *(
+        f"Ed Miller: {what}{after}" for what in ("born in 1947", "graduated in 1969", "had a home in 1899",
+                                                 "in a census in 1950", "worked in 1970", "marriage license in 1968"))]
+
+
+def test_a_child_adopted_by_a_stepparent_lacks_nobody(con):
+    pid = lambda name: people.person_id(con, name)  # noqa: E731
+    kid, mom, dad, steve, orphan = pid("Kid"), pid("Mom"), pid("Dad"), pid("Steve"), pid("Orla")
+    for word, who in (("mother", mom), ("father", dad), ("adoptive father", steve)):
+        family.link(con, kid, word, who)
+    family.link(con, steve, "wife", mom)
+    family.link(con, dad, "ex-wife", mom)
+    family.link(con, orphan, "adoptive father", steve)  # nobody says who else adopted her
+    assert _texts(con, "one_parent") == ["Orla: only Steve is entered as an adoptive parent"]
+
+
+def test_what_a_merge_leaves_twice_is_listed(con, cfg):
+    """Two entries of one person merged, each with parents and a partner of their own: more than two parents by birth,
+    two partners at once. Neither can be entered, so both are listed, to put right."""
+    pid = lambda name: people.person_id(con, name)  # noqa: E731
+    kid, kid2 = pid("Kit Miller"), pid("Kitty Miller")
+    for child, word, name in ((kid, "father", "Al Miller"), (kid, "mother", "Bea Miller"), (kid2, "father", "Alan M"),
+                              (kid2, "mother", "Beatrice M"), (kid, "husband", "Cal Baker"),
+                              (kid2, "husband", "Dan Porter")):
+        family.link(con, child, word, pid(name))
+    people.merge(con, kid2, kid)
+    con.commit()
+    assert _texts(con, "more_parents") == ["Kit Miller: Al Miller, Alan M, Bea Miller and Beatrice M are all entered"]
+    assert _texts(con, "two_partners") == ["Kit Miller: Cal Baker and Dan Porter"]
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    page = client.get("/cleanup/family").text
+    assert "More than two parents" in page and "Dan Porter is a former partner" in page
+    body = {"a": kid, "b": pid("Dan Porter"), "what": "former"}
+    assert client.post("/api/family/current", json=body, headers=APP).status_code == 200
+    assert _texts(con, "two_partners") == []
+    events.set_deceased(con, pid("Cal Baker"), True)  # a widow's new husband is no problem
+    family.set_current(con, kid, pid("Dan Porter"), True)
+    assert _texts(con, "two_partners") == []
+
+
 def test_a_member_is_shown_what_the_whole_tree_has(site, cfg, con):
     """A member's part of the tree leaves out the links to people outside it. Cora sees Jake, the son of her brother
     Sam's wife Tina, but not Jake's father Ed, Tina's former husband: Jake isn't a child with one parent for her, nor
@@ -136,6 +212,12 @@ def test_namesakes_are_not_one_person_twice(con):
     assert (a1, a2) not in twice and (a1, a3) not in twice  # born 19 years apart; other fathers
     assert (barbara, barbara_r) not in twice and (barbara, barbara_p) not in twice  # Simon's Barbara: a Wittmeyer
     assert (mary, sofia) not in twice
+    # "after 1800" may be any year from then on, "before 1807" none after it
+    late, early = pid("Anna Maria Wittmeyer"), pid("Anna Maria Wittmeyer")
+    born(late, "after 1800")
+    born(early, "before 1807", "DEAT")
+    fits = {tuple(sorted(i.people)) for i in family_check.check(con) if i.kind == "twice"}
+    assert (a2, late) in fits and (a1, late) in fits and (a2, early) not in fits
     assert tuple(sorted((jacob, jacob2))) in twice  # both Mary Elizabeth Kohn's husband: one man entered twice
     # given names no source gives are never compared: two "(unknown) Gossler" children, a wife whose married name is so
     u1, u2, wife = pid("(unknown) Gossler"), pid("(unknown) Gossler"), pid("(unknown) Snell")

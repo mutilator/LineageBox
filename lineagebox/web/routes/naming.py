@@ -21,14 +21,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from lineagebox import access, catalog, changes, errors, people
+from lineagebox import access, catalog, changes, errors, people, search
 from lineagebox.catalog import VISIBLE
 from lineagebox.folders import FolderIndex
 from lineagebox.web.common import (MEMBER, TogetherBody, added_by, face_to_change, faces_spec, from_app, people_or_404,
                                    together_faces)
 from lineagebox.web.deps import con, page, site, viewer, writer
 from lineagebox.web.routes import face_checks
-from lineagebox.web.routes.browse import COUNTS_FOR, faces_to_confirm
+from lineagebox.web.routes.browse import faces_to_confirm
 from lineagebox.web.routes.home import who_is_this
 from lineagebox.web.site import Site
 
@@ -76,7 +76,7 @@ class SureBody(BaseModel):
 
 def _ids(text: str) -> list[int]:
     """'12,40,7' -> [12, 40, 7]: what a page passed over, as it sends it (anything else in it is left out)."""
-    return [int(x) for x in text.split(",") if x.strip().isdecimal()][-MOST_PASSED:]
+    return [n for x in text.split(",") if (n := search.number(x)) is not None][-MOST_PASSED:]
 
 
 def _state(only: str, skip: str, skip_groups: str) -> dict:
@@ -86,26 +86,31 @@ def _state(only: str, skip: str, skip_groups: str) -> dict:
 
 def _kept(s: Site, v: access.Viewer, c) -> dict:
     """The faces recognized automatically and the groups, in the queue's order. Listing them reads every face, so they
-    are kept QUEUE_FOR seconds for each viewer, through the changes the answers make, and what was answered since is
-    taken out of them as the queue is walked (_walk)."""
-    return s.keep(v, ("name faces",), QUEUE_FOR, lambda: {"recognized": people.recognized_to_check(c),
-                                                           "groups": people.unnamed_groups(c)}, through_changes=True)
+    are kept QUEUE_FOR seconds for each viewer, through the changes the answers make (until one is undone), and what
+    was answered since is passed over as the queue is walked (_walk): "answered", for each of the two."""
+    return s.keep(v, ("name faces",), QUEUE_FOR, lambda: {
+        "recognized": people.recognized_to_check(c), "groups": people.unnamed_groups(c),
+        "answered": {"recognized": set(), "groups": set()}}, through_changes=True, mark=changes.last_undone(c))
 
 
 def _walk(kept: dict, key: str, still, passed: set[int], key_of) -> tuple[object | None, int]:
     """The first of kept[key] that is still waiting (still(some) gives those of them that are) and wasn't passed over,
-    checking a few at first and more each time after; those answered since are left out of the kept list. And how many
-    are left, not passed over: those not checked yet count as waiting."""
-    items, start, window, found = kept[key], 0, 40, None
+    checking a few at first and more each time after. Those found to be answered since are remembered, and looked at
+    again each time: an Undo has them waiting again, where they were. And how many are left, not passed over: those
+    not checked yet count as waiting."""
+    answered = kept["answered"][key]
+    if answered:
+        answered = answered - set(still(list(answered)))
+    items = [x for x in kept[key] if x not in answered]
+    start, window, found = 0, 40, None
     while found is None and start < len(items):
         chunk = items[start:start + window]
         alive = still(chunk)
-        waiting = [x for x in chunk if x in alive]
-        items = items[:start] + waiting + items[start + window:]
-        found = next((x for x in waiting if key_of(x) not in passed), None)
-        start, window = start + len(waiting), window * 4
-    kept[key] = items
-    return found, sum(key_of(x) not in passed for x in items)
+        answered = answered | {x for x in chunk if x not in alive}
+        found = next((x for x in chunk if x in alive and key_of(x) not in passed), None)
+        start, window = start + window, window * 4
+    kept["answered"][key] = answered
+    return found, sum(x not in answered and key_of(x) not in passed for x in items)
 
 
 def _still_recognized(c, chunk) -> set:
@@ -141,7 +146,7 @@ def _next(s: Site, v: access.Viewer, c, w, state: dict, every_count: bool = Fals
         return (waiting[0] if waiting else None), len(waiting)
 
     def suggested():
-        groups, _ = faces_to_confirm(s, v, c)
+        groups = faces_to_confirm(s, v, c)
         waiting = [(f["id"], g["person_id"], f["score"], f.get("sure")) for g in groups for f in g["faces"]
                    if f["id"] not in passed]
         return (waiting[0] if waiting else None), len(waiting)
@@ -164,7 +169,7 @@ def _next(s: Site, v: access.Viewer, c, w, state: dict, every_count: bool = Fals
             return None, counts
         step, first = found
         if step == "groups":
-            card = _group_card(s, v, c, first, w)
+            card = _group_card(v, c, first, w)
         elif step == "asked":  # someone asked about this face: it stays the card's, its look-alikes under it
             card = _face_card(v, c, w, first["face_id"], group=1)
         elif step == "suggested":
@@ -258,7 +263,7 @@ def _face_card(v: access.Viewer, c, w, face_id: int, suggest: tuple | None = Non
     return card
 
 
-def _group_card(s: Site, v: access.Viewer, c, cluster_id: int, w=None) -> dict | None:
+def _group_card(v: access.Viewer, c, cluster_id: int, w=None) -> dict | None:
     """A group of faces nobody has named: its clearest faces, how many it has in how many photos, the clearest one on
     its photo, who its faces look like (people.looks_like, worked out on w against everyone) and the name the folders
     its photos are in suggest (as Cleanup → Confirm faces)."""
@@ -266,13 +271,9 @@ def _group_card(s: Site, v: access.Viewer, c, cluster_id: int, w=None) -> dict |
     if not faces:
         return None
     images = list(dict.fromkeys(f["image_id"] for f in faces))
-    # names of people in photos already, which the folders' suggestion skips: counting everyone's photos takes a
-    # moment, and each answer would have them counted again for the next card
-    taken = s.keep(v, ("names in photos",), COUNTS_FOR, lambda: {p["name"].lower() for p in catalog.people(c)},
-                   through_changes=True)
     return {"kind": "group", "cluster_id": cluster_id, **_where(c, catalog.face(c, faces[0]["id"])),
             "faces": [dict(f) for f in faces[:GROUP_SHOWN]], "size": len(faces), "photos": len(images),
-            "suggestion": people.suggest_name(FolderIndex(c), images, taken),
+            "suggestion": people.suggest_name(FolderIndex(c), images, people.names_given(c)),
             "looks_like": face_checks.looks_like(v, c, w, [cluster_id]).get(cluster_id) if w is not None else None}
 
 
@@ -282,7 +283,7 @@ def _sure_enough(s: Site, v: access.Viewer, c, step: str, bar: float) -> dict[in
     if step == "recognized":
         found = people.recognized_sure(c, bar)
     else:
-        groups, _ = faces_to_confirm(s, v, c)
+        groups = faces_to_confirm(s, v, c)
         found = {g["person_id"]: [f["id"] for f in g["faces"] if (f.get("sure") or 0) >= bar - 1e-9] for g in groups}
     unknown = {r[0] for r in c.execute("SELECT face_id FROM face_question_skip WHERE account_id = ?",
                                        (v.account_id or 0,))}

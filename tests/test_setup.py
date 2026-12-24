@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from lineagebox import cli, health, setup
+from lineagebox import cli, config as settings, health, setup
 from lineagebox.setup import compose, host as hostlib, profiles, server
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -49,6 +49,31 @@ def config(text, tmp_path):
         pytest.skip("Docker has no compose")
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.replace("$$", "$"))
+
+
+def page_js(code, info, tmp_path):
+    """What code says (say(...)) in setup.js's own scope, in node: the page's functions with api/info's answer, and a
+    page where every element there could be is one that takes anything. fetch is the test's to give."""
+    if not NODE:
+        pytest.skip("node isn't installed")
+    js = (ROOT / "lineagebox/setup/static/setup.js").read_text(encoding="utf-8")
+    assert js.endswith("\nstart();\n")
+    f = tmp_path / "page.js"
+    f.write_text("""(async () => {
+let fetch = async () => { throw new TypeError("Failed to fetch"); };
+const any = new Proxy(function () {}, { set: () => true, apply: () => any,
+  get: (t, k) => k === Symbol.toPrimitive ? () => "" : k === Symbol.iterator ? [][Symbol.iterator].bind([]) : any });
+const document = any, window = any, sessionStorage = any, localStorage = any, CSS = any;
+const say = (v) => process.stdout.write(JSON.stringify(v), () => process.exit(0));
+""" + js.removesuffix("start();\n") + f"INFO = {json.dumps(info)};\ninitDefaults();\n{{\n{code}\n}}\n}})();\n",
+                 encoding="utf-8", newline="\n")
+    r = subprocess.run([NODE, str(f)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def hosted_info():
+    return TestClient(server.create_app(hosted=True)).get("/api/info").json()
 
 
 def errors(p):
@@ -214,6 +239,48 @@ def test_shares_are_understood_however_they_are_pasted(server, share, expected):
 def test_a_guest_share_needs_no_login():
     p = plan(sources=[{"kind": "smb", "name": "nas", "server": "nas", "share": "public"}])
     assert 'o: "guest,vers=3.0' in compose.render(p)
+    assert p.problems == []
+
+
+def test_half_a_login_is_questioned():
+    """A page reloaded has forgotten its passwords, and no other answer."""
+    share = {"kind": "smb", "name": "nas", "server": "nas", "share": "photos"}
+    p = plan(sources=[{**share, "username": "anna", "has_password": False}])
+    assert "anna,password=," in compose.render(p)
+    assert "no password for anna" in warnings(p)["sources.0.password"] and errors(p) == {}   # some have none
+    p = plan(sources=[{**share, "has_password": True}])
+    assert 'o: "guest,' in compose.render(p) and "no user name" in warnings(p)["sources.0.username"]
+    assert plan(sources=[{**share, "username": "anna", "has_password": True}]).problems == []
+
+
+def test_a_source_can_have_a_name_the_file_uses_itself(tmp_path):
+    sources = [{"kind": "folder", "name": "LineageBox", "path": "/volume1/a"},
+               {"kind": "smb", "name": "catalog", "server": "nas", "share": "photos"}]
+    p = plan(sources=sources)
+    assert errors(p) == {}
+    text = compose.render(p)
+    keys = re.findall(r"^([\w-]+):", text, re.M)
+    assert len(keys) == len(set(keys))
+    mounts = {m["target"]: m["source"] for m in config(text, tmp_path)["services"]["web"]["volumes"]}
+    assert mounts["/photos/LineageBox"] == "/volume1/a" and mounts["/data"] == "/volume1/docker/lineagebox/data"
+    assert "/photos/catalog" in mounts
+
+
+def test_more_sources_than_the_file_takes_are_not_dropped_quietly():
+    many = [{"kind": "folder", "name": f"p{i}", "path": f"/volume1/p{i}"} for i in range(compose.MAX_SOURCES + 2)]
+    assert errors(plan(sources=many[:compose.MAX_SOURCES])) == {}
+    assert "14" in errors(plan(sources=many))["sources"]
+
+
+def test_a_catalog_folder_with_a_colon_in_its_path(tmp_path):
+    """Docker splits "source:target" at colons, and can't make a folder with one: the updater's is written out, and is
+    one of those to make."""
+    p = plan(data="/mnt/tank/photos:catalog")
+    updater = config(compose.render(p), tmp_path)["services"]["updater"]
+    assert {m["target"]: m["source"] for m in updater["volumes"]} == {
+        "/var/run/docker.sock": "/var/run/docker.sock", "/update": "/mnt/tank/photos:catalog/update"}
+    assert compose.folders_to_make(p) == ["/mnt/tank/photos:catalog", "/mnt/tank/photos:catalog/update"]
+    assert compose.folders_to_make(plan(data="C:/lineagebox/data")) == ["C:/lineagebox/data"]   # a drive's isn't one
 
 
 def test_ai_helpers_in_docker_and_elsewhere(tmp_path):
@@ -232,6 +299,25 @@ def test_ai_helpers_in_docker_and_elsewhere(tmp_path):
     text = compose.render(p)
     assert f"ollama/ollama:{compose.OLLAMA_VERSION}-rocm" in text and "/dev/kfd" in text
     assert "LINEAGEBOX_OLLAMA_URL" not in compose.render(plan()) and "ollama:" not in compose.render(plan())
+
+
+@pytest.mark.parametrize("url, wrong", [
+    ("192.0.2.10", ""), ("http://192.0.2.10:11434/", ""), ("https://ai.example.com:443", ""), ("[fd00::5]:11434", ""),
+    ("http://192.0.2.10:11434/v1", "nothing after them"), ("http://192.0.2.10:11434/api", "nothing after them"),
+    ("http://192.0.2.10:11434/?x", "nothing after them"), ("192.0.2.10:114344", "port"), ("192.0.2.10 11434", "space"),
+    ("", "Give the address")])
+def test_a_helpers_address_is_one_lineagebox_starts_with(url, wrong, tmp_path, monkeypatch):
+    p = plan(ollama={"where": "remote", "url": url}, whisper={"where": "remote", "url": url})
+    for where, name in (("ollama.url", "LINEAGEBOX_OLLAMA_URL"), ("whisper.url", "LINEAGEBOX_WHISPER_URL")):
+        if wrong:
+            assert wrong in errors(p)[where]
+        else:
+            assert where not in errors(p)
+            monkeypatch.setenv(name, re.search(name + r': "(.*)"', compose.render(p))[1])
+    (tmp_path / "config.toml").write_text('media_root = "/photos"\ndata_dir = "/data"\n', encoding="utf-8")
+    settings.load(tmp_path / "config.toml")   # refuses to start with one it can't use
+    assert server.check_service("ollama", "192.0.2.10:11434/v1")["text"] == errors(plan(
+        ollama={"where": "remote", "url": "192.0.2.10:11434/v1"}))["ollama.url"]
 
 
 def test_host_networking_for_routers(tmp_path):
@@ -310,12 +396,63 @@ def test_the_steps_say_how_to_start_it_on_that_machine():
     assert titles[0].startswith("Make the shared folder") and "750 GB" in " ".join(steps[0]["lines"])
     folders = next(s for s in steps if s["code"].startswith("sudo mkdir"))
     assert "/volume1/photos" not in folders["code"]   # the NAS makes that one, as a shared folder
-    assert 'sudo chown 1026:100 "/volume1/docker/lineagebox/data"' in folders["code"]
+    assert "sudo chown 1026:100 /volume1/docker/lineagebox/data" in folders["code"]
     start = next(s for s in steps if s["title"] == "Start LineageBox")
     assert any("Container Manager" in line for line in start["lines"])
     assert "http://mynas:8000" in steps[-1]["lines"][0]
     no_size = compose.steps(plan(sources=[{"kind": "folder", "name": "l", "path": "/volume1/photos", "new": True}]))
     assert not any("{size}" in line or "quota" in line for line in no_size[0]["lines"])
+    there = compose.steps(p, ["/volume1/docker/lineagebox/data"])   # made already, and LineageBox's
+    assert [s["title"] for s in there] == [t for t in titles if t != "Make the catalog folder"]
+
+
+def home_plan(system, folder="~/lineagebox", **changes):
+    """A Mac, a Windows PC or rootless Docker, with everything new in one folder."""
+    return plan(system=system, install_dir=folder, data=f"{folder}/data", puid=0, pgid=0, sources=[
+        {"kind": "folder", "name": "local", "new": True, "path": f"{folder}/photos"}], **changes)
+
+
+@pytest.mark.parametrize("system", ["docker-desktop-mac", "rootless"])
+@pytest.mark.parametrize("folder", ["~/lineagebox", "~/Oma's $HOME"])
+def test_the_steps_make_and_open_the_folders_the_file_names(system, folder, tmp_path):
+    """The commands, run in a shell in a home folder of their own: docker compose takes ~ in the file for that."""
+    sh = shutil.which("sh")
+    if not sh:
+        pytest.skip("no shell")
+    p = home_plan(system, folder)
+    assert errors(p) == {}
+    code = "\n".join(s["code"] for s in compose.steps(p) if s["code"])
+    assert "chown" not in code   # the folders are theirs already, and only root could give them to anyone else
+    home = tmp_path / "home"
+    home.mkdir()
+    script = f'HOME="$PWD"\ndocker() {{ pwd > "$HOME/started-in"; }}\n{code}\n'
+    r = subprocess.run([sh, "-c", script], cwd=home, capture_output=True, text=True, timeout=60)
+    name = folder[2:]
+    assert sorted(f.relative_to(home).as_posix() for f in home.rglob("*") if f.is_dir()) == [
+        name, f"{name}/data", f"{name}/photos"], r.stderr
+    assert (home / "started-in").read_text(encoding="utf-8").strip().endswith(f"/home/{name}")
+
+
+def test_the_steps_on_a_pc_or_a_mac_are_for_its_own_terminal():
+    windows = home_plan("docker-desktop-windows", "C:/lineagebox")
+    steps = compose.steps(windows)
+    assert steps[0]["code"] == 'mkdir -Force "C:/lineagebox/data"\nmkdir -Force "C:/lineagebox/photos"'
+    assert steps[0]["lines"][-1].endswith("In PowerShell:")
+    windows.in_place = "save"
+    mac = home_plan("docker-desktop-mac")
+    for p in (windows, mac):
+        said = json.dumps(compose.steps(p))
+        assert "SSH" not in said and "sudo" not in said
+        assert "http://localhost:8000" in said and "http://localhost:8000" in compose.render(p)
+        assert "puid" not in warnings(p)   # root is Docker Desktop's own, not the computer's
+    assert "in PowerShell, in that folder:" in json.dumps(compose.steps(windows))
+    assert compose.shell("C:/a$b", windows=True) == "'C:/a$b'"
+
+
+def test_the_page_quotes_paths_as_the_steps_do(tmp_path):
+    paths = ["/opt/lineagebox", "~/lineagebox", "~/My Photos", "/srv/Oma's $HOME", "/srv/Fotos für Anna", "/a:b"]
+    got = page_js(f"say({json.dumps(paths)}.map(shell));", hosted_info(), tmp_path)
+    assert got == [compose.shell(p) for p in paths]
 
 
 # ---- the machine, through /host
@@ -343,6 +480,81 @@ def test_the_nas_and_its_people_are_recognized(nas):
     assert anna["groups"] == [{"gid": 101, "name": "administrators"}]
     assert [u["name"] for u in seen["users"]] == ["admin", "anna"]   # not root
     assert seen["install_dir"] is None and seen["can_save"] is False
+
+
+@pytest.fixture
+def docker_desktop(tmp_path):
+    """/host on Docker Desktop: its own small Linux, with the computer's folders somewhere in it."""
+    def make(folder):
+        root = tmp_path / "desktop"
+        for d in ("etc", "host_mnt", folder):
+            (root / d).mkdir(parents=True, exist_ok=True)
+        (root / "etc/os-release").write_text('PRETTY_NAME="Docker Desktop"')
+        (root / "etc/hostname").write_text("debuerreotype\n")
+        (root / "etc/timezone").write_text("Etc/UTC\n")
+        (root / "etc/passwd").write_text("root:x:0:0::/root:/bin/sh\nvm:x:1000:1000::/home/vm:/bin/sh\n")
+        install = root / folder
+        info = tmp_path / "mountinfo"
+        info.write_text(f"20 1 0:69 / {root.as_posix()} ro - overlay overlay rw\n"
+                        f"30 1 0:69 /{folder} {install.as_posix()} rw - overlay overlay rw\n")
+        return hostlib.Host(root, install, info)
+    return make
+
+
+@pytest.mark.parametrize("folder, system, install_dir", [
+    ("mnt/host/c/Users/anna/lineagebox", "docker-desktop-windows", "C:/Users/anna/lineagebox"),
+    ("host_mnt/c/lineagebox", "docker-desktop-windows", "C:/lineagebox"),
+    ("host_mnt/Users/anna/lineagebox", "docker-desktop-mac", "/Users/anna/lineagebox"),
+    ("mnt/host/wsl/docker-desktop-bind-mounts/1234", "", None), ("home", "", None)])
+def test_docker_desktops_own_linux_isnt_taken_for_the_computer(docker_desktop, folder, system, install_dir):
+    seen = docker_desktop(folder).detect(SYSTEMS)
+    assert (seen["docker_desktop"], seen["system"], seen["install_dir"]) == (True, system, install_dir)
+    assert (seen["host_name"], seen["tz"], seen["users"], seen["install_owner"]) == ("", "", [], None)
+
+
+def test_docker_desktop_has_a_folder_in_several_places(docker_desktop):
+    """The one that gives the computer's own path counts, wherever it is among them."""
+    h = docker_desktop("host_mnt/Users/anna/lineagebox")
+    first = h.root / "run"
+    first.mkdir()
+    root = h.root.as_posix()
+    h.mountinfo.write_text(f"20 1 0:69 /Users {first.as_posix()} ro - virtiofs virtiofs rw\n"
+                           f"21 1 0:69 /Users {root}/host_mnt/Users ro - virtiofs virtiofs rw\n"
+                           f"30 1 0:69 /Users/anna/lineagebox {h.install.as_posix()} rw - virtiofs virtiofs rw\n")
+    stat = os.stat
+    same = [h.install, first / "anna" / "lineagebox"]
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(hostlib.os, "stat", lambda p, **o: stat(h.install if Path(p) in same else p, **o))
+        assert h.install_dir() == "/Users/anna/lineagebox"
+
+
+def test_on_docker_desktop_it_looks_at_no_folder_and_saves_in_its_own(docker_desktop, monkeypatch, capsys):
+    h = docker_desktop("mnt/host/c/lineagebox")
+    c = TestClient(server.create_app(host=h, key="k", first=True))
+    k = {"x-setup-key": "k"}
+    info = c.get("/api/info", headers=k).json()
+    assert not info["can_browse"] and info["can_check"] and info["can_save"]   # Check asks the network, not folders
+    asked = []
+    monkeypatch.setattr(server.httpx, "get", lambda url, **o: asked.append(url) or server.httpx.Response(200, json={}))
+    monkeypatch.setattr(hostlib, "gateway", lambda: "172.17.0.1")   # Docker's Linux, here, and not the computer
+    done = c.post("/api/check", headers=k, json={"kind": "ollama", "url": "host.docker.internal"}).json()
+    server.check_service("ollama", "host.docker.internal")   # the machine itself, on Linux
+    assert done["ok"] and asked == [f"http://{x}:11434/api/version" for x in ("host.docker.internal", "172.17.0.1")]
+    assert c.get("/api/browse", headers=k).status_code == 404
+    a = answers(system="docker-desktop-windows", install_dir="C:/lineagebox", data="C:/lineagebox/data",
+                sources=[{"kind": "folder", "name": "local", "path": "D:/Photos"},
+                         {"kind": "folder", "name": "mac", "path": "/Users/anna/Pictures"}])
+    assert c.post("/api/compose", headers=k, json={"answers": a}).json()["problems"] == []   # not "no such folder"
+    done = c.post("/api/save", headers=k, json={"answers": a}).json()
+    assert done["saved"] == "C:/lineagebox/compose.yaml" and (h.install / "data").is_dir()
+    assert done["made"] == [{"path": "C:/lineagebox/data", "new": True}]
+
+    import uvicorn
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+    monkeypatch.setattr(hostlib, "Host", lambda *a: h)
+    server.serve(port=8000, idle_minutes=0, first=True)
+    said = capsys.readouterr().out
+    assert "http://localhost:8000/?key=" in said and "debuerreotype" not in said and "you type the paths" in said
 
 
 def test_folders_are_browsed_without_the_systems_own(nas):
@@ -389,6 +601,24 @@ def test_who_can_write_by_the_permissions():
     assert hostlib.writable(st, 1026, 1) and not hostlib.writable(st, 1027, 100)
     assert hostlib.writable(SimpleNamespace(st_uid=0, st_gid=100, st_mode=0o40770), 1027, 100)
     assert hostlib.writable(st, 0, 0)
+    assert hostlib.readable(SimpleNamespace(st_uid=1026, st_gid=100, st_mode=0o40750), 1027, 100)
+    assert not hostlib.readable(SimpleNamespace(st_uid=1026, st_gid=100, st_mode=0o40700), 1027, 100)
+
+
+@pytest.mark.parametrize("mode, writes, said", [
+    (0o40700, True, "find no photos there"), (0o40700, False, "find no photos there"),
+    (0o40755, True, "Cleanup, uploads and 720p copies"), (0o40755, False, None)])
+def test_a_photo_folder_its_user_cant_read_is_said(nas, monkeypatch, mode, writes, said):
+    st = SimpleNamespace(st_uid=1026, st_gid=100, st_mode=mode)
+    look = hostlib.Host.look
+    monkeypatch.setattr(hostlib.Host, "look", lambda self, path, uid=None, gid=None, names=None: {
+        **look(self, path, uid, gid, names), "uid": 1026, "gid": 100,
+        "readable": hostlib.readable(st, uid, gid), "writable": hostlib.writable(st, uid, gid)})
+    p = plan(puid=1027, pgid=1027, sources=[{"kind": "folder", "name": "local", "path": "/volume1/photo",
+                                             "writable": writes}])
+    problems = [x.text for x in server.look_at_folders(hostlib.Host(nas, nas / "nothing"), p)
+                if x.field == "sources.0.path"]
+    assert [said in text for text in problems] == ([True] if said else [])
 
 
 def test_mountinfo_paths_with_spaces():
@@ -396,7 +626,102 @@ def test_mountinfo_paths_with_spaces():
     assert m == [{"dev": "98:0", "root": "/", "point": "/host/My Photos", "fstype": "cifs"}]
 
 
+# ---- the page's own part (setup.js)
+FAKE_SERVER = """
+let up = true, sent = null;
+fetch = async (path, o) => {
+  if (!up) throw new TypeError("Failed to fetch");
+  sent = JSON.parse(o.body).answers;
+  return { ok: true, status: 200, json: async () => ({ compose: `port ${sent.port}`, problems: [], steps: [] }) };
+};
+"""
+
+
+def test_the_page_gives_no_file_older_than_the_answers(tmp_path):
+    """The wizard stops itself once it goes unused: what it said last isn't what was typed since."""
+    got = page_js(FAKE_SERVER + """
+schedule(true);
+const first = [await settle(), R.compose, errors().length];
+up = false;
+A.port = 8123;
+schedule();
+const down = [await settle(), errors().map((p) => p.text).join(" ")];
+up = true;
+say([first, down, [await settle(), R.compose, errors().length]]);
+""", hosted_info(), tmp_path)
+    assert got[0] == [True, "port 8000", 0] and got[2] == [True, "port 8123", 0]
+    assert got[1][0] is False and "doesn't answer" in got[1][1]   # Download, Copy and Save stop at an error
+
+
+def test_an_answer_changed_while_the_page_asks_is_asked_again(tmp_path):
+    got = page_js(FAKE_SERVER + """
+schedule(true);
+const asking = refresh();
+A.port = 8123;
+schedule();
+await asking;
+const between = dirty;
+say([between, await settle(), R.compose]);
+""", hosted_info(), tmp_path)
+    assert got == [True, True, "port 8123"]
+
+
+def test_a_typed_network_path_stays_with_its_source(tmp_path):
+    path = r"\\nas\fam"
+    got = page_js(f"const typed = {json.dumps(path)};" + """
+const src = A.sources[0];
+src.network_path = typed;
+src.name = "";
+const cleared = payload().network_paths;
+src.name = "Family ";
+say([cleared, payload().network_paths]);
+""", hosted_info(), tmp_path)
+    assert got == [{"local": path}, {"Family": path}]   # as compose.read names them
+
+
+def test_a_new_photos_folder_follows_lineageboxs_until_it_is_typed(tmp_path):
+    got = page_js("""
+applySystem("linux");
+const move = (dir) => { set("install_dir", dir); changed("install_dir", dir); return [A.data, A.sources[0].path]; };
+const seen = [move("/srv/lb/")];
+set("sources.0.path", "/srv/photos");
+changed("sources.0.path", "/srv/photos");
+seen.push(move("/srv/other"));
+A.sources = [{ ...newSource("folder"), name: "photos", path: "/srv/old", _t: { path: true } }];   // the first is removed
+move("/srv/lb");
+say([...seen, [A.sources[0].name, A.sources[0].path]]);
+""", hosted_info(), tmp_path)
+    assert got[:2] == [["/srv/lb/data", "/srv/lb/photos"], ["/srv/other/data", "/srv/photos"]]
+    assert got[2] == ["photos", "/srv/old"]   # nothing else of a source follows it
+
+
+def test_the_page_starts_on_a_user_the_machine_has(tmp_path):
+    people = [{"uid": 1026, "gid": 1026, "name": "anna"}, {"uid": 1027, "gid": 100, "name": "ben"}]
+    ask = [[SYSTEMS["linux"], {"users": people}], [SYSTEMS["linux"], {"users": [{"uid": 1000, "gid": 100}]}],
+           [SYSTEMS["linux"], {}], [SYSTEMS["openwrt"], {"users": people}],
+           [SYSTEMS["linux"], {"users": people, "install_owner": {"uid": 1027, "gid": 100}}]]
+    got = page_js(f"say({json.dumps(ask)}.map(([s, d]) => {{ const u = firstUser(s, d); return [u.uid, u.gid]; }}));",
+                  hosted_info(), tmp_path)
+    assert got == [[1026, 1026], [1000, 100], [1000, 1000], [0, 0], [1027, 100]]
+
+
 # ---- the server
+def test_a_request_that_doesnt_say_its_length_is_counted_too():
+    c = TestClient(server.create_app(hosted=True))
+
+    def pieces(text, size=1000):
+        for i in range(0, len(text), size):
+            yield text[i:i + size].encode()
+
+    whole = json.dumps({"answers": answers()})
+    made = c.post("/api/compose", content=pieces(whole))
+    assert "content-length" not in made.request.headers and made.status_code == 200
+    padded = json.dumps({"answers": answers(), "more": "x" * server.MAX_BODY})
+    assert c.post("/api/compose", content=pieces(padded)).status_code == 413
+    odd = answers(whisper={"where": "docker", "model": []})   # not a name at all: the usual model
+    assert compose.Plan().whisper_model in c.post("/api/compose", json={"answers": odd}).json()["compose"]
+
+
 def test_hosted_it_only_makes_files():
     c = TestClient(server.create_app(hosted=True))
     page = c.get("/")
@@ -472,6 +797,67 @@ def test_save_writes_the_file_and_the_catalog_folder(nas, tmp_path):
     assert not (tmp_path / "outside").exists() and not (nas / "outside").exists()
 
 
+def test_save_again_gives_an_empty_folder_to_the_user_picked_since(nas, tmp_path, monkeypatch):
+    """The user is often put right after a first Save. The steps then don't say to make what Save made."""
+    install = nas / "volume1" / "docker" / "lineagebox"
+    c = TestClient(server.create_app(host=hostlib.Host(nas, install, tmp_path / "no-mountinfo"), key="k"))
+    k = {"x-setup-key": "k"}
+    owner = {}
+    monkeypatch.setattr(server, "_give", lambda path, plan: owner.update({path.name: plan.puid}) or "")
+
+    def save(uid):
+        r = c.post("/api/save", headers=k, json={"answers": answers(puid=uid, pgid=uid), "replace": True}).json()
+        return r["made"][0]["new"], [s["title"] for s in r["steps"]]
+
+    assert save(1000) == (True, ["Start LineageBox", "Open it"]) and owner["data"] == 1000
+    (install / "data" / "update").mkdir()   # the updater's, which Docker makes: still nothing of LineageBox's
+    assert save(1026) == (False, ["Start LineageBox", "Open it"]) and owner["data"] == 1026
+    (install / "data" / "lineagebox.db").touch()   # one in use stays whose it is
+    save(1027)
+    assert (owner["data"], owner["compose.yaml"]) == (1026, 1027)
+
+
+def test_a_disk_that_keeps_its_files_for_one_user_is_said(nas, tmp_path, monkeypatch):
+    """A Windows drive shared by WSL's virtiofs: chown says it worked, and every file stays root's."""
+    install = nas / "volume1" / "docker" / "lineagebox"
+    (install / "photos").mkdir()   # made on Windows, open to anyone, where LineageBox still can't rewrite its own files
+    c = TestClient(server.create_app(host=hostlib.Host(nas, install, tmp_path / "no-mountinfo"), key="k"))
+    a = answers(sources=[{"kind": "folder", "name": "local", "new": True,
+                          "path": "/volume1/docker/lineagebox/photos"}])
+
+    def save(**changes):
+        return c.post("/api/save", headers={"x-setup-key": "k"}, json={"answers": {**a, **changes},
+                                                                       "replace": True}).json()
+
+    monkeypatch.setattr(server, "_give", lambda path, plan: "" if plan.puid == 0 or path.name == "photos" else "0:0")
+    monkeypatch.setattr(server, "ready", lambda machine, plan: [])   # by the permissions, which Windows has none of
+    done = save()
+    assert done["keeper"] == "0:0" and done["not_given"] == [f"{a['install_dir']}/{d}" for d in ("data", "photos")]
+    assert done["steps"][0]["title"] == "Make the folders LineageBox needs"   # which says to give them to its user
+    said = {x["field"]: x["text"] for x in done["problems"]}["puid"]
+    assert "can't start with this file yet" in said and "Have it run as user 0, group 0" in said
+    assert save(system="docker-desktop-windows")["steps"][0]["title"] == "Start LineageBox"   # there, it can't
+    done = save(puid=0, pgid=0)   # as the page then says to
+    assert done["keeper"] == "" and done["not_given"] == []
+    assert not any("can't start" in x["text"] for x in done["problems"])
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() != 0, reason="only root can give files away")
+def test_what_the_disk_did_counts_not_what_chown_said(tmp_path, monkeypatch):
+    p = plan(puid=1026, pgid=100)
+    folder = tmp_path / "data"
+    folder.mkdir(mode=0o755)
+    assert server._give(folder, p) == "" and folder.stat().st_uid == 1026
+    monkeypatch.setattr(os, "chown", lambda *a: None)
+    other = tmp_path / "other"
+    other.mkdir(mode=0o755)
+    assert server._give(other, p) == "0:0" and server._give(other, plan(puid=0, pgid=0)) == ""
+    other.chmod(0o775)   # a disk mounted for one group: LineageBox writes there as one of it
+    assert server._give(other, plan(puid=1026, pgid=0)) == "" and server._give(other, p) == "0:0"
+    other.chmod(0o777)   # a disk without permissions of its own (exFAT): anyone writes there
+    assert server._give(other, p) == ""
+
+
 def test_started_by_the_image_its_file_takes_the_wizards_place(nas, tmp_path):
     install = nas / "volume1" / "docker" / "lineagebox"
     c = TestClient(server.create_app(host=hostlib.Host(nas, install, tmp_path / "no-mountinfo"), key="k", first=True))
@@ -499,6 +885,50 @@ def test_started_by_the_image_its_file_takes_the_wizards_place(nas, tmp_path):
     bare = TestClient(server.create_app(host=hostlib.Host(tmp_path / "no", tmp_path / "no"), key="k", first=True))
     alone = start(bare.post("/api/compose", json={"answers": answers()}))   # `docker run <image>`: no compose.yaml
     assert "Container Manager → Project → Create" in " ".join(alone["lines"])
+
+
+def test_whether_ollama_and_whisper_answer_is_asked_from_here(monkeypatch):
+    """The wizard's Check buttons. In a container the machine itself has another address, which is asked in place of
+    host.docker.internal; what is shown is what was typed."""
+    asked, answer = [], []
+
+    def get(url, timeout):
+        asked.append(url)
+        if not answer:
+            raise server.httpx.ConnectError("refused")
+        return answer[0]
+
+    monkeypatch.setattr(server.httpx, "get", get)
+    monkeypatch.setattr(server.hostlib, "gateway", lambda: "172.17.0.1")
+    said = server.check_service("ollama", "192.0.2.10")
+    assert not said["ok"] and "Nothing answered at http://192.0.2.10:11434" in said["text"]
+    assert "OLLAMA_HOST" in said["text"]
+    answer[:] = [server.httpx.Response(200, json={"version": "0.12.3"})]
+    said = server.check_service("ollama", "host.docker.internal")
+    assert said == {"ok": True, "text": "Ollama 0.12.3 answers at http://host.docker.internal:11434."}
+    assert server.check_service("whisper", "http://192.0.2.10:9300")["ok"]
+    assert asked == ["http://192.0.2.10:11434/api/version", "http://172.17.0.1:11434/api/version",
+                     "http://192.0.2.10:9300/health"]
+    answer[:] = [server.httpx.Response(200, text="<html>Another program</html>")]
+    assert "not as Ollama does" in server.check_service("ollama", "192.0.2.10")["text"]
+    answer[:] = [server.httpx.Response(404)]
+    assert "not as Whisper does (HTTP 404)" in server.check_service("whisper", "192.0.2.10")["text"]
+    assert not server.check_service("printer", "192.0.2.10")["ok"] and len(asked) == 5
+
+
+def test_the_wizard_says_where_to_open_it(nas, monkeypatch, capsys):
+    """`lineagebox setup`, up to the web server: on a machine with a key in the address printed, hosted without."""
+    import uvicorn
+    ran = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **how: ran.append((app, how)))
+    server.serve(bind="127.0.0.1", port=8123, root=str(nas), install=str(nas / "nothing"), idle_minutes=0)
+    app, how = ran.pop()
+    assert (how["host"], how["port"], how["proxy_headers"]) == ("127.0.0.1", 8123, False)
+    key = re.search(r"http://[^/]+:8123/\?key=(\S+)", capsys.readouterr().out).group(1)
+    assert not TestClient(app).get("/api/info", headers={"x-setup-key": key}).json()["locked"]
+    server.serve(hosted=True, bind="127.0.0.1", port=8123)
+    assert TestClient(ran.pop()[0]).get("/api/info").json()["mode"] == "hosted"
+    assert "key=" not in capsys.readouterr().out
 
 
 def test_setup_needs_no_config_or_catalog(monkeypatch):

@@ -4,11 +4,11 @@ A scanner, or a phone's scanning app, dates what it scans by the day it was scan
 2026 is dated 2026, by the scanner's own date or by a file name such as Image_20261107_143000.tif. So are the old
 prints scanned with it. This finds them:
 
-- documents: photos marked as a document (documents.py), or that the AI describes as one, that were scanned or have
-  no date at all but their file's time. A document someone marked is listed whatever date it has: a phone's photo of
-  a certificate is dated the day of the photo, not of the certificate. A folder's date is left alone: someone named
-  that folder (on the library this was made with, 51 documents were dated by folders such as "2014/Ultrasound Feb",
-  rightly).
+- documents: photos marked as a document (documents.py), or that the AI describes or reads as one, that were scanned
+  or have no date at all but their file's time. A document someone marked is listed whatever date it has: a phone's
+  photo of a certificate is dated the day of the photo, not of the certificate. A folder's date is left alone: someone
+  named that folder (on the library this was made with, 51 documents were dated by folders such as "2014/Ultrasound
+  Feb", rightly).
 - scanned photos: the others that were scanned.
 - looks too young (young()): any photo, scanned or not, where someone named looks as they did as a child while its
   date makes them grown up: an old print photographed with a phone, a copy dated when it was copied.
@@ -19,7 +19,8 @@ and takes it off the list, as does an admin saying its date is right (OK_KEY); a
 
 What can tell the real date, best first (suggestions()), each to take with one click as a date set by hand:
 1. A date written on it, as the AI copies it (read(), kept in scan_reading): the worker reads every document once,
-   when the describing hours allow it (read_waiting); anyone can ask again from the list.
+   when the describing hours allow it (read_waiting); anyone can ask again from the list. It is read as the date on a
+   print's back is (photo_backs.read_date): "JUL 63" on a print's border is July 1963.
 2. A date among the words the AI's description saw on it (analysis.text_visible).
 3. The family tree: a document cited for someone's event, or a marriage certificate, birth or death certificate,
    obituary or diploma of someone, takes that event's date.
@@ -77,7 +78,13 @@ retry.STAGES[STAGE] = "documents to read the dates on"
 # can be trusted (a camera's that isn't a scanner's, a file name's, one set by hand to a year or less), or from a face
 # that looks like a young child's; so it finds more as childhood photos are named and dated. The estimated age alone
 # can't say more (face_ages.py), nor the AI's description: it calls one grown-up in nine a girl or a boy.
+# An album is photographed in a day or a few evenings, and its prints look most like each other, all dated when their
+# person was grown up: photos dated within YOUNG_DAYS of each other, and those found already, don't tell the age of
+# each other's faces. They only mustn't look clearly more like each other (YOUNG_MORE) than like the childhood faces,
+# as those of a grown-up at one party do. Chosen on made-up faces, not measured on that library.
 YOUNG_NEAR, YOUNG_OF = 3, 2
+YOUNG_DAYS = 31
+YOUNG_MORE = 0.05  # of likeness (the cosine)
 YOUNG_DATES = 10  # the dated childhood faces among this many nearest say when it was taken (the middle of them)
 
 READ_SYSTEM = """You find the dates written on a scanned document or photo: a letter, a certificate, a newspaper
@@ -100,20 +107,20 @@ class Problem(Exception):
 
 def scans(con: sqlite3.Connection) -> dict[str, list[dict]]:
     """The scans whose date may be the day they were scanned: {"documents": [...], "photos": [...]}, each with its
-    id, sha256, taken_at, taken_at_source, camera, path (its first file), kind (a document's, marked by someone) and
-    how it was found ("scanner", "folder" for a scan's folder or file name, "no date")."""
+    id, sha256, taken_at, taken_at_source, camera, path (its first file), kind (a document's) and how it was found
+    ("scanner", "folder" for a scan's folder or file name, "no date", "marked" by a person)."""
     cameras = [c for (c,) in con.execute("SELECT DISTINCT camera FROM image WHERE camera IS NOT NULL")
                if SCANNER.search(c)]
     ok = set(settings.get(con, OK_KEY, []))
     rows = con.execute(f"""
-        SELECT i.id, i.sha256, i.taken_at, i.taken_at_source, i.camera, d.kind,
+        SELECT i.id, i.sha256, i.taken_at, i.taken_at_source, i.camera, d.kind, d.source = 'user' AS marked,
                (SELECT f.path FROM file f WHERE f.image_id = i.id AND NOT f.missing ORDER BY f.id LIMIT 1) AS path,
                EXISTS (SELECT 1 FROM file f WHERE f.image_id = i.id AND NOT f.missing AND {NAMED}) AS named,
                (SELECT a.photo_type FROM analysis a WHERE a.image_id = i.id ORDER BY a.created_at DESC LIMIT 1) AS type
         FROM image i LEFT JOIN document d ON d.image_id = i.id
         WHERE {VISIBLE} AND i.media = 'photo' AND i.taken_at_source NOT IN ('user', 'copy')
           AND (i.dup_group_id IS NULL OR i.dup_group_id = i.id) AND NOT {photo_backs.IS_BACK}
-          AND (d.image_id IS NOT NULL OR i.taken_at_source IN (SELECT value FROM json_each(:no_date))
+          AND (d.source = 'user' OR i.taken_at_source IN (SELECT value FROM json_each(:no_date))
                OR i.camera IN (SELECT value FROM json_each(:cameras))
                OR EXISTS (SELECT 1 FROM file f WHERE f.image_id = i.id AND NOT f.missing AND {NAMED}))
         ORDER BY path, i.id""", {"scan": SCAN_PATH, "cameras": json.dumps(cameras),
@@ -128,7 +135,7 @@ def scans(con: sqlite3.Connection) -> dict[str, list[dict]]:
         item = {k: r[k] for k in ("id", "sha256", "taken_at", "taken_at_source", "camera", "path", "kind")}
         item["young"] = young_faces.get(r["id"])
         if r["kind"] is not None or r["type"] == DOCUMENT:
-            if found or r["kind"] is not None:
+            if found or r["marked"]:
                 out["documents"].append({**item, "found": found or "marked"})
         elif found in ("scanner", "folder"):
             out["photos"].append({**item, "found": found})
@@ -160,10 +167,11 @@ def _trusted_day(r, scanned: set[int]) -> date | None:
 def young(con: sqlite3.Connection, ok: set[int] = frozenset()) -> dict[int, list[dict]]:
     """Photos where someone named or recognized looks as they did as a child (see YOUNG_NEAR) while the photo's date
     makes them grown up (face_ages.GROWN_UP or more): image id -> those faces, each {"face_id", "person_id", "name",
-    "born", "age" (by the photo's date), "why": "looks" (like a young child's) or "like" (their own childhood faces),
+    "born", "earliest" and "latest" (the years their birth date allows; None for no earliest), "age" (by the photo's
+    date), "why": "looks" (like a young child's) or "like" (their own childhood faces),
     "day": the middle of their dated childhood faces it looks most like, or None}. Not photos dated by hand, nor
     those in ok (said to be dated right)."""
-    born = face_ages.births(con)
+    born, spans = face_ages.births(con), face_ages.birth_spans(con)
     if not born:
         return {}
     cameras = [c for (c,) in con.execute("SELECT DISTINCT camera FROM image WHERE camera IS NOT NULL")
@@ -183,52 +191,83 @@ def young(con: sqlite3.Connection, ok: set[int] = frozenset()) -> dict[int, list
         by_person[r["person_id"]].append(r)
     out: dict[int, list[dict]] = defaultdict(list)
     for pid, faces in by_person.items():
-        first = face_ages.first_day(born[pid])
+        # a child by the earliest birth their date allows, grown up by the latest: they differ for "about 1950", and
+        # "before 1960" says nothing of who was a child
+        first, last = (face_ages.first_day(day) if day else None for day in spans[pid])
         looks = [bool(r["usable"]) and r["est_age"] is not None and r["est_age"] < face_ages.CHILD_LOOKS for r in faces]
         # the faces whose age is known: a child's (True), a grown-up's (False)
         refs, kinds, days = [], [], []
         for n, r in enumerate(faces):
             day = _trusted_day(r, scanned)
-            age = (day - first).days / 365.25 if day else None
-            if age is not None and 0 <= age < face_ages.CHILD_AT_MOST + 1:
+            oldest = (day - first).days / 365.25 if day and first else None
+            if oldest is not None and 0 <= oldest < face_ages.CHILD_AT_MOST + 1:
                 refs.append(n); kinds.append(True); days.append(day)
-            elif age is not None and age >= face_ages.GROWN_UP:
+            elif day and last and (day - last).days / 365.25 >= face_ages.GROWN_UP:
                 refs.append(n); kinds.append(False); days.append(day)
             elif looks[n]:
                 refs.append(n); kinds.append(True); days.append(None)
         # the faces on photos dated when they were grown up, but not by hand or said to be right
-        asked = [n for n, r in enumerate(faces) if r["taken_at"] and r["taken_at_source"] != "user"
+        asked = [n for n, r in enumerate(faces) if last and r["taken_at"] and r["taken_at_source"] != "user"
                  and r["image_id"] not in ok and r["grp"] == r["image_id"]  # one of a group of copies
-                 and (date.fromisoformat(r["taken_at"][:10]) - first).days / 365.25 >= face_ages.GROWN_UP]
+                 and (date.fromisoformat(r["taken_at"][:10]) - last).days / 365.25 >= face_ages.GROWN_UP]
         if not asked:
             continue
         found = {n: None for n in asked if looks[n]}  # n -> the day their alike childhood faces say, or None
         if sum(kinds) >= YOUNG_OF and len(refs) >= YOUNG_NEAR:
-            R = np.stack([np.frombuffer(faces[n]["embedding"], dtype=np.float32) for n in refs])
-            C = np.stack([np.frombuffer(faces[n]["embedding"], dtype=np.float32) for n in asked])
-            sims = C @ R.T
-            groups = np.array([faces[n]["grp"] for n in refs])
-            sims[np.array([faces[n]["grp"] for n in asked])[:, None] == groups[None, :]] = -np.inf  # not its photo
-            child = np.array(kinds)
-            top = min(YOUNG_DATES, len(refs))
-            # each asked face's nearest `top`, the nearest first, all rows at once (row by row took a third of a
-            # second of Cleanup's count); its own photo's faces (-inf) come last
-            order = np.argpartition(-sims, top - 1, axis=1)[:, :top]
-            order = np.take_along_axis(order, np.argsort(-np.take_along_axis(sims, order, axis=1), axis=1), axis=1)
-            finite = np.isfinite(np.take_along_axis(sims, order, axis=1))
-            near = child[order[:, :YOUNG_NEAR]]
-            alike = (finite[:, :YOUNG_NEAR].all(axis=1) & near[:, 0] & (near.sum(axis=1) >= YOUNG_OF)
-                     if top >= YOUNG_NEAR else np.zeros(len(asked), bool))
-            for row in np.nonzero(alike)[0]:
-                dated = sorted(days[k] for k in order[row][finite[row]] if child[k] and days[k] is not None)
-                found[asked[row]] = dated[len(dated) // 2] if dated else None
+            found |= _alike(faces, asked, refs, np.array(kinds), days, set(found))
         for n, day in found.items():
             r = faces[n]
             out[r["image_id"]].append({
                 "face_id": r["id"], "person_id": pid, "name": r["name"], "born": born[pid],
-                "age": int((date.fromisoformat(r["taken_at"][:10]) - first).days // 365.25),
+                "earliest": first and first.year, "latest": last.year,
+                "age": int((date.fromisoformat(r["taken_at"][:10]) - face_ages.first_day(born[pid])).days // 365.25),
                 "why": "looks" if looks[n] and day is None else "like", "day": day})
     return dict(out)
+
+
+def _alike(faces: list, asked: list[int], refs: list[int], child: np.ndarray, days: list[date | None],
+           looks: set[int]) -> dict[int, date | None]:
+    """Of the faces asked about (all one person's), those that look like the childhood ones of the faces whose age is
+    known (refs, with whether each is a child's and its day): face -> the middle of the days of the childhood faces it
+    looks most like, or None. looks: those that look like a young child's, whose photo's date is in question already.
+    """
+    R = np.stack([np.frombuffer(faces[n]["embedding"], dtype=np.float32) for n in refs])
+    C = np.stack([np.frombuffer(faces[n]["embedding"], dtype=np.float32) for n in asked])
+    groups, own = np.array([faces[n]["grp"] for n in refs]), np.array([faces[n]["grp"] for n in asked])
+    day = np.array([d.toordinal() if d else 0 for d in days], np.int32)
+    asked_day = np.array([date.fromisoformat(faces[n]["taken_at"][:10]).toordinal() for n in asked], np.int32)
+    grown = ~child & np.isin(groups, own)  # a date by hand, or said to be right, is in no question
+    top = min(YOUNG_DATES, len(refs))
+    doubted = np.isin(groups, [faces[n]["grp"] for n in looks])  # the refs on photos whose date is in question
+    out: dict[int, date | None] = {}
+    rows = np.arange(len(asked))
+    while len(rows):
+        sims = C[rows] @ R.T
+        sims[own[rows][:, None] == groups[None, :]] = -np.inf  # not its photo
+        sims[grown & (doubted | (np.abs(day[None, :] - asked_day[rows][:, None]) <= YOUNG_DAYS))] = -np.inf
+        # each asked face's nearest `top`, the nearest first, all rows at once (row by row took a third of a second
+        # of Cleanup's count); those left out (-inf) come last
+        order = np.argpartition(-sims, top - 1, axis=1)[:, :top]
+        order = np.take_along_axis(order, np.argsort(-np.take_along_axis(sims, order, axis=1), axis=1), axis=1)
+        finite = np.isfinite(np.take_along_axis(sims, order, axis=1))
+        near = child[order[:, :YOUNG_NEAR]]
+        alike = finite[:, :YOUNG_NEAR].all(axis=1) & near[:, 0] & (near.sum(axis=1) >= YOUNG_OF)
+        new = []
+        for i in np.nonzero(alike)[0]:
+            row = rows[i]
+            left_out = grown & (groups != own[row]) & ~np.isfinite(sims[i])
+            if left_out.any() and np.median(R[left_out] @ C[row]) > sims[i][child].max() + YOUNG_MORE:
+                continue  # it looks more like those: photos of a grown-up at one party
+            dated = sorted(days[k] for k in order[i][finite[i]] if child[k] and days[k] is not None)
+            out[asked[row]] = dated[len(dated) // 2] if dated else None
+            new.append(own[row])
+        if not new:
+            break
+        # their dates are in question now: those that looked most like one of them are asked again without it
+        newly = np.isin(groups, new) & ~child
+        doubted |= newly
+        rows = rows[newly[order[:, :YOUNG_NEAR]].any(axis=1) & ~np.isin(own[rows], new)]
+    return out
 
 
 def counts(con: sqlite3.Connection) -> dict[str, int]:
@@ -245,6 +284,7 @@ _YEAR = r"(?P<year>1[89]\d\d|20\d\d)"
 _FOUND = [  # date-like words in a text, the most exact first
     re.compile(rf"\b{_MONTH}\s+{_DAY},?\s+{_YEAR}\b", re.I),  # June 3, 1952
     re.compile(rf"\b{_DAY}\s+(?:of\s+)?{_MONTH},?\s+{_YEAR}\b", re.I),  # 3rd of June 1952
+    re.compile(r"\b(?P<year>(?:1[89]|20)\d\d)[/.-](?P<month>\d{1,2})[/.-](?P<of>\d{1,2})\b"),  # 1952/06/03
     re.compile(r"\b(?P<a>\d{1,2})[/.-](?P<b>\d{1,2})[/.-](?P<year>(?:1[89]|20)\d\d)\b"),  # 6/3/1952
     re.compile(rf"\b{_MONTH},?\s+{_YEAR}\b", re.I),  # June 1952
 ]
@@ -253,11 +293,16 @@ _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "augu
            "november", "december")
 
 
-def _said(m: re.Match) -> str:
+def _said(m: re.Match, day_first: bool) -> str:
     """A date found in a text, as the date box reads it."""
     g = m.groupdict()
+    if g.get("month"):
+        return f"{g['year']}-{g['month'].zfill(2)}-{g['of'].zfill(2)}"
     if g.get("a"):
-        return f"{g['a']}/{g['b']}/{g['year']}"
+        a, b = g["a"], g["b"]
+        if (int(b) if day_first else int(a)) > 12:  # 13/6/1952 is June 13, whichever way the family writes them
+            a, b = b, a
+        return f"{a}/{b}/{g['year']}"
     month = next(name for name in _MONTHS if name.startswith(g["mon"].lower()[:3]))
     return f"{month} {g['day']}, {g['year']}" if g.get("day") else f"{month} {g['year']}"
 
@@ -285,12 +330,40 @@ def found_dates(text: str, south: bool = False, day_first: bool = False, years: 
         for m in rx.finditer(whole):
             if not any(a <= m.start() < b for a, b in taken):  # not a part of a more exact one already found
                 taken.append(m.span())
-                add(_said(m))
+                add(_said(m, day_first))
     if years and not out:
         alone = sorted(set(_YEAR_ALONE.findall(whole)))
         if len(alone) == 1:
             add(alone[0])
     return sorted(out.values(), key=lambda s: (s.last - s.first, s.first))
+
+
+def written_date(written: str, latest: date, south: bool = False, day_first: bool = False) -> dates.Span | None:
+    """The date of what the AI copied as one written on a scan ("JUL 63", "Jan. 5, '52", "Dayton, 6/3/52"), or None. A
+    year of two digits is the last such before latest, the day it was scanned. A year alone among other words counts
+    as in found_dates(): "born 1920 died 1999" is no date of the scan's."""
+    span, _ = photo_backs.read_date(written, latest, day_first, south)
+    if span is not None:
+        return span
+    said = next(iter(found_dates(written, south, day_first)), None)
+    if said is None or said.first != said.last:  # not to the day: some of its words may say more
+        span, _, _ = photo_backs.find_date(written, latest, day_first, south)
+        if span is not None and (span.last - span.first).days < 300:
+            return span
+    return said
+
+
+def words_read(con: sqlite3.Connection, image_id: int, south: bool = False,
+               day_first: bool = False) -> list[dict] | None:
+    """The dates the AI copied from a scan, each {"written", "what", "span": the date it is, or None}; None when it
+    hasn't been read."""
+    row = reading(con, image_id)
+    if row is None:
+        return None
+    latest = photo_backs.scanned_on(con, image_id)
+    said = [(str(d.get("written") or "").strip(), str(d.get("what") or "").strip()) for d in json.loads(row["dates"])]
+    return [{"written": written, "what": what, "span": written_date(written, latest, south, day_first)}
+            for written, what in said]
 
 
 def _event_said(sort: str) -> str | None:
@@ -327,22 +400,18 @@ def _dated_by_hand(row) -> bool:
     return row["taken_at_source"] == "user" and bool(row["date_text"] and row["date_from"] and row["date_to"])
 
 
-def _beside(con: sqlite3.Connection, image_id: int) -> tuple[str, int, int, str] | None:
+def _beside(con: sqlite3.Connection, image_id: int, known: date_hints.Known) -> tuple[str, int, int, str] | None:
     """(the date to suggest, its first year, its last year, why) from the scans just before and after it in its folder
     by file name that someone dated by hand: both within BESIDE files and a few years of each other, or one alone
     within BESIDE_ONE. None when they say nothing."""
-    rows = con.execute(f"""
-        WITH came(id) AS (SELECT {ORIGIN} FROM file f WHERE f.image_id = ? AND NOT f.missing ORDER BY f.id LIMIT 1)
-        SELECT f.image_id, f.path, f.id, i.taken_at_source, i.date_text, i.date_from, i.date_to
-        FROM file f JOIN image i ON i.id = f.image_id
-        WHERE (f.from_folder_id IN came OR (f.from_folder_id IS NULL AND f.folder_id IN came))
-          AND NOT f.missing AND {VISIBLE}""", (image_id,)).fetchall()
     # in the folder it came from (catalog.ORIGIN), by file name: a reorganization may have moved those dated by hand
     # into other year and month folders than the scans they were scanned with
-    rows.sort(key=lambda r: (r["path"].rpartition("/")[2], r["id"]))
-    at = next((n for n, r in enumerate(rows) if r["image_id"] == image_id), None)
+    came = con.execute(f"SELECT {ORIGIN} FROM file f WHERE f.image_id = ? AND NOT f.missing ORDER BY f.id LIMIT 1",
+                       (image_id,)).fetchone()
+    at = known.place(came[0], image_id) if came else None
     if at is None:
         return None
+    rows = known.files(came[0])
     before = next(((at - n, rows[n]) for n in range(at - 1, max(-1, at - 1 - BESIDE), -1) if _dated_by_hand(rows[n])),
                   None)
     after = next(((n - at, rows[n]) for n in range(at + 1, min(len(rows), at + 1 + BESIDE)) if _dated_by_hand(rows[n])),
@@ -367,9 +436,12 @@ def _beside(con: sqlite3.Connection, image_id: int) -> tuple[str, int, int, str]
             f"The scan just {side} it in its folder was dated {r['date_text']} by hand.")
 
 
-def suggestions(con: sqlite3.Connection, item: dict, south: bool = False, day_first: bool = False) -> list[dict]:
+def suggestions(con: sqlite3.Connection, item: dict, south: bool = False, day_first: bool = False,
+                known: date_hints.Known | None = None) -> list[dict]:
     """What can tell a scan's real date, best first: [{"text": the date to give it (as the date box reads it), or
-    None for a bound only; "label": what to show; "why": the reason}], each date once."""
+    None for a bound only; "label": what to show; "why": the reason}], each date once. known: for many scans, what is
+    looked at for each, read once."""
+    known = known or date_hints.Known(con)
     out: list[dict] = []
     seen = set()
     spans: dict[str, dates.Span] = {}
@@ -380,11 +452,8 @@ def suggestions(con: sqlite3.Connection, item: dict, south: bool = False, day_fi
             spans[span.text] = span
             out.append({"text": span.text, "label": label or span.text, "why": why})
 
-    if row := con.execute("SELECT dates FROM scan_reading WHERE image_id = ?", (item["id"],)).fetchone():
-        for d in json.loads(row["dates"]):
-            written, what = str(d.get("written") or "").strip(), str(d.get("what") or "").strip()
-            for span in found_dates(written, south, day_first)[:1]:
-                add(span, f"It says “{written}”" + (f" ({what})." if what else "."))
+    for d in words_read(con, item["id"], south, day_first) or ():
+        add(d["span"], f"It says “{d['written']}”" + (f" ({d['what']})." if d["what"] else "."))
     analysis = con.execute("SELECT text_visible FROM analysis WHERE image_id = ? ORDER BY created_at DESC LIMIT 1",
                            (item["id"],)).fetchone()
     if analysis and analysis["text_visible"]:
@@ -402,18 +471,20 @@ def suggestions(con: sqlite3.Connection, item: dict, south: bool = False, day_fi
             add(dates.photo_date(f"about {f['day'].year}", south),
                 f"Most like {f['name']}'s photos from about {f['day'].year}, {aged}; its date makes {f['name']} "
                 f"{f['age']}.")
-        add(dates.photo_date(f"between {year} and {year + face_ages.CHILD_AT_MOST}", south),
-            f"{f['name']} looks like a child in it, {face_ages.CHILD_AT_MOST} or younger; its date makes {f['name']}"
-            f" {f['age']}.", label=f"between {year} and {year + face_ages.CHILD_AT_MOST}")
-    lower, upper, why = date_hints.from_people(con, item["id"])
-    if item.get("found") == "no date" and (near := date_hints.from_neighbors(con, item["id"])):
+        if f["earliest"]:  # someone born "before 1960" may have been a child any time before
+            span = f"between {f['earliest']} and {f['latest'] + face_ages.CHILD_AT_MOST}"
+            add(dates.photo_date(span, south),
+                f"{f['name']} looks like a child in it, {face_ages.CHILD_AT_MOST} or younger; its date makes {f['name']}"
+                f" {f['age']}.", label=span)
+    lower, upper, why = date_hints.from_people(con, item["id"], known)
+    if item.get("found") == "no date" and (near := date_hints.from_neighbors(con, item["id"], known)):
         said, last, reason = near  # not a scan: the camera-dated photos beside it are from its time (date_hints)
         if lower is None or last >= lower:
             try:
                 add(dates.photo_date(said, south, day_first), reason)
             except dates.Problem:
                 pass
-    if beside := _beside(con, item["id"]):
+    if beside := _beside(con, item["id"], known):
         said, first, last, reason = beside
         if (lower is None or last >= lower) and (upper is None or first <= upper):  # not against who is in it
             try:

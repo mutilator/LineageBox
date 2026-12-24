@@ -61,6 +61,9 @@ them (the AI reads it), the family tree (the event a certificate is for), and wh
       {%- endif %}
       {%- endfor %}
       {%- if it.read_dates is not none and not it.read_dates %}<p class="hint">{% trans %}The AI found no date written on it.{% endtrans %}</p>{% endif %}
+      {%- for d in it.read_dates or () if d.span is none %}
+      <p class="hint">{% trans written=d.written %}The AI read “{{ written }}” on it, which gives no date with a year.{% endtrans %}</p>
+      {%- endfor %}
       <form class="name-form compact scan-type" data-api="/api/images/{{ it.id }}/date" data-remove="#sd{{ it.id }}" autocomplete="off">
         <input name="date" required maxlength="80" value="{{ it|date_box }}" placeholder="{{ _('When? June 1952, about 1950, the 1940s') }}" aria-label="{{ _('When %(name)s is from', name=name) }}">
         <button type="submit">{% trans %}Date it{% endtrans %}</button>

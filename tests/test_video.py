@@ -1,14 +1,16 @@
 import json
 import subprocess
 import sys
+import tracemalloc
 from dataclasses import replace
 from datetime import datetime, timezone
 
+import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from lineagebox import cleanup, copies, search, speech, tools, video
+from lineagebox import cleanup, copies, search, slideshow, speech, tools, video
 from lineagebox.describe import _record
 from lineagebox.faces import one_per_person
 from lineagebox.folders import FolderIndex
@@ -170,6 +172,56 @@ def test_videos_are_cataloged_with_frames(con, cfg, videos):
 
 
 @needs_ffmpeg
+def test_a_video_another_program_saved_again_keeps_what_people_gave_it(con, cfg, library, tmp_path):
+    path, at = make_video(library / "2016" / "clip.mp4"), rel("2016", "clip.mp4")
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    was = video_row(con, at)
+    con.execute("UPDATE image SET taken_at = '1987-07-04T00:00:00', taken_at_source = 'user' WHERE id = ?", (was["id"],))
+    con.commit()
+    named = tmp_path / "named.mp4"  # a title written into it, the picture and sound as they were
+    subprocess.run([video.tool("ffmpeg"), "-v", "error", "-i", str(path), "-c", "copy", "-metadata", "title=Reunion",
+                    str(named)], check=True)
+    path.write_bytes(named.read_bytes())
+    scan(con, cfg)
+    assert ingest(con, cfg, show_progress=False).kept == 1
+    now = video_row(con, at)
+    assert (now["id"], now["taken_at_source"]) == (was["id"], "user") and now["sha256"] != was["sha256"]
+    frames = [idx for (idx,) in con.execute("SELECT idx FROM video_frame WHERE image_id = ?", (now["id"],))]
+    assert len(frames) == 3 and all(cfg.frame_path(now["sha256"], idx).is_file() for idx in frames)
+    assert not any(cfg.frame_path(was["sha256"], idx).exists() for idx in frames)
+    make_video(path, seconds=5)  # another one under its name
+    scan(con, cfg)
+    assert ingest(con, cfg, show_progress=False).new_images == 1
+    assert video_row(con, at)["id"] != was["id"]
+
+
+def test_a_video_that_goes_away_while_it_is_read_isnt_called_broken(con, cfg, library, monkeypatch):
+    path, at = library / "2016" / "clip.mp4", rel("2016", "clip.mp4")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"a video")
+
+    def gone(p):  # the share drops out between the file being hashed and ffprobe opening it
+        p.unlink()
+        raise video.Error(f"{p}: No such file or directory")
+    monkeypatch.setattr(video, "available", lambda: True)
+    monkeypatch.setattr(video, "probe", gone)
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    file = con.execute("SELECT image_id, error FROM file WHERE path = ?", (at,)).fetchone()
+    assert file["image_id"] is None and "FileNotFoundError" in file["error"]
+    assert con.execute("SELECT count(*) FROM image WHERE media = 'video'").fetchone()[0] == 0
+
+    def broken(p):
+        raise video.Error("it isn't a video")
+    path.write_bytes(b"a video")  # back again: read again, and now what ffprobe says of it counts
+    monkeypatch.setattr(video, "probe", broken)
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    assert video_row(con, at)["error"] == "video: it isn't a video"
+
+
+@needs_ffmpeg
 def test_a_webm_video_plays_as_it_is(con, cfg, library):
     # WebM is a container of its own: browsers play the VP8 and VP9 pictures and the Opus sound in it, so a file a
     # phone or a computer saved as one needs no 720p copy, and goes to the browser as WebM, not as MP4.
@@ -236,6 +288,72 @@ def test_stored_files_are_read_only_as_videos_and_recordings(tmp_path):
         video.probe(tmp_path / "still.mp4")
     with pytest.raises(video.Error):
         video.frame(tmp_path / "still.mp4", 0, 100, probe())
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("late", [4, 30])  # what ffprobe reads of a file to describe it, and beyond it
+@pytest.mark.parametrize("name, sound, extra", [("a.mp4", "aac", ()), ("a.mkv", "aac", ()),
+                                                ("a.mts", "ac3", ("-f", "mpegts"))])
+def test_sound_that_starts_after_the_picture_is_heard_when_it_plays(tmp_path, name, sound, extra, late):
+    """A tape whose sound comes in some time after its picture: a line said then is at its own time in the transcript,
+    and a clip's voices in a saved slideshow go with the lips."""
+    path = tmp_path / name
+    subprocess.run([video.tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+                    f"testsrc=size=160x120:rate=10:duration={late + 8}", "-itsoffset", str(late), "-f", "lavfi", "-i",
+                    "sine=600:duration=8", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", sound, *extra, str(path)],
+                   check=True)
+
+    def starts(samples, rate):
+        return np.argmax(np.abs(np.frombuffer(samples, np.int16)) > 1000) / rate
+
+    wav = video.audio_wav(path)
+    assert abs(starts(wav[78:], 16000) - late) < 0.1 and abs(len(wav) / 32000 - late - 8) < 0.2
+    with slideshow._Clip(path, {}) as clip:
+        clip.first()
+        assert abs(starts(clip.sound((late + 6) * slideshow.FPS), slideshow.RATE) - late) < 0.1
+
+
+@needs_ffmpeg
+def test_a_film_from_before_1970_gets_its_copy(tmp_path):
+    """A digitized film dated 1965 by hand (Windows can't turn a local time that old into UTC): without that date, which
+    many programs read in an MP4 as 2031."""
+    film = make_video(tmp_path / "film.avi", seconds=2, picture="mpeg4", sound="mp3")
+    for taken, year in (("1965-06-01T12:00:00", None), ("1985-06-01T12:00:00", 1985)):
+        video.make_copy(film, taken)
+        dated = json.loads(subprocess.run([video.tool("ffprobe"), "-v", "error", "-print_format", "json", "-show_format",
+                                           str(video.copy_path(film))], capture_output=True, check=True).stdout)
+        assert dated["format"]["tags"].get("creation_time", "")[:4] == (str(year) if year else "")
+
+
+@needs_ffmpeg
+def test_a_tapes_sound_is_kept_on_the_disk_while_whisper_hears_it(tmp_path, cfg):
+    """Two hours of sound are over 200 MB: they go from ffmpeg to a temporary file, and from it to Whisper in pieces."""
+    subprocess.run([video.tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", "sine=440:r=16000", "-t", "600",
+                    "-b:a", "16k", str(tmp_path / "tape.mp3")], check=True)
+    folder = tmp_path / "data"
+    folder.mkdir(exist_ok=True)
+    got = {}
+
+    class Service(httpx.BaseTransport):  # (httpx's own stand-in reads the whole body into memory first)
+        def handle_request(self, request):
+            got.update(length=request.headers["content-length"], pieces=[len(p) for p in request.stream],
+                       chunked="transfer-encoding" in request.headers)
+            return httpx.Response(200, json={"model": "m", "segments": [], "duration": 600})
+
+    whisper = speech.Whisper(replace(cfg, whisper_url="http://whisper.test"))
+    whisper.http = httpx.Client(transport=Service(), base_url="http://whisper.test")
+    tracemalloc.start()
+    try:
+        wav = video.audio_wav(tmp_path / "tape.mp3", folder)
+        whisper.transcribe(wav)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(wav) > 600 * 32000 and int.from_bytes(wav[4:8], "little") == len(wav) - 8
+    assert peak < len(wav) / 4 and max(got["pieces"]) <= speech.SENT_AT_ONCE
+    assert (int(got["length"]), sum(got["pieces"]), got["chunked"]) == (len(wav), len(wav), False)
+    wav.close()
+    assert not list(folder.iterdir())  # nothing left of it
 
 
 @needs_ffmpeg

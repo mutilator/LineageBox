@@ -1,6 +1,7 @@
 """Long tapes and sound: sound recordings (cassettes, voice memos) cataloged, played and transcribed, songs left
 out; long videos' chapters and the frames that cover them."""
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -99,6 +100,25 @@ def test_sound_recordings_are_cataloged_played_and_transcribed(con, cfg, library
 
 
 @needs_ffmpeg
+def test_a_tapes_other_side_under_its_name_is_a_new_recording(con, cfg, library):
+    """As long, and as steady a talk: only where it is louder and quieter tells them apart. One a program wrote a title
+    into stays the recording it was."""
+    path, at = library / "Tapes" / "tape.wav", rel("Tapes", "tape.wav")
+    path.parent.mkdir(parents=True)
+
+    def side(seed, *tags):
+        noise = f"anoisesrc=duration=30:sample_rate=8000:amplitude=0.4:seed={seed}"
+        subprocess.run([video.tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", noise, *tags, str(path)],
+                       check=True)
+        scan(con, cfg)
+        ingest(con, cfg, show_progress=False)
+        return row(con, at)["id"]
+    first = side(1)
+    assert side(1, "-metadata", "title=Grandma, side A") == first
+    assert side(2) != first
+
+
+@needs_ffmpeg
 def test_long_videos_get_chapters_and_more_frames(con, cfg, library):
     # an 11-minute tape: a test card, a blank, color bars, then a moving pattern
     path = library / "Tapes" / "tape1.mp4"
@@ -129,6 +149,39 @@ def test_long_videos_get_chapters_and_more_frames(con, cfg, library):
     assert chapters.count_pending(con) == 0
     page = TestClient(webapp.create_app(cfg), client=LAN).get(f"/image/{tape['id']}").text
     assert "3 chapters" in page and f'data-seek="{found[1]["at"]}"' in page
+
+
+def test_a_frame_wanted_at_a_chapters_own_picture_is_taken_once(tmp_path, monkeypatch):
+    taken = []
+    monkeypatch.setattr(video, "frame", lambda path, at, *a: taken.append(at))
+    monkeypatch.setattr(chapters.media, "atomic_save", lambda *a, **k: None)
+    cfg = SimpleNamespace(preview_size=100, frame_path=lambda sha, idx: tmp_path / str(idx))
+    evenly = video.sample_times(3600.0)
+    start = evenly[10] - video.CHAPTER_FRAME_AFTER
+    made, found = chapters._frames(cfg, "tape.mp4", SimpleNamespace(duration=3600.0), "s", {}, [start])
+    assert found == [[start, 10]] and taken == evenly == [at for _, at in made]
+
+
+def test_one_odd_video_keeps_no_other_from_its_chapters(con, cfg, library, monkeypatch):
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    con.execute("UPDATE image SET media = 'video', codecs = 'h264/aac', duration = 3000 WHERE error IS NULL")
+    con.commit()
+    waiting = chapters.count_pending(con)
+    monkeypatch.setattr(video, "probe", lambda path: SimpleNamespace(duration=3000.0))
+    looked = []
+
+    def keyframes(path, p):
+        looked.append(path)
+        if len(looked) == 1:
+            raise KeyError("something in it nobody thought of")
+        return []
+
+    monkeypatch.setattr(video, "keyframes", keyframes)
+    monkeypatch.setattr(chapters, "_frames", lambda *a: ([], []))
+    s = chapters.find(con, cfg)
+    assert waiting > 1 and (s.failed, s.done) == (1, waiting - 1) and chapters.count_pending(con) == 0
+    assert "KeyError" in con.execute("SELECT error FROM video_chapters WHERE error IS NOT NULL").fetchone()[0]
 
 
 def test_a_home_burned_cd_is_a_recording_not_a_song():

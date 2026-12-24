@@ -12,13 +12,14 @@ fonts set up for it: the first of FONTS there is, DejaVu Sans in the Docker imag
 CLIP_MOST seconds of each video, with its sound. Under it all, unless the one who asked said not, the music of their
 slideshows (music.py), its tracks one after another in the order picked when it was asked for, again from the first as
 often as it takes, faded in and out, and quieter while a video plays its own sound. Frames go to ffmpeg
-through a pipe as they are drawn, so nothing but the finished file is kept on disk (and, with videos in it, their
-sound, for a moment). The file is in the data folder's videos/, kept KEEP_DAYS days, or until the same person asks for
+through a pipe as they are drawn, so nothing but the finished file is kept on disk (and, for a moment, the videos'
+sound and the music). The file is in the data folder's videos/, kept KEEP_DAYS days, or until the same person asks for
 the same one again; it can be made again from its tour or album whenever wanted, so backups leave it out.
 """
 import functools
 import json
 import os
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -46,7 +47,7 @@ RATE = 24000             # sound: 16-bit mono samples a second, 1,600 to a frame
 MUSIC_VOLUME = 0.8       # the music's loudness under the photos
 UNDER_CLIPS = 0.2        # ... and while a video plays its own sound
 MUSIC_FADE = 3           # seconds the music fades out over at the end (and half that, in at the start)
-MOST_TRACKS = 60         # tracks one after another under one video (a 40-minute video of 1-minute tracks)
+MOST_TRACKS = 60         # different tracks under one video (then round again from the first)
 KEEP_DAYS = 30
 FOLDER = "videos"        # in the data folder
 WAKE = "slideshow_asked"  # settings key: when one was last asked for (worker.py starts a pass for it)
@@ -63,6 +64,10 @@ PLAINER = {"—": "-", "–": "-", "ß": "ss", "Ł": "L", "ł": "l", "Ø": "O", 
 
 class Problem(errors.Problem):
     """A video that can't be asked for: too long, or nothing in it."""
+
+
+class _Unwanted(Exception):
+    """The one being made isn't wanted any more: its tour or album was deleted, or it was asked for again."""
 
 
 def folder(cfg: Config) -> Path:
@@ -170,7 +175,8 @@ def make_waiting(con: sqlite3.Connection, cfg: Config, stop=None, threads: int =
     they wait (the Status page says ffmpeg is missing). stop(): asked between videos, so that a pass isn't held up
     for long; one being made is finished first (made again from the start, it would take as long again). One cut off
     by the worker stopping is made again from the start on its next pass."""
-    con.execute("UPDATE slideshow_video SET state = 'waiting', done = 0 WHERE state = 'making'")  # cut off: again
+    # cut off: again
+    con.execute("UPDATE slideshow_video SET state = 'waiting', done = 0, file = NULL WHERE state = 'making'")
     con.commit()
     tidy(con, cfg)
     if not video.available():
@@ -180,24 +186,34 @@ def make_waiting(con: sqlite3.Connection, cfg: Config, stop=None, threads: int =
                                 ORDER BY asked_at, id LIMIT 1""").fetchone():
         if stop is not None and stop():
             break
-        con.execute("UPDATE slideshow_video SET state = 'making', started_at = ?, done = 0 WHERE id = ?",
-                    (clock.now(), row["id"]))
+        # The file's name is made up for this one, and only the row that has it is ever finished: the row may go while
+        # its video is made, and then the next one asked for, someone else's maybe, gets the same id.
+        row = {**dict(row), "file": f"{secrets.token_hex(16)}.mp4"}
+        con.execute("UPDATE slideshow_video SET state = 'making', started_at = ?, done = 0, file = ? WHERE id = ?",
+                    (clock.now(), row["file"], row["id"]))
         con.commit()
         try:
             file, size = _make(con, cfg, row, threads)
+        except _Unwanted:
+            con.rollback()
+            continue
         except Exception as e:  # ffmpeg failed, the disk is full, or this one can't be drawn: it alone fails, or it
             # would be made again on every pass, first in the queue, and none asked for after it would ever be made
             if not isinstance(e, (tools.Error, OSError)):
                 traceback.print_exc()
             con.rollback()
-            con.execute("""UPDATE slideshow_video SET state = 'failed', message = ?, finished_at = ?
-                           WHERE id = ?""", ((str(e) or type(e).__name__)[:300], clock.now(), row["id"]))
+            con.execute("""UPDATE slideshow_video SET state = 'failed', message = ?, finished_at = ?, file = NULL
+                           WHERE id = ? AND file = ?""",
+                        ((str(e) or type(e).__name__)[:300], clock.now(), row["id"], row["file"]))
             con.commit()
             continue
-        con.execute("""UPDATE slideshow_video SET state = 'done', file = ?, bytes = ?, done = total, finished_at = ?
-                       WHERE id = ?""", (file, size, clock.now(), row["id"]))
+        finished = con.execute("""UPDATE slideshow_video SET state = 'done', file = ?, bytes = ?, done = total,
+                                  finished_at = ? WHERE id = ? AND file = ?""",
+                               (file, size, clock.now(), row["id"], row["file"])).rowcount
         con.commit()
-        made += 1
+        if not finished:  # nobody's any more
+            (folder(cfg) / file).unlink(missing_ok=True)
+        made += finished
     return made
 
 
@@ -205,16 +221,15 @@ def make_waiting(con: sqlite3.Connection, cfg: Config, stop=None, threads: int =
 
 def _make(con: sqlite3.Connection, cfg: Config, row, threads: int) -> tuple[str, int]:
     """Draw every frame and have ffmpeg encode them as they come; then, with videos in it, add their sound. Returns
-    the file's name in folder(cfg) and its size."""
+    the file's name in folder(cfg), row["file"], and its size. Raises _Unwanted once the row is gone."""
     slides = json.loads(row["slides"])
     out = folder(cfg)
     out.mkdir(parents=True, exist_ok=True)
-    name = f"{row['id']}.mp4"
+    name = row["file"]
     work = Path(tempfile.mkdtemp(prefix=".making-", dir=out))
     silent, sound = work / "picture.mp4", work / "sound.wav"
     has_clips = any(s.get("video") for s in slides)
     tracks = music.files_of(con, cfg, json.loads(row["music"])) if row["music"] else []
-    spans = []  # (from, to) seconds: where videos play their own sound, for the music to be quieter
     background = _background(cfg, next((s for s in slides if s.get("sha")), None))
     try:
         encoder = _Pipe([video.tool("ffmpeg"), "-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
@@ -227,20 +242,19 @@ def _make(con: sqlite3.Connection, cfg: Config, row, threads: int) -> tuple[str,
             track.setframerate(RATE)
             last = None
             for k, slide in enumerate(slides):
-                start = encoder.frames
                 last = _slide(con, cfg, slide, row["seconds"], last, encoder, track, background)
-                if slide.get("video"):
-                    spans.append((start / FPS, encoder.frames / FPS))
                 if k % 5 == 4:
-                    _progress(con, row["id"], k + 1)
+                    _progress(con, row, k + 1)
         if tracks:  # the music under it all, with the videos' sound if any
             final = work / "with-music.mp4"
+            spans = [(a / FPS, b / FPS) for a, b in encoder.sounds]
             _with_music(silent, sound if has_clips else None, tracks, spans, encoder.frames / FPS, final)
-        elif has_clips:  # the sound beside the pictures, in one file
+        elif has_clips:  # the sound beside the pictures, in one file; at 48,000 Hz, as with music: some of ffmpeg's
+            # versions never finish encoding certain sounds at RATE and 96k
             final = work / "with-sound.mp4"
             tools.run([video.tool("ffmpeg"), "-v", "error", "-nostdin", "-y", "-i", str(silent), "-i", str(sound),
-                       "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-shortest",
-                       "-movflags", "+faststart", "-f", "mp4", str(final)], timeout=1800, nice=True)
+                       "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-b:a", "96k",
+                       "-shortest", "-movflags", "+faststart", "-f", "mp4", str(final)], timeout=1800, nice=True)
         else:
             final = work / "ready.mp4"
             tools.run([video.tool("ffmpeg"), "-v", "error", "-nostdin", "-y", "-i", str(silent), "-c", "copy",
@@ -253,12 +267,12 @@ def _make(con: sqlite3.Connection, cfg: Config, row, threads: int) -> tuple[str,
         work.rmdir()
 
 
-def _seconds(path: Path) -> float:
-    """How long a track plays, as ffprobe says (two minutes when it can't)."""
-    try:
-        return video.probe(path).duration or 120.0
-    except tools.Error:
-        return 120.0
+def _added(terms: list[str]) -> str:
+    """The terms of an ffmpeg expression added up, in halves of halves: ffmpeg can't read a plain sum of a hundred."""
+    if len(terms) == 1:
+        return terms[0]
+    half = len(terms) // 2
+    return f"({_added(terms[:half])}+{_added(terms[half:])})"
 
 
 def _ducked(spans: list[tuple[float, float]]) -> str:
@@ -267,54 +281,58 @@ def _ducked(spans: list[tuple[float, float]]) -> str:
     if not spans:
         return f"{MUSIC_VOLUME}"
     ease = 0.5
-    under = "+".join(f"clip((t-{a - ease:.3f})/{ease},0,1)*clip(({b + ease:.3f}-t)/{ease},0,1)"
-                     for a, b in spans)
+    under = _added([f"clip((t-{a - ease:.3f})/{ease},0,1)*clip(({b + ease:.3f}-t)/{ease},0,1)" for a, b in spans])
     return f"{MUSIC_VOLUME}-{MUSIC_VOLUME - UNDER_CLIPS}*min(1,{under})"
 
 
 def _with_music(silent: Path, sound: Path | None, tracks: list[Path], spans: list[tuple[float, float]],
                 seconds: float, final: Path) -> None:
-    """The pictures, with the tracks one after another under them (again from the first as often as it takes,
-    up to MOST_TRACKS), cut to the pictures' length, faded in and out, quieter where videos play (spans), and mixed
-    with the videos' own sound."""
-    lengths = [_seconds(t) for t in tracks]
-    played, total, k = [], 0.0, 0
-    while total < seconds and len(played) < MOST_TRACKS:
-        played.append(tracks[k % len(tracks)])
-        total += lengths[k % len(tracks)]
-        k += 1
-    first = 2 if sound is not None else 1  # the inputs: the pictures, the videos' sound, then the tracks
-    inputs = ["-i", str(silent), *(["-i", str(sound)] if sound is not None else [])]
-    for t in played:
-        inputs += ["-i", str(t)]
-    same = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
-    parts = [f"[{first + n}:a:0]{same}[m{n}]" for n in range(len(played))]
+    """The pictures, with the tracks one after another under them (again from the first as often as it takes), cut to
+    the pictures' length, faded in and out, quieter where videos play their own sound (spans), and mixed with that
+    sound. The tracks are first put after one another in a file, which is then played round and round: how long a
+    track really is shows only once it is read (what a file says of it, or ffprobe guesses, can be far too long)."""
+    tracks = tracks[:MOST_TRACKS]
+    same = "aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo"
+    joined = ";".join([f"[{n}:a:0]{same}[m{n}]" for n in range(len(tracks))]
+                      + ["".join(f"[m{n}]" for n in range(len(tracks))) + f"concat=n={len(tracks)}:v=0:a=1[a]"])
+    once = final.with_name("music.flac")
     fade_out = min(MUSIC_FADE, seconds / 3)
-    bed = (f"{''.join(f'[m{n}]' for n in range(len(played)))}concat=n={len(played)}:v=0:a=1,"
-           f"atrim=end={seconds:.3f},volume=volume='{_ducked(spans)}':eval=frame,"
-           f"afade=t=in:d={fade_out / 2:.2f},afade=t=out:st={max(seconds - fade_out, 0):.3f}:d={fade_out:.2f}")
+    # what plays in it: the music (silence after it, were there none), quieter under the videos' sound
+    parts = [f"[1:a:0]aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end={seconds:.3f},"
+             f"volume=volume='{_ducked(spans)}':eval=frame,afade=t=in:d={fade_out / 2:.2f},"
+             f"afade=t=out:st={max(seconds - fade_out, 0):.3f}:d={fade_out:.2f}[{'bed' if sound is not None else 'a'}]"]
     if sound is not None:
-        parts.append(f"{bed}[bed]")
-        parts.append(f"[1:a:0]{same}[clips]")
+        parts.append("[2:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad[clips]")
         # amix halves each of the two (its older versions have no normalize=0): twice as loud again after it
         parts.append("[bed][clips]amix=inputs=2:duration=first:dropout_transition=0,volume=2[a]")
-    else:
-        parts.append(f"{bed}[a]")
-    tools.run([video.tool("ffmpeg"), "-v", "error", "-nostdin", "-y", *inputs, "-filter_complex", ";".join(parts),
-               "-map", "0:v:0", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-t", f"{seconds:.3f}",
-               "-movflags", "+faststart", "-f", "mp4", str(final)], timeout=1800, nice=True)
-
-
-def _progress(con: sqlite3.Connection, video_id: int, done: int) -> None:
+    ffmpeg = [video.tool("ffmpeg"), "-v", "error", "-nostdin", "-y"]
     try:
-        con.execute("UPDATE slideshow_video SET done = ? WHERE id = ?", (done, video_id))
+        tools.run([*ffmpeg, *(x for t in tracks for x in ("-i", str(t))), "-filter_complex", joined, "-map", "[a]",
+                   "-t", f"{seconds:.3f}", "-c:a", "flac", str(once)], timeout=1800, nice=True)
+        again = ["-stream_loop", "-1"] if (video.probe(once).duration or 0) > 0 else []
+        tools.run([*ffmpeg, "-i", str(silent), *again, "-i", str(once),
+                   *(["-i", str(sound)] if sound is not None else []), "-filter_complex", ";".join(parts),
+                   "-map", "0:v:0", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+                   "-t", f"{seconds:.3f}", "-movflags", "+faststart", "-f", "mp4", str(final)], timeout=1800, nice=True)
+    finally:
+        once.unlink(missing_ok=True)
+
+
+def _progress(con: sqlite3.Connection, row, done: int) -> None:
+    try:
+        there = con.execute("UPDATE slideshow_video SET done = ? WHERE id = ? AND file = ?",
+                            (done, row["id"], row["file"])).rowcount
         con.commit()
     except sqlite3.OperationalError:  # the web app is writing: said next time
         con.rollback()
+        return
+    if not there:
+        raise _Unwanted
 
 
 def _slide(con, cfg, slide: dict, seconds: int, last: np.ndarray | None, encoder, track, background) -> np.ndarray:
     """One slide's frames, after the crossfade from the last frame of the one before. Returns its own last frame."""
+    start = encoder.frames
     clip = _clip_path(con, cfg, slide) if slide.get("video") else None
     frames = _Clip(clip, slide) if clip else None
     first = frames.first() if frames else None
@@ -346,6 +364,8 @@ def _slide(con, cfg, slide: dict, seconds: int, last: np.ndarray | None, encoder
             last_frame, n = now, n + 1
             now = frames.next()
     track.writeframes(frames.sound(n))
+    if frames.probe.audio_codec:  # a silent film leaves the music as it is
+        encoder.sounds.append((start, encoder.frames))
     return last_frame
 
 
@@ -365,16 +385,19 @@ class _Clip:
 
     def __init__(self, path: Path, slide: dict):
         self.path, self.slide, self.pipe, self.band = path, slide, None, None
+        self.probe: video.Probe | None = None  # what first() finds in it
 
     def first(self) -> np.ndarray | None:
         try:
             p = video.probe(self.path)
         except tools.Error:
             return None
+        self.probe = p
         self.band = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
         self.band.close()
         _band(self.slide).save(self.band.name)
-        fit = (f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,"
+        fit = (f"scale='trunc(iw*sar/2)*2':ih,setsar=1,"  # square pixels first: a camcorder's or a DVD's often aren't
+               f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,"
                f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={FPS}")
         graph = f"[0:{p.stream}]{'yadif,' if p.interlaced else ''}{fit},format=rgba[v];[v][1:v]overlay=0:0,format=rgb24"
         args = [video.tool("ffmpeg"), "-v", "error", "-nostdin", "-t", str(CLIP_MOST), *video.source(self.path),
@@ -402,10 +425,10 @@ class _Clip:
     def sound(self, frames: int) -> bytes:
         """The video's sound for as many frames as were shown, silence where it has none."""
         want = 2 * RATE * frames // FPS
+        if self.probe is None or not self.probe.audio_codec:
+            return bytes(want)
         try:
-            got = tools.run([video.tool("ffmpeg"), "-v", "error", "-nostdin", "-t", str(CLIP_MOST),
-                             *video.source(self.path), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(RATE), "-f", "s16le",
-                             "-"], timeout=600, nice=True)
+            got = tools.run(video.sound_args(self.path, self.probe, RATE, CLIP_MOST, "s16le"), timeout=600, nice=True)
         except tools.Error:
             got = b""
         return (got + bytes(want))[:want]
@@ -432,7 +455,9 @@ class _Pipe:
         if hasattr(os, "nice"):
             args = ["nice", "-n", "10", *args]
         self.log = log
-        self.frames = 0  # written so far: where each slide begins, for the music (_make)
+        self.frames = 0  # written so far
+        self.sounds: list[tuple[int, int]] = []  # frames between which videos play their own sound (_slide), where
+        # the music is quieter (_make)
         self.said = open(log, "wb")
         try:
             self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self.said)

@@ -24,6 +24,9 @@ WHEN = {"any": "Any time", "year": "One year", "season": "One season", "birthday
         "anniversary": "Around their wedding anniversary", "events": "Around their life events",
         "range": "Between two dates"}
 AROUND = ("birthday", "anniversary", "events")  # dates of one person's: photos with a camera date near them
+# a date to the day: not a file's time, nor a year read from a folder's name, nor a date given by hand as a span
+PRECISE = ("i.taken_at_source NOT IN ('mtime', 'folder') "
+           "AND (i.taken_at_source != 'user' OR i.date_from = i.date_to)")
 PICK = {"all": "Every photo", "per_year": "A few per year", "per_month": "A few per month",
         "spread": "A set number, spread over the time"}
 MEDIA = {"photos": "Photos", "videos": "Videos", "both": "Photos and videos"}
@@ -105,6 +108,8 @@ def clean(spec: dict) -> dict:
     }
     if out["when"]["days"] is None:
         out["when"]["days"] = 21
+    if when.get("to_the_day"):  # a memory of some days (memories.py): only photos dated to the day, which no form asks
+        out["when"]["to_the_day"] = True
     for value, allowed, what in ((out["who"]["mode"], WHO, "who"), (out["when"]["mode"], WHEN, "when"),
                                  (out["pick"]["mode"], PICK, "how many"), (out["media"], MEDIA, "photos or videos")):
         if value not in allowed:
@@ -279,10 +284,11 @@ def photos(con: sqlite3.Connection, spec: dict, blurry_below: float | None = Non
         args.append("photo" if spec["media"] == "photos" else "video")
     else:  # a sound recording has no picture for a slide
         where.append("i.media != 'audio'")
-    if (span := date_range(spec, dates.south(con))) or spec["when"]["mode"] in AROUND:
+    if span := date_range(spec, dates.south(con)):
         where.append("i.taken_at_source != 'mtime'")  # file times say when a copy was made
-    if spec["when"]["mode"] in AROUND:  # around a day: not a photo dated by hand only to a season or a year
-        where.append("(i.taken_at_source != 'user' OR i.date_from = i.date_to)")
+    # around a day, or by days: a photo known only by its year is stored as January 1, or as mid-year
+    if spec["when"]["mode"] in AROUND or spec["when"].get("to_the_day"):
+        where.append(PRECISE)
     if span:
         where.append("i.taken_at >= ? AND i.taken_at < ?")
         args += [span[0].isoformat(), span[1].isoformat()]
@@ -451,8 +457,9 @@ def slides(con: sqlite3.Connection, chosen: list[dict], captions: dict[int, str]
     people = dict(con.execute("SELECT id, name FROM person"))
     words = comments.captions(con, [p["id"] for p in chosen])
     words.update({k: v for k, v in (captions or {}).items() if v})
-    births = dict(con.execute("SELECT person_id, sort_date FROM event WHERE tag = 'BIRT' AND sort_date IS NOT NULL"))
-    dated = {r["id"]: r for r in con.execute("""SELECT id, taken_at, taken_at_source, date_text, date_from, date_to
+    births = events.births(con)
+    dated = {r["id"]: r for r in con.execute("""SELECT id, taken_at, taken_at_source, date_text, date_from, date_to,
+                                                       codecs
                                                 FROM image WHERE id IN (SELECT value FROM json_each(?))""",
                                              (json.dumps([p["id"] for p in chosen]),))}
     out = []
@@ -463,6 +470,7 @@ def slides(con: sqlite3.Connection, chosen: list[dict], captions: dict[int, str]
         video = p["media"] == "video" and p["playable"] in ("original", "copy")
         out.append({"id": p["id"], "src": f"/play/{p['id']}" if video else f"/p/{p['sha']}",
                     "poster": f"/p/{p['sha']}", "video": video, "sha": p["sha"], "duration": p.get("duration"),
+                    "sound": video and not (p["id"] in dated and (dated[p["id"]]["codecs"] or "").endswith("/no sound")),
                     "when": when_words(dated[p["id"]]) if p["id"] in dated else "",
                     "people": ", ".join(names), "caption": words.get(p["id"], "")})
     return out
@@ -546,13 +554,28 @@ def _hand_added(con: sqlite3.Connection, found: dict[int, dict]) -> None:
 
 # ---- stored types and tours ----------------------------------------------------------------------------------------
 
-def types(con: sqlite3.Connection) -> list[dict]:
-    """The tour types, with the built-in ones added the first time (deleted ones stay deleted)."""
-    for key, added in (("tour_types_added", DEFAULT_TYPES), ("tour_types_events_added", EVENT_TYPES)):
+BUILT_IN = {"tour_types_added": DEFAULT_TYPES, "tour_types_events_added": EVENT_TYPES}  # the setting that says they are
+
+
+def add_types(con: sqlite3.Connection) -> None:
+    """Add the built-in tour types to a catalog that hasn't had them yet (deleted ones stay deleted). The web app does
+    it as it starts (app._start): a page only reads them, and its connection couldn't write once another had. Under
+    the write lock from the start, so that two at once don't add them twice."""
+    if all(settings.get(con, key) for key in BUILT_IN):
+        return
+    if not con.in_transaction:
+        con.execute("BEGIN IMMEDIATE")
+    for key, added in BUILT_IN.items():
         if not settings.get(con, key):
-            for t in added:
-                con.execute("INSERT INTO tour_type(name, spec) VALUES (?, ?)", (t["name"], json.dumps(clean(t))))
-            settings.put(con, key, True)  # with the types: commits both
+            con.executemany("INSERT INTO tour_type(name, spec) VALUES (?, ?)",
+                            [(t["name"], json.dumps(clean(t))) for t in added])
+            settings.put(con, key, True, commit=False)
+    con.commit()
+
+
+def types(con: sqlite3.Connection) -> list[dict]:
+    """The tour types, the built-in ones too (add_types)."""
+    add_types(con)
     return [{"id": r["id"], "name": r["name"], "spec": json.loads(r["spec"])}
             for r in con.execute("SELECT * FROM tour_type ORDER BY id")]
 

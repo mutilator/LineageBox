@@ -4,7 +4,7 @@ date to the fronts (never over a date set by hand) and into their files, and the
 is checked and applied, and the back removed."""
 import json
 import math
-from datetime import date
+from datetime import date, datetime
 
 import httpx
 import numpy as np
@@ -12,9 +12,13 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageFont
 
-from lineagebox import changes, cleanup, llm, paper_reading, photo_backs, retry, scan_dates, settings, writeback
+from lineagebox import (access, accounts, changes, cleanup, llm, paper_reading, photo_backs, retry, scan_dates, settings,
+                        tagging, tools, writeback)
+from lineagebox.ingest import ingest
+from lineagebox.scan import scan
 from lineagebox.web import app as webapp
-from tests.conftest import LAN
+from tests import family_fixture as fx
+from tests.conftest import LAN, write_jpeg
 from tests.test_face_checks import photo
 
 APP = {"X-Requested-With": "lineagebox"}
@@ -154,12 +158,42 @@ def test_a_long_line_is_stacked_for_the_ai():
     ("Christmas '85", "Christmas 1985", True), ("June 3rd, 1952", "Jun 3, 1952", True), ("3 June 1952", "Jun 3, 1952", True),
     ("28-12-75", "Dec 28, 1975", False),  # only reads day first
     ("12-25-30", "Dec 25, 1930", True),  # two digits: the latest such year not after the scan
+    ("Dec '26", "December 1926", True), ("12-24-26", "Dec 24, 1926", True),
     ("10-1410", None, False), ("ID724-357 <7> NUK", None, False), ("", None, False), ("Owen", None, False),
+    ("1987-08-14", "Aug 14, 1987", True), ("2004/07/12", "Jul 12, 2004", True), ("1989-10", "October 1989", True),
+    ("2009-10", "between 2009 and 2010", True), ("1999-00", "between 1999 and 2000", True), ("'87", "1987", True),
+    ("2 19 77", "Feb 19, 1977", True), ("about 1950", "about 1950", True), ("1950?", "about 1950", True),
+    ("1950s", "1950s", True), ("the '50s", "1950s", True), ("Summer of 1987", "summer 1987", True),
+    ("1962-1965", "between 1962 and 1965", True), ("1920-1999", None, False),  # a life's span
+    ("Mary 1962", None, False), ("Janet 62", None, False), ("Marc 62", None, False), ("Augusta 1962", None, False),
+    ("Wed 1962", None, False), ("Feb. 1962", "February 1962", True),  # names, a wedding; a month
+    ("Feburary 3, 62", "Feb 3, 1962", True), ("Septmber 1962", "September 1962", True),  # a slip of the pen
+    ("3 Juni 1962", "Jun 3, 1962", True), ("novembre '62", "November 1962", True),
 ])
 def test_dates_as_people_write_them_on_prints(written, want, in_order):
     span, order = photo_backs.read_date(written, LATEST)
     assert (span.text if span else None) == want
     assert order == in_order
+
+
+@pytest.mark.parametrize("written, want", [
+    ("June 12", None), ("Dec 25", None), ("Aug. 19", None), ("5-24", None), ("12/31", None), ("5 7 10", None),
+    ("June '12", "June 2012"), ("MAY/01", "May 2001"), ("5-06", "May 2006"), ("5-32", "May 1932"), ("Jun 63", "June 1963")])
+def test_a_day_and_month_without_a_year_is_no_date(written, want):
+    """June 12 may be a day of any year as well as 2012, so it dates nothing; an apostrophe, a leading zero or a number
+    no month has as a day says it is a year."""
+    span, _ = photo_backs.read_date(written, LATEST)
+    assert (span.text if span else None) == want
+    assert photo_backs.find_date(f"Betty's party {written}", LATEST)[2] == (written if want else "")
+
+
+@pytest.mark.parametrize("printed, want", [
+    ("2004/07/12", "Jul 12, 2004"), ("01/APR/1 03:21", "Apr 1, 2001"), ("12 34 56", None), ("1989-10", None),
+    ("MAY/10", "May 2010"), ("309 MAY/10 12", "May 2010"), ("MAY 10", None)])
+def test_a_labs_numbers_are_dates_only_in_the_forms_labs_print(printed, want):
+    for when in ("", printed.replace("309 ", "").removesuffix(" 12")):  # the AI often copies the date as well
+        span = photo_backs.said_on(said(printed=printed, when=when if want else ""), LATEST)["span"]
+        assert (span.text if span else None) == want
 
 
 def test_dates_written_day_first():
@@ -179,10 +213,24 @@ def test_a_date_among_other_words():
     assert s["span"].text == "1987"
 
 
+@pytest.mark.parametrize("hand, want, more", [
+    ("1st 11-89", "November 1989", 1), ("Ruth age 2 5-62", "May 1962", 1), ("half 1/2 1962", "1962", 1),
+    ("June 1950 12 kids", "June 1950", 1), ("1962 June and Bob", "1962", 1), ("San Diego, Ca. 1950", "1950", 1),
+    ("San Diego CA 1950", "1950", 1), ("ca. 1950", "about 1950", 0), ("2-19 77", "Feb 19, 1977", 0)])
+def test_words_beside_a_date_arent_read_into_it(hand, want, more):
+    """A grade, an age, how many or who beside a date isn't a part of it, and is more than a date."""
+    s = photo_backs.said_on(said(hand=hand), LATEST)
+    assert (s["span"].text, s["more"]) == (want, more)
+
+
 @pytest.mark.parametrize("hand, written, more", [
     ("2-19-77", "2-19-77", False), ("4th of July wk 1989", "4th of July wk 1989", False),
     ("1st 1989-90", "1989-90", True), ("Owen and Ruth 1987", "1987", True), ("Dec 25 '85", "Dec 25 '85", False),
     ("", "", False),
+    ("Бабушка 1962", "1962", True), ("Γιαγιά 1962", "1962", True), ("奶奶 1962", "1962", True),  # in any script
+    ("June 1962", "June 1962", False), ("April, Easter 1962", "Easter 1962", True),
+    ("wk of June 3 62", "June 3 62", False),
+    ("June", "", True), ("309", "", True), ("- .", "", False),  # no date read: whatever is written is more
 ])
 def test_more_than_a_date(hand, written, more):
     assert photo_backs.more_than_a_date(hand, written) is more
@@ -238,6 +286,37 @@ def test_a_date_set_by_hand_wins(con, cfg):
     assert front(con, ids["plain1"])["date_text"] == "Feb 1977"
 
 
+@pytest.mark.parametrize("dated, source", [("1985-01-01T00:00:00", "folder"), ("1985-06-01T00:00:00", "filename"),
+                                           ("1985-06-01T00:00:00", "import"), ("1985-06-03T00:00:00", "exif")])
+def test_the_date_of_a_folder_isnt_the_day_a_back_was_scanned(con, cfg, dated, source):
+    ids = prints(con)
+    photo_backs.find(con)
+    con.execute("UPDATE image SET taken_at = ?, taken_at_source = ?", (dated, source))
+    con.commit()
+    for back, hand, want in (("back1", "6-3-85", "Jun 3, 1985"), ("back3", "June 30, 1985", "Jun 30, 1985")):
+        preview(cfg, con, ids[back], back_picture())
+        photo_backs.read(con, cfg, ids[back], FakeAI((said(hand=hand, when=hand), 0.99)))
+        assert front(con, ids["front" + back[-1]])["date_text"] == want
+
+
+def test_the_day_a_back_was_scanned(con):
+    ids = prints(con)
+    assert photo_backs.scanned_on(con, ids["back1"]) == min(LATEST, date.today())
+    con.execute("""UPDATE image SET auto_taken_at = '2015-03-02T10:00:00', auto_taken_at_source = 'exif',
+                   taken_at_source = 'user' WHERE id = ?""", (ids["back1"],))  # dated by hand since
+    assert photo_backs.scanned_on(con, ids["back1"]) == date(2015, 3, 2)
+    # no scanner's date: by when its file was last saved, unless that is as old as the print (some programs do that)
+    con.execute("UPDATE image SET auto_taken_at_source = 'folder' WHERE id = ?", (ids["back1"],))
+    for saved, want in ((datetime(2019, 5, 4, 12), date(2019, 5, 4)), (datetime(1985, 6, 3, 12), date.today())):
+        con.execute("UPDATE file SET mtime = ? WHERE image_id = ?", (saved.timestamp(), ids["back1"]))
+        assert photo_backs.scanned_on(con, ids["back1"]) == want
+    # copied since without the files' times: by when it was saved as it came in
+    con.execute("UPDATE image SET auto_taken_at = '2019-05-04T12:00:00', auto_taken_at_source = 'mtime' WHERE id = ?",
+                (ids["back1"],))
+    con.execute("UPDATE file SET mtime = ? WHERE image_id = ?", (datetime(2025, 1, 2, 12).timestamp(), ids["back1"]))
+    assert photo_backs.scanned_on(con, ids["back1"]) == date(2019, 5, 4)
+
+
 def test_no_date_read_gives_back_the_fronts_own(con, cfg):
     ids = prints(con)
     photo_backs.find(con)
@@ -247,6 +326,86 @@ def test_no_date_read_gives_back_the_fronts_own(con, cfg):
     photo_backs.read(con, cfg, ids["back3"], FakeAI((said(printed="309-613 <No. 18>", when=""), 0.99)))
     assert tuple(front(con, ids["front3"]))[:3] == (SCANNED, "exif", None)
     assert con.execute("SELECT dated FROM photo_back WHERE front_id = ?", (ids["front3"],)).fetchone()[0] is None
+
+
+def test_a_back_with_a_day_but_no_year_dates_nothing_and_is_kept(con, cfg):
+    ids = read_three(con, cfg)
+    photo_backs.read(con, cfg, ids["back1"], FakeAI((said(hand="June 12", when="June 12"), 0.99)))
+    assert tuple(front(con, ids["front1"]))[:3] == (SCANNED, "exif", None)
+    # handwriting is never on the list of backs with nothing written, whose backs are ticked to go
+    assert [b["image_id"] for b in photo_backs.listed(con, "blank", 9)] == [ids["back3"]]
+    page = TestClient(webapp.create_app(cfg), client=LAN).get("/cleanup/backs", params={"show": "more"}).text
+    assert "June 12" in page and "No date with its year could be read on it" in page and 'value="Nov 20, 2026"' in page
+
+
+def test_words_read_earlier_are_dated_as_dates_are_read_now(con, cfg):
+    """A new way of reading dates goes over the backs nobody has checked yet by the words kept of them: the AI isn't
+    asked again, and the fronts they dated follow."""
+    ids = read_three(con, cfg)
+    was = photo_backs.reading(con, ids["back2"])
+    con.execute("""UPDATE back_reading SET handwritten = 'June 12', written = 'June 12', date_text = 'June 2012', version = 1
+                   WHERE image_id = ?""", (ids["back1"],))
+    con.execute("UPDATE image SET date_text = 'June 2012' WHERE date_text = 'Feb 19, 1977'")
+    con.execute("UPDATE photo_back SET dated = 'June 2012' WHERE back_id = ?", (ids["back1"],))
+    con.execute("UPDATE back_reading SET version = 1")
+    con.commit()
+    assert photo_backs.look_waiting(con, cfg) == 0 and photo_backs.waiting(con, None) == []
+    r = photo_backs.reading(con, ids["back1"])
+    assert (r["handwritten"], r["model"], r["date_text"], r["more"]) == ("June 12", "vision-model", None, 1)
+    assert tuple(front(con, ids["front1"]))[:3] == (SCANNED, "exif", None)
+    assert tuple(photo_backs.reading(con, ids["back2"])) == tuple(was)  # read the same
+    assert photo_backs.waiting(con, "vision-model") == [] and photo_backs.counts(con)["blank"] == 1
+
+
+def test_a_date_read_right_earlier_stays(con, cfg):
+    """Going over the words of backs read earlier changes only the dates that were read wrong: a date that still reads
+    as it was written stays, whatever else the back's other words may now be read as."""
+    stay = [("1962 June and Bob", "1962", "1962"), ("Reunion 1962 and 1965", "1962", "1962"),
+            ("Ca 1950", "1950", "1950"), ("1st 11-89", "11-89", "November 1989"),
+            ("Feburary 3, 62", "Feburary 3, 62", "Feb 3, 1962"), ("Dec 5-06", "5-06", "May 2006"),
+            ("5-24-1986 to 5-28-1986", "5-24-1986", "May 24, 1986")]
+    change = [("June 12", "June 12", "June 2012", None), ("Marc 1962", "Marc 1962", "March 1962", "1962"),
+              ("June 3, 1985", "1985", "1985", "Jun 3, 1985"), ("6-3-85", "6-3-85", "Jun 3, 1885", "Jun 3, 1985"),
+              ("2-19 77", "2-19", "February 2019", "Feb 19, 1977"),
+              ("1987-08-14", "1987-08-14", None, "Aug 14, 1987")]
+    rows = [(*row, row[2]) for row in stay] + change
+    for n, (hand, written, was, _) in enumerate(rows):
+        a, b = [photo(con, 2 * n + k, SCANNED, path=f"lib/P_{n}_{'xab'[k]}.jpg") for k in (1, 2)]
+        con.execute("INSERT INTO photo_back(front_id, back_id, found_at, dated) VALUES (?, ?, 'x', ?)", (a, b, was))
+        con.execute("""INSERT INTO back_reading(image_id, model, version, read_at, paper, box, handwritten, written,
+                                                date_text, sure) VALUES (?, 'm', 1, 'x', 0.99, '[0,0,1,1]', ?, ?, ?, 0.9)""",
+                    (b, hand, written, was))
+        if was:
+            tagging.set_date(con, [a], was)
+    con.commit()
+    dated = lambda: [tuple(front(con, 2 * n + 1)) for n in range(len(rows))]  # noqa: E731
+    before = dated()
+    assert photo_backs.look_waiting(con, cfg) == 0 and photo_backs.waiting(con, None) == []
+    assert dated()[:len(stay)] == before[:len(stay)]
+    assert [d[2] for d in dated()] == [want for *_, want in rows]
+    assert [r[0] for r in con.execute("SELECT date_text FROM back_reading ORDER BY image_id")] == [r[3] for r in rows]
+    # only those changed are to be written into their files
+    assert [r[0] for r in con.execute("SELECT to_write FROM photo_back ORDER BY front_id")] == [
+        None if want == was else want for _, _, was, want in rows]
+
+
+def test_a_front_found_later_gets_its_backs_date(con, cfg):
+    """The print kept as scanned too, or saved again by another program, once its back was read: dated like the other
+    front, unless someone dated it by hand."""
+    ids = prints(con)
+    con.execute("UPDATE file SET missing = 1 WHERE image_id IN (?, ?)", (ids["plain1"], ids["front2"]))
+    con.execute("UPDATE image SET taken_at_source = 'user', date_text = '1980' WHERE id = ?", (ids["front2"],))
+    for back in ("back1", "back2"):
+        preview(cfg, con, ids[back], back_picture())
+    photo_backs.look_waiting(con, cfg)
+    ai = FakeAI((said(hand="2-19-77", when="2-19-77"), 0.99))
+    photo_backs.read_waiting(con, cfg, ai)
+    con.execute("UPDATE file SET missing = 0")
+    con.commit()
+    assert photo_backs.look_waiting(con, cfg) == 1  # the second print's back, whose front was away
+    photo_backs.read_waiting(con, cfg, ai)
+    assert [front(con, ids[f])["date_text"] for f in ("front1", "plain1", "front2")] == [
+        "Feb 19, 1977", "Feb 19, 1977", "1980"]
 
 
 def test_blank_backs_and_photos_named_like_backs(con, cfg):
@@ -272,6 +431,40 @@ def test_blank_backs_and_photos_named_like_backs(con, cfg):
     assert photo_backs.reading(con, ids["back1"])["more"] == 1
     assert photo_backs.counts(con) == {"dated": 0, "more": 1, "blank": 1, "to_read": 0}
     assert ids["back2"] not in {i["id"] for i in scan_dates.scans(con)["photos"]}
+
+
+def test_a_back_read_once_is_left_alone_by_later_passes(con, cfg):
+    ids = prints(con)
+    for back in ("back1", "back2", "back3"):
+        preview(cfg, con, ids[back], back_picture())
+    ai = FakeAI((said(hand="2-19-77", when="2-19-77"), 0.99))
+    assert photo_backs.look_waiting(con, cfg) == 3 and photo_backs.read_waiting(con, cfg, ai) == 3
+    lists = photo_backs.counts(con)
+    # someone puts one photo back to its own date on its page: theirs, whatever later passes do
+    tagging.set_date(con, [ids["front1"]], "")
+    con.commit()
+    assert photo_backs.look_waiting(con, cfg) == 0 and photo_backs.counts(con) == lists
+    assert photo_backs.read_waiting(con, cfg, ai) == 0 and len(ai.asked) == 3
+    photo_backs.read(con, cfg, ids["back1"], ai)  # even when the back is read again
+    assert tuple(front(con, ids["front1"]))[:3] == (SCANNED, "exif", None)
+    assert front(con, ids["plain1"])["date_text"] == "Feb 19, 1977"
+    # backs looked at with an older version of looking are looked at again, but not those someone checked
+    con.execute("UPDATE back_reading SET version = 0")
+    con.execute("UPDATE back_reading SET checked = 'right' WHERE image_id = ?", (ids["back2"],))
+    con.commit()
+    assert photo_backs.waiting(con, None) == [ids["back3"], ids["back1"]]
+
+
+def test_passes_cut_short_reach_every_back(con, cfg):
+    for n in range(6):
+        photo(con, 2 * n + 1, SCANNED, "exif", folder=5, path=f"lib/FF/P_{n:04d}_a.jpg")
+        photo(con, 2 * n + 2, SCANNED, "exif", folder=5, path=f"lib/FF/P_{n:04d}_b.jpg")
+        preview(cfg, con, 2 * n + 2, back_picture(size=(600, 400)))
+    con.commit()
+    for _ in range(3):  # each with time for two backs
+        left = iter((False, False, True))
+        assert photo_backs.look_waiting(con, cfg, stop=lambda: next(left)) == 2
+    assert photo_backs.waiting(con, None) == [] and photo_backs.counts(con)["to_read"] == 6
 
 
 def test_backs_that_cant_be_read_just_now(con, cfg):
@@ -313,7 +506,7 @@ def test_the_dates_go_into_the_fronts_files(con, cfg, monkeypatch):
     assert con.execute("SELECT count(*) FROM photo_back WHERE to_write IS NOT NULL").fetchone()[0] == 3
     written, args = [], []
 
-    def write(con_, cfg_, image_id, tags, turn=0):
+    def write(con_, cfg_, image_id, tags, turn=0, was=None):
         written.append(image_id)
         args.append(open(tags[1], encoding="utf-8").read())
         return "f" * 64
@@ -343,7 +536,7 @@ def test_write_date_writes_only_the_date(con, cfg, monkeypatch):
     con.commit()
     sent = {}
 
-    def write(con_, cfg_, image_id, tags, turn=0):
+    def write(con_, cfg_, image_id, tags, turn=0, was=None):
         sent["args"] = open(tags[1], encoding="utf-8").read()
         sent["xmp"] = open(sent["args"].split("-tagsfromfile\n")[1].splitlines()[0], encoding="utf-8").read()
         return "f" * 64
@@ -353,6 +546,107 @@ def test_write_date_writes_only_the_date(con, cfg, monkeypatch):
     assert 'photoshop:DateCreated="1987"' in sent["xmp"] and "-EXIF:DateTimeOriginal=1987:07:02 00:00:00" in sent["args"]
     with pytest.raises(writeback.Problem):
         writeback.write_date(con, cfg, ids["plain1"])  # no date set by hand
+
+
+def test_a_date_taken_back_leaves_the_file_too(con, cfg, monkeypatch):
+    """The date read on a back was wrong: whoever takes it back (Ignore date read, the photo's page, another reading),
+    the front's file gets its own date again, once."""
+    ids = prints(con)
+    con.execute("UPDATE image SET camera_taken_at = '2024-11-20T10:00:00' WHERE id = ?", (ids["plain1"],))
+    con.execute("UPDATE image SET taken_at_source = 'folder' WHERE id = ?", (ids["front2"],))
+    con.execute("UPDATE image SET taken_at_source = 'import' WHERE id = ?", (ids["front3"],))
+    con.execute("INSERT INTO imported(image_id, kind, value, source, at) VALUES (?, 'date', ?, 'xmp', 'x')",
+                (ids["front3"], SCANNED))
+    photo_backs.find(con)
+    for back in ("back1", "back2", "back3"):
+        preview(cfg, con, ids[back], back_picture())
+        photo_backs.read(con, cfg, ids[back], FakeAI((said(hand="2-19-77", when="2-19-77"), 0.99)))
+    args = {}
+
+    def write(con_, cfg_, image_id, tags, turn=0, was=None):
+        args[image_id] = open(tags[1], encoding="utf-8").read().splitlines()
+        return "f" * 64
+
+    monkeypatch.setattr(writeback, "exiftool", lambda: "exiftool")
+    monkeypatch.setattr(writeback, "write", write)
+    assert photo_backs.write_waiting(con, cfg) == 4 and photo_backs.write_waiting(con, cfg) == 0
+    assert "-EXIF:DateTimeOriginal=1977:02:19 10:00:00" in args[ids["front1"]]
+    args.clear()
+    photo_backs.fix(con, ids["back1"], "")  # Ignore date read
+    tagging.set_date(con, [ids["front2"]], "")  # use the automatic date
+    photo_backs.read(con, cfg, ids["back3"], FakeAI((said(printed="309-613", when=""), 0.99)))
+    con.commit()
+    assert photo_backs.write_waiting(con, cfg) == 4 and photo_backs.write_waiting(con, cfg) == 0
+    assert "-EXIF:DateTimeOriginal=2026:11:20 10:00:00" in args[ids["front1"]]
+    assert "-EXIF:DateTimeOriginal=2024:11:20 10:00:00" in args[ids["plain1"]]  # as its camera wrote it
+    # dated by its folder: no date in the file; by another app: in its XMP only
+    assert args[ids["front2"]] == ["-XMP-exif:DateTimeOriginal=", "-XMP-photoshop:DateCreated=",
+                                   "-EXIF:DateTimeOriginal="]
+    assert "-XMP-photoshop:DateCreated<XMP-photoshop:DateCreated" in args[ids["front3"]]
+    assert args[ids["front3"]].index("-EXIF:DateTimeOriginal=") > args[ids["front3"]].index(
+        "-EXIF:DateTimeOriginal=2026:11:20 10:00:00")
+    # a date given since is written as any other
+    photo_backs.fix(con, ids["back1"], "Feb 18, 1977")
+    con.commit()
+    assert photo_backs.write_waiting(con, cfg) == 2
+    assert "-EXIF:DateTimeOriginal=1977:02:18 10:00:00" in args[ids["front1"]]
+    # a date that came from Google Takeout's file beside it was never in the photo's own: none is put there
+    con.execute("UPDATE image SET auto_taken_at_source = 'import' WHERE id = ?", (ids["front1"],))
+    con.execute("INSERT INTO imported(image_id, kind, value, source, at) VALUES (?, 'date', ?, 'takeout', 'x')",
+                (ids["front1"], SCANNED))
+    tagging.set_date(con, [ids["front1"]], "")
+    con.commit()
+    assert photo_backs.write_waiting(con, cfg) == 1
+    assert args[ids["front1"]] == args[ids["front2"]]
+
+
+def test_undoing_a_date_taken_back_puts_it_into_the_file_again(con, cfg, monkeypatch):
+    """Ignore date read pressed by mistake and undone once the file had its own date again: the back's date is written
+    into it anew, once."""
+    ids = prints(con)
+    photo_backs.find(con)
+    preview(cfg, con, ids["back2"], back_picture())
+    photo_backs.read(con, cfg, ids["back2"], FakeAI((said(hand="2-19-77", when="2-19-77"), 0.99)))
+    wrote = []
+    monkeypatch.setattr(writeback, "exiftool", lambda: "exiftool")
+    monkeypatch.setattr(writeback, "write_date", lambda con_, cfg_, i: wrote.append("the back's"))
+    monkeypatch.setattr(writeback, "write_own_date", lambda con_, cfg_, i: wrote.append("its own"))
+    photo_backs.write_waiting(con, cfg)
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    ignored = client.post(f"/api/backs/{ids['back2']}/date", headers=APP, json={"ignore": True}).json()
+    photo_backs.write_waiting(con, cfg)
+    assert client.post(f"/api/changes/{ignored['undo']}/undo", headers=APP).status_code == 200
+    assert front(con, ids["front2"])["date_text"] == "Feb 19, 1977"
+    for _ in range(3):
+        photo_backs.write_waiting(con, cfg)
+    assert wrote == ["the back's", "its own", "the back's"]
+
+
+@pytest.mark.skipif(writeback.exiftool() is None, reason="needs ExifTool")
+@pytest.mark.parametrize("taken", ["2026:11:20 10:00:00", None])
+def test_the_file_has_its_own_date_again(con, cfg, library, taken):
+    a = write_jpeg(library / "FF" / "Photo_0001_a.jpg", size=(400, 300), taken=taken)
+    back_picture().save(a.with_name("Photo_0001_b.jpg"))
+    scan(con, cfg)
+    ingest(con, cfg)
+    front_id, back_id = (con.execute("SELECT image_id FROM file WHERE path LIKE ?", (f"%{name}.jpg",)).fetchone()[0]
+                         for name in ("_0001_a", "_0001_b"))
+    own = tuple(front(con, front_id))
+
+    def in_file():
+        out = json.loads(tools.run([writeback.exiftool(), "-j", "-G1", str(a)]))[0]
+        return [out.get(k) for k in ("ExifIFD:DateTimeOriginal", "XMP-photoshop:DateCreated")]
+
+    before = in_file()
+    preview(cfg, con, back_id, back_picture())  # the tests' own previews are too small to read
+    photo_backs.look_waiting(con, cfg)
+    photo_backs.read_waiting(con, cfg, FakeAI((said(hand="1977", when="1977"), 0.99)))
+    assert photo_backs.write_waiting(con, cfg) == 1 and in_file() == ["1977:07:02 00:00:00", 1977]
+    photo_backs.fix(con, back_id, "")
+    con.commit()
+    assert photo_backs.write_waiting(con, cfg) == 1 and tuple(front(con, front_id)) == own
+    assert in_file()[0] == before[0] == taken
+    assert in_file()[1] in (None, taken)
 
 
 # ---- Cleanup → Backs of prints --------------------------------------------------------------------------------------
@@ -450,6 +744,28 @@ def test_a_date_applied_and_the_back_removed(con, cfg, monkeypatch):
     assert client.post(f"/api/backs/{ids['front1']}/date", json={"date": "1977"}, headers=APP).status_code == 404
 
 
+def test_a_date_applied_is_undone_after_it_was_written(con, cfg, monkeypatch):
+    """The worker writes the date given into the photo's file a few minutes later: nobody has changed it, so it can
+    still be undone, and the file is given the date from before too."""
+    ids = read_three(con, cfg)
+    written = []
+    monkeypatch.setattr(writeback, "exiftool", lambda: "exiftool")
+    monkeypatch.setattr(writeback, "why_not", lambda *a, **k: None)
+    monkeypatch.setattr(writeback, "write_date", lambda con, cfg, image_id: written.append(
+        (image_id, con.execute("SELECT date_text FROM image WHERE id = ?", (image_id,)).fetchone()[0])))
+    photo_backs.write_waiting(con, cfg)
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    undo = client.post(f"/api/backs/{ids['back1']}/date", json={"date": "1988"}, headers=APP).json()["undo"]
+    written.clear()
+    photo_backs.write_waiting(con, cfg)
+    assert (ids["front1"], "1988") in written
+    assert client.post(f"/api/changes/{undo}/undo", headers=APP).status_code == 200
+    assert front(con, ids["front1"])["date_text"] == "Feb 19, 1977"
+    written.clear()
+    photo_backs.write_waiting(con, cfg)
+    assert (ids["front1"], "Feb 19, 1977") in written
+
+
 def test_ignore_the_date_read(con, cfg, monkeypatch):
     """The date read on the back is wrong and the photo's own date is right: the fronts the back dated get their own
     date back, a front dated by hand keeps its date, and the back goes when Remove the back is ticked."""
@@ -515,6 +831,27 @@ def test_settings_switch_them_on(con, cfg):
     assert client.post("/api/settings", json={"photo_backs": True}, headers=APP).status_code == 200
     assert settings.current(con, cfg).photo_backs is True
     assert retry.STAGES[photo_backs.STAGE] and retry.STAGES[photo_backs.WRITE_STAGE]
+
+
+def test_a_back_is_hidden_with_its_front(con, cfg):
+    """Hiding a print from family members (each scan of its front) hides its back too, though a member sees the back
+    in its own right."""
+    ids = read_three(con, cfg)
+    ruth = con.execute("INSERT INTO person(name) VALUES ('Ruth Miller')").lastrowid
+    con.executemany("INSERT INTO image_person(image_id, person_id, added_at) VALUES (?, ?, '2026-01-01')",
+                    [(ids[k], ruth) for k in ("front1", "plain1", "back1")])
+    admin, member = (fx.account(con, person, email, role) for person, email, role in
+                     ((None, "sam@example.com", "admin"), (ruth, "ruth@example.com", "member")))
+    settings.save(con, cfg, {"accounts_enabled": True})
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    client.cookies.set(accounts.COOKIE, accounts.new_session(con, admin["id"], 30))
+    hide = lambda name: client.post(f"/api/images/{ids[name]}/hidden", json={"hidden": True}, headers=APP)  # noqa: E731
+    sees = lambda: {k for k in ("front1", "plain1", "back1") if ids[k] in access.compute(con, member).images}  # noqa: E731
+    assert sees() == {"front1", "plain1", "back1"}
+    hide("front1")
+    assert sees() == {"plain1", "back1"}  # the print as scanned is still theirs to see
+    hide("plain1")
+    assert sees() == set()
 
 
 def test_backs_arent_taken_for_papers(con, cfg):

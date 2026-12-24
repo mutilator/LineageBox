@@ -21,12 +21,13 @@ import time
 from datetime import timedelta
 from urllib.parse import urlsplit
 
-from lineagebox import accounts, clock, errors
+from lineagebox import accounts, activity, clock, errors
 
 SCOPES = ("read", "write")  # look only; look and make changes
 ACCESS_HOURS = 8
 REFRESH_DAYS = 60
 CODE_MINUTES = 10
+RESENT_SECONDS = 30  # a refresh token sent again this soon after it was used is an answer that got lost, not a copy
 TOUCH_EVERY = 60  # seconds between notes of when a token was last used
 CLIENTS_MOST = 500  # apps registered and never let in that are kept: anyone may register one, before signing in
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
@@ -47,6 +48,20 @@ class Problem(errors.Problem):
 
 def _new(kind: str) -> str:
     return PREFIX[kind] + secrets.token_urlsafe(32)
+
+
+def _new_refresh(after: str = "") -> str:
+    """A refresh token: a part every refresh token of one grant has, so that one used up is still known as that
+    grant's (refresh), a dot, and a part of its own. after: the token it takes the place of."""
+    start, dot, _ = after.partition(".")
+    return f"{start if dot else PREFIX['refresh'] + secrets.token_urlsafe(18)}.{secrets.token_urlsafe(32)}"
+
+
+def _refresh_hash(token: str) -> str:
+    """What is kept of a refresh token (api_grant.refresh_hash): the hash of the part its grant's all have, then its
+    own. One made before they had such a part has its own alone, until it is next used."""
+    start, dot, _ = token.partition(".")
+    return (accounts.token_hash(start) if dot else "") + accounts.token_hash(token)
 
 
 def _later(**delta) -> str:
@@ -152,8 +167,10 @@ def take_code(con: sqlite3.Connection, code: str, client_id: str, redirect_uri: 
     row = con.execute("SELECT * FROM api_code WHERE hash = ?", (accounts.token_hash(code[:200]),)).fetchone()
     if row is None:
         raise Problem("That code was used already, or never given.", "invalid_grant")
-    con.execute("DELETE FROM api_code WHERE hash = ?", (row["hash"],))
+    used = con.execute("DELETE FROM api_code WHERE hash = ?", (row["hash"],)).rowcount
     con.commit()
+    if not used:  # the same code came twice at the same moment, and the other was first
+        raise Problem("That code was used already, or never given.", "invalid_grant")
     if row["expires_at"] < _now():
         raise Problem("That code ran out: start again.", "invalid_grant")
     if row["client_id"] != client_id or row["redirect_uri"] != redirect_uri:
@@ -165,12 +182,12 @@ def take_code(con: sqlite3.Connection, code: str, client_id: str, redirect_uri: 
 
 
 def _grant(con: sqlite3.Connection, account_id: int | None, client_id: str | None, name: str, scope: str) -> dict:
-    access, refresh = _new("access"), _new("refresh")
+    access, refresh = _new("access"), _new_refresh()
     con.execute("""INSERT INTO api_grant(account_id, client_id, name, scope, access_hash, access_expires,
                                          refresh_hash, refresh_expires, created_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (account_id, client_id, name, scope, accounts.token_hash(access), _later(hours=ACCESS_HOURS),
-                 accounts.token_hash(refresh), _later(days=REFRESH_DAYS), _now()))
+                 _refresh_hash(refresh), _later(days=REFRESH_DAYS), _now()))
     con.commit()
     return _answer(access, refresh, scope)
 
@@ -181,18 +198,42 @@ def _answer(access: str, refresh: str, scope: str) -> dict:
 
 
 def refresh(con: sqlite3.Connection, token: str, client_id: str) -> dict:
-    """New tokens for a refresh token, which is then used up: one stolen and used after its app is noticed at once,
-    as the app's own next refresh fails."""
-    row = con.execute("SELECT * FROM api_grant WHERE refresh_hash = ?",
-                      (accounts.token_hash(token[:200]),)).fetchone()
-    if row is None or row["client_id"] != client_id or (row["refresh_expires"] or "") < _now():
-        raise Problem("That refresh token is no good: sign the app in again.", "invalid_grant")
-    access, again = _new("access"), _new("refresh")
-    con.execute("""UPDATE api_grant SET access_hash = ?, access_expires = ?, refresh_hash = ?, refresh_expires = ?
-                   WHERE id = ?""", (accounts.token_hash(access), _later(hours=ACCESS_HOURS),
-                                     accounts.token_hash(again), _later(days=REFRESH_DAYS), row["id"]))
+    """New tokens for a refresh token, which is then used up. One sent again after that has two holders, the app and
+    whoever copied it, and which of them has the newer tokens can't be told: so the grant ends (OAuth 2.1 4.3.1), and
+    the person lets their app in again."""
+    token = token[:200]
+    no_good = Problem("That refresh token is no good: sign the app in again.", "invalid_grant")
+    row = con.execute("SELECT * FROM api_grant WHERE refresh_hash = ?", (_refresh_hash(token),)).fetchone()
+    if row is None:
+        _used_again(con, token, client_id)
+        raise no_good
+    if row["client_id"] != client_id or (row["refresh_expires"] or "") < _now():
+        raise no_good
+    access, again = _new("access"), _new_refresh(token)
+    first = con.execute("""UPDATE api_grant SET access_hash = ?, access_expires = ?, refresh_hash = ?, refresh_expires = ?
+                           WHERE id = ? AND refresh_hash = ?""",
+                        (accounts.token_hash(access), _later(hours=ACCESS_HOURS), _refresh_hash(again),
+                         _later(days=REFRESH_DAYS), row["id"], row["refresh_hash"])).rowcount
     con.commit()
+    if not first:  # sent twice at the same moment: only one of the two answers may hold tokens that work
+        raise no_good
     return _answer(access, again, row["scope"])
+
+
+def _used_again(con: sqlite3.Connection, token: str, client_id: str) -> None:
+    """End the grant whose refresh token this was, if it was one's, used up a while ago (RESENT_SECONDS)."""
+    start, dot, _ = token.partition(".")
+    if not dot:
+        return
+    g = con.execute("SELECT * FROM api_grant WHERE substr(refresh_hash, 1, 64) = ? AND length(refresh_hash) = 128",
+                    (accounts.token_hash(start),)).fetchone()
+    # an access token runs out ACCESS_HOURS after the grant's last refresh
+    if g is None or g["client_id"] != client_id or \
+            (g["access_expires"] or "") > _later(hours=ACCESS_HOURS, seconds=-RESENT_SECONDS):
+        return
+    revoke(con, g["id"])
+    activity.log(con, f"{g['name']} (a connected app) was disconnected: it sent a refresh token it had used before, so "
+                      "someone may have copied it. If the app is yours, connect it again.")
 
 
 def make_token(con: sqlite3.Connection, account_id: int | None, name: str, scope: str) -> str:

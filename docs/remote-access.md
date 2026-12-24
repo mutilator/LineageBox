@@ -20,17 +20,24 @@ need both. There is nothing to sign up for and no account:
   machine and never leaves it (`data/certs/<name>.crt` and `.key`). Your photos never go through ourplace.here.
 - **From outside the house too:** the name leads to your house's public address. Family accounts must be on, so that
   everyone signs in. Then forward a port on your router to this machine (443 to LineageBox's port, usually 8000), and
-  press **Check from the internet**. LineageBox tells ourplace.here when the house's address changes (it looks every
-  5 minutes) and renews the certificate by itself.
+  press **Check from the internet**. That check, and Sign in with Google through ourplace.here, need the port from
+  outside to be 443, 8443 or one from 8000 to 8099. LineageBox tells ourplace.here when the house's address changes (it
+  looks every 5 minutes).
 - **The home network only:** the name leads to this machine's address at home, and nothing is opened to the
   internet. Some routers drop DNS answers that hold a home-network address ("DNS rebinding protection", on by default
-  in OpenWrt and Fritz!Box): allow `ourplace.here` there.
+  in OpenWrt and Fritz!Box): allow `ourplace.here` there. Set **Port** to the one you open LineageBox on (8000 unless
+  you changed it): the field starts at 443.
 - If Let's Encrypt is busy, LineageBox waits and asks again. If it still can't sign, the name is kept, and LineageBox
   tries again by itself within ten minutes (or press **Get the certificate**).
+- LineageBox renews the certificate by itself, a month before it ends. If that doesn't work it tries again every few
+  hours, Status and Settings say why, and admins get an alert when three weeks are left.
 - With no certificate set and no reverse proxy, LineageBox serves HTTPS with the new certificate at once. Behind a
   reverse proxy, point the proxy at the two files instead; each renewal replaces them.
-- The name becomes the address from outside if none is set. **Make it the main address** moves signing in to it from
-  another name. Passkeys belong to the name they were made on, so each person makes a new one from an invite link.
+- A name for from outside the house too becomes the address from outside if none is set, and **Make it the main
+  address** moves signing in to it from another name. A home-network name does neither: set it yourself, such as
+  `https://<name>.ourplace.here:8000`, as **Address from outside** under **Settings → Family accounts → Sign-in**
+  before using passkeys. Passkeys belong to the name they were made on, so each person makes a new one from an
+  invite link.
   Sign in with Google needs `https://<name>/auth/google/callback` added to the Google client's redirect URIs.
 - **Show names to choose from** offers a few free names to pick; otherwise one is given at random. Names are two
   plain words, easy to say on the phone. **Choose a different name** later gets the new name and its certificate
@@ -39,11 +46,15 @@ need both. There is nothing to sign up for and no account:
 - The page shows one way at a time: **a free address** or **a name of your own** (with its certificate and
   reverse proxy). Choosing the free address with no reverse proxy has LineageBox serve its certificate.
 - Names are random words, because every certificate is in public logs. A name is never given to anyone else. One whose
-  server hasn't checked in for 90 days stops working until it does. **Give it up** ends it for good. The
+  server hasn't checked in for 90 days stops working until it does. **Give it up** ends it for good, and clears the
+  settings that go by it: its host name, the address from outside, HTTPS with its certificate and Google sign-in through
+  ourplace.here. If that would leave no admin a way to sign in, LineageBox asks for a
+  [code for signing in at home](family-accounts.md#signing-in-at-home-without-the-internet) first. The
   [terms](https://lineagebox.com/terms/) and [privacy](https://lineagebox.com/privacy/) pages say what ourplace.here
   keeps.
 - The name, its key and the Let's Encrypt account are kept in the catalog, so its backups bring them back. Keep
-  backups as private as the photos.
+  backups as private as the photos. A backup running on a second machine, in another house, takes the name from the
+  first: LineageBox takes it back and tells admins.
 - `[address] service` in the config names another such service (a fork's), or `""` to not offer one.
 
 ## Who LineageBox answers
@@ -104,8 +115,9 @@ answers everyone the proxy lets in. That includes the whole internet, if the pro
 
 ## HTTPS without a proxy
 
-LineageBox can serve HTTPS itself from a certificate and its private key, as PEM files. On **Settings → HTTPS
-certificate**, either:
+LineageBox can serve HTTPS itself from a certificate and its private key, as PEM files. On **Settings → Address and
+HTTPS**, press **a name of your own** where the page asks how people reach this server; then, under **HTTPS certificate**,
+either:
 
 - give their paths as the container sees them. The catalog folder is `/data`, so files put in `data/certs/` on this
   machine are at `/data/certs/fullchain.pem` and `/data/certs/privkey.pem`;

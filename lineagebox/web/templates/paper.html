@@ -29,7 +29,8 @@
       <button type="button" class="x" title="{{ _('Not them') }}" aria-label="{% trans name=x.name %}{{ name }} isn't in it{% endtrans %}" data-api="/api/historical/{{ paper.image_id }}/people/{{ x.person_id }}" data-body='{"yes": false}' data-reload>×</button></span>
     {%- endfor %}
     {%- for x in added %} <span class="chip"><a href="/person/{{ x.person_id }}">{{ x.name }}</a>
-      <button type="button" class="x" title="{{ _('Not in it') }}" aria-label="{% trans name=x.name %}{{ name }} isn't in it{% endtrans %}" data-api="/api/images/{{ paper.image_id }}/people/{{ x.person_id }}/remove" data-reload>×</button></span>
+      {%- if x.n %} <a class="meta" href="#page-{{ x.n }}">{% trans pages=x.n %}page {{ pages }}{% endtrans %}</a>{% endif %}
+      <button type="button" class="x" title="{{ _('Not in it') }}" aria-label="{% trans name=x.name %}{{ name }} isn't in it{% endtrans %}" data-api="/api/images/{{ x.image_id }}/people/{{ x.person_id }}/remove" data-reload>×</button></span>
     {%- endfor %}</p>
   {%- if folded %}</details>{% endif %}
   {%- endif %}
@@ -57,6 +58,7 @@
   <form class="inline-facts paper-form" data-api="/api/historical/{{ paper.image_id }}/details" data-settings data-reload>
     <label>{% trans %}Kind{% endtrans %} <select name="kind">
       {%- for k in kinds %}<option{% if paper.kind == k %} selected{% endif %}>{{ k }}</option>{% endfor %}
+      {%- if paper.kind not in kinds %}<option selected>{{ paper.kind }}</option>{% endif %}
     </select></label>
     <label>{% trans %}Title{% endtrans %} <input name="title" value="{{ paper.title }}" maxlength="200" class="wide"></label>
     <label>{% trans %}Written{% endtrans %} <input name="written" value="{{ paper.written or '' }}" maxlength="120" placeholder="{{ _('June 3, 1931, or about 1930') }}"></label>
@@ -105,7 +107,8 @@
       {%- if not paper.unreadable and p.text_source != "file" %}
       <details class="page-correct">
         <summary>{% if p.text is none or p.blank %}{% trans %}Type its words{% endtrans %}{% else %}{% trans %}Correct the words{% endtrans %}{% endif %}</summary>
-        <form data-api="/api/historical/{{ paper.image_id }}/pages/{{ p.n }}/text" data-settings data-reload>
+        {#- data-draft: words typed and not saved yet stay with their page when the pages are put in another order #}
+        <form data-api="/api/historical/{{ paper.image_id }}/pages/{{ p.n }}/text"{% if p.image_id %} data-draft="page {{ p.image_id }}"{% endif %} data-settings data-reload>
           <textarea name="text" rows="{{ [8, (p.lines|length) + 2]|max if p.lines else 8 }}" aria-label="{% trans n=p.n %}The words of page {{ n }}{% endtrans %}">{{ p.text or "" }}</textarea>
           <p><button type="submit">{% trans %}Save{% endtrans %}</button>
             {%- if p.text_source == "ai" %} <button type="button" class="quiet" data-api="/api/historical/{{ paper.image_id }}/pages/{{ p.n }}/read-again" data-reload>{% trans %}Let the AI read it again{% endtrans %}</button>{% endif %}</p>

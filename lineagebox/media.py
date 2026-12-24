@@ -11,9 +11,10 @@ from datetime import datetime
 from pathlib import Path
 
 import imagehash
+import numpy as np
 import pillow_heif
 import rawpy
-from PIL import ExifTags, Image, ImageFile
+from PIL import ExifTags, Image, ImageCms, ImageFile, ImageFilter, JpegImagePlugin
 
 from lineagebox import dates
 
@@ -26,6 +27,10 @@ MAX_FULL_PIXELS = 64_000_000
 # whole picture while it reads one, however small it is drawn. Measured: 250 MB beyond the file for 64 MP, where a
 # baseline JPEG took 60. Larger than this (about as much memory as the largest TIFF read), they are refused.
 MAX_PROGRESSIVE_PIXELS = 150_000_000
+
+# A baseline JPEG of any other size is read: a phone's 200-megapixel mode, a panorama. Pillow by itself refuses pictures
+# over 179 million pixels, as traps that would fill the memory when decoded whole.
+MAX_JPEG_PIXELS = 500_000_000
 
 # HEIC (iPhones' photos since 2017, and some other phones' and cameras'), read by libheif. HEIF keeps a photo's turn
 # apart from its EXIF: libheif turns the picture upright itself, and pillow-heif then gives the EXIF orientation as 1,
@@ -65,6 +70,7 @@ _ORIENTATION = {
     7: Image.Transpose.TRANSVERSE,
     8: Image.Transpose.ROTATE_90,
 }
+_SRGB = ImageCms.createProfile("sRGB")
 _SERIAL = re.compile(r"^[0-9a-f]{16,}$", re.I)
 
 
@@ -77,10 +83,51 @@ class Decoded:
     taken_at: str | None
     camera: str | None
     gps: tuple[float, float] | None
+    shot_at: str | None = None  # the moment the camera says it was taken, which editors leave as it is; mostly taken_at
 
 
 BIG_PIXELS = 20_000_000  # a picture this big, not a JPEG, is decoded only a couple at a time (_BIG)
 _BIG = threading.BoundedSemaphore(2)
+
+
+def open_picture(source) -> Image.Image:
+    """Image.open for an original (source: its path, or a file to read it from), whose size is no reason to refuse it
+    when it is a JPEG up to MAX_JPEG_PIXELS: those are only decoded at a reduced scale here. Only Pillow's header reading
+    happens: no picture is decoded yet."""
+    try:
+        return Image.open(source)
+    except Image.DecompressionBombError as e:
+        many = re.search(r"\d+", str(e))
+        refused = ValueError(f"{int(many[0]):,} pixels: too large a picture to read" if many else str(e))
+    data = source.getvalue() if isinstance(source, io.BytesIO) else Path(source).read_bytes()
+    if not data.startswith(b"\xff\xd8\xff"):
+        raise refused
+    im = JpegImagePlugin.jpeg_factory(io.BytesIO(data))
+    if im.width * im.height > MAX_JPEG_PIXELS:
+        raise refused
+    return im
+
+
+def color_profile(im: Image.Image) -> ImageCms.ImageCmsProfile | None:
+    """The color profile of a picture just opened, when it says its numbers mean other colors than sRGB's: an iPhone's
+    photos are in Display P3, some cameras' and scanners' in Adobe RGB. None for one in sRGB, or whose profile can't be
+    read or is for another kind of picture (CMYK, gray): its numbers are taken as they are."""
+    if im.mode not in ("RGB", "RGBA") or not (data := im.info.get("icc_profile")):
+        return None
+    try:
+        profile = ImageCms.ImageCmsProfile(io.BytesIO(data))
+        same = profile.profile.xcolor_space.strip() != "RGB" or "sRGB" in ImageCms.getProfileDescription(profile)
+        return None if same else profile
+    except (ImageCms.PyCMSError, OSError, ValueError, TypeError):
+        return None
+
+
+def _to_srgb(im: Image.Image, profile: ImageCms.ImageCmsProfile) -> Image.Image:
+    """A picture's colors as the numbers browsers take a picture without a profile to mean, which previews are."""
+    try:
+        return ImageCms.profileToProfile(im, profile, _SRGB)
+    except (ImageCms.PyCMSError, ValueError):  # a profile that can't be used after all: as before
+        return im
 
 
 def decode(data: bytes, ext: str, max_side: int) -> Decoded:
@@ -90,7 +137,7 @@ def decode(data: bytes, ext: str, max_side: int) -> Decoded:
         im, exif, orientation, (full_w, full_h), taken = _raw(data)
         fmt = ext.lower().lstrip(".")
     else:
-        im = Image.open(io.BytesIO(data))
+        im = open_picture(io.BytesIO(data))
         exif = im.getexif()
         orientation = exif.get(ExifTags.Base.Orientation, 1)
         fmt = "jpeg" if im.format in _JPEG_FORMATS else (_FORMAT_NAMES.get(im.format) or im.format
@@ -111,16 +158,20 @@ def decode(data: bytes, ext: str, max_side: int) -> Decoded:
             im.load()
             orientation = im.getexif().get(ExifTags.Base.Orientation, 1)
             full_w, full_h = im.size
+        profile = color_profile(im)
         if im.format in _JPEG_FORMATS:
             im.draft("RGB", _fit(im.size, max_side))
         im = _to_rgb(im)
         if max(im.size) > max_side:
             im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+        if profile is not None:
+            im = _to_srgb(im, profile)
     if op := _ORIENTATION.get(orientation):
         im = im.transpose(op)
         if orientation >= 5:
             full_w, full_h = full_h, full_w
-    return Decoded(im, fmt, full_w, full_h, exif_taken_at(exif) or taken, camera_name(exif), gps_coords(exif))
+    return Decoded(im, fmt, full_w, full_h, exif_taken_at(exif) or taken, camera_name(exif), gps_coords(exif),
+                   dates.parse_exif(exif.get_ifd(ExifTags.IFD.Exif).get(ExifTags.Base.DateTimeOriginal)))
 
 
 def _raw(data: bytes):
@@ -291,6 +342,100 @@ def phash(im: Image.Image) -> int:
     """64-bit perceptual hash as a signed int (SQLite integers are signed)."""
     h = int(str(imagehash.phash(im)), 16)
     return h - (1 << 64) if h >= 1 << 63 else h
+
+
+SAME_SIDE = 160         # pictures are compared at this many pixels a side: enough to tell two pages of writing apart
+SAME_DETAIL = 0.8       # how alike two pictures' details must be, 1 the same: what programs do to a photo (saving it
+#                         again, brighter, in black and white, smaller, a hair cropped) leaves it over 0.8 nearly always;
+#                         two different pictures were at most 0.54 alike, two pages of small print 0.75
+SAME_PART = 16          # then part by part, each of this many pixels a side: a printed form filled in for someone
+SAME_PART_DETAIL = 0.5  # else is 0.95 alike, but has other shapes where the writing is; so has the next shot of a
+#                         group where someone moved
+OTHER_PARTS = 2         # so many may be others: a scratch taken out, a date written on
+SURELY = 0.98           # how alike they must be, and no part another, to be the same when something says they aren't
+SAME_SHAPE = 0.03       # how much their proportions may differ
+SAME_FLAT = 10          # two pictures with nothing in them (a blank page): their colors this close, of 255
+SAME_WAVE = 0.5         # how alike the heights of two recordings' sound waves must be: others were at most 0.13
+
+
+def same_picture(old: Image.Image, new: Image.Image, surely: bool = False) -> int | None:
+    """Whether new shows the picture old does, saved again by some program: the quarter turns clockwise it was given
+    since, in degrees (0, 90, 180 or 270), or None when it is another picture. Compared by their details (edges and
+    shapes, not brightness), so an edited photo is still itself, and the next shot of a scanner or a camera whose file
+    has the same name isn't. surely: only when hardly anything else than its file's tags changed."""
+    after, found = _small(new), None
+    ours = _details(after)
+    for turn in (0, 90, 180, 270):
+        turned = old.rotate(-turn, expand=True) if turn else old  # Pillow turns counter-clockwise
+        shape = (turned.width * new.height) / (turned.height * new.width)
+        if abs(shape - 1) > SAME_SHAPE and abs(turned.width / turned.height * new.height - new.width) > 1:
+            continue
+        before = _small(turned)
+        theirs = _details(before)
+        flat = [float(np.sqrt((d ** 2).sum())) < SAME_SIDE for d in (theirs, ours)]  # under a level of gray each
+        if any(flat):
+            a, b = (np.asarray(im.convert("RGB").resize((8, 8), Image.Resampling.BOX), np.float32)
+                    for im in (turned, new))
+            if all(flat) and np.abs(a - b).mean() <= SAME_FLAT:
+                return turn
+            continue
+        # as it was, and with the new one's light and dark in it: a bright sky made white has lost what was in it
+        both = theirs, _details(_with_tones(before, after))
+        alike = max(_alike(d, ours) for d in both)
+        if (alike >= (SURELY if surely else SAME_DETAIL) and _other_parts(both, ours) <= (0 if surely else OTHER_PARTS)
+                and (found is None or alike > found[0] + 0.01)):  # not turned, when it looks the same
+            found = alike, turn
+    return found and found[1]
+
+
+def _small(im: Image.Image) -> Image.Image:
+    return im.convert("L").resize((SAME_SIDE, SAME_SIDE), Image.Resampling.BOX)
+
+
+def _details(small: Image.Image) -> np.ndarray:
+    """A picture's edges and shapes, without its light and dark."""
+    fine, coarse = (np.asarray(small.filter(ImageFilter.GaussianBlur(r)), np.float32) for r in (1, 6))
+    return fine - coarse - (fine - coarse).mean()
+
+
+def _alike(a: np.ndarray, b: np.ndarray) -> float:
+    return float((a * b).sum() / (np.sqrt((a ** 2).sum() * (b ** 2).sum()) or 1))
+
+
+def _with_tones(old: Image.Image, new: Image.Image) -> Image.Image:
+    """old made as bright and as dark as new is where old has each level of gray."""
+    levels = np.asarray(old)
+    step = (levels >> 3).ravel()
+    many = np.bincount(step, minlength=32)
+    there = np.flatnonzero(many)
+    means = np.bincount(step, np.asarray(new, np.float64).ravel(), 32)[there] / many[there]
+    return Image.fromarray(np.interp(np.arange(256), there * 8 + 3.5, means).astype(np.uint8)[levels])
+
+
+def _other_parts(olds, new: np.ndarray) -> int:
+    """How many parts of the picture have something in both, but not the same."""
+    def parts(d) -> tuple[np.ndarray, np.ndarray]:
+        n = SAME_SIDE // SAME_PART
+        p = d.reshape(n, SAME_PART, n, SAME_PART).swapaxes(1, 2).reshape(n * n, -1)
+        p = p - p.mean(1, keepdims=True)
+        return p, np.sqrt((p ** 2).mean(1))
+    ours, much = parts(new)
+    alike, had = np.full(len(much), -1.0), np.zeros(len(much))
+    for old in olds:
+        theirs, size = parts(old)
+        alike = np.maximum(alike, (theirs * ours).mean(1) / np.maximum(size * much, 1e-6))
+        had = np.maximum(had, size)
+    less, more = np.minimum(had, much), np.maximum(had, much)
+    return int(((alike < SAME_PART_DETAIL) & (less > 2) & (less > 0.4 * more)).sum())  # 2 levels of gray: not noise
+
+
+def same_wave(old: Image.Image, new: Image.Image) -> bool:
+    """Whether two pictures of recordings' sound (video.waveform) are of one recording: its loud and quiet moments come at
+    the same places. Two tapes of talk look much alike as pictures: a band across."""
+    def heights(im) -> np.ndarray:
+        v = np.asarray(im.convert("L").resize((800, 60), Image.Resampling.BOX), np.float32).mean(0)
+        return v - np.convolve(np.pad(v, 25, mode="edge"), np.ones(51) / 51, "valid")
+    return _alike(heights(old), heights(new)) >= SAME_WAVE
 
 
 def save_derivatives(im: Image.Image, preview_path: Path, thumb_path: Path, thumb_size: int) -> Image.Image:

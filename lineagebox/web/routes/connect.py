@@ -122,10 +122,11 @@ async def token(request: Request, s: Site = Depends(site)):
     return JSONResponse(tokens, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
 
 
-def _back(uri: str, **params) -> str:
-    """The app's address with the answer added to its query."""
+def _back(request: Request, uri: str, **params) -> str:
+    """The app's address with the answer added to its query, and who answers (iss, RFC 9207: a refusal's too, as an app
+    may take one without it for someone else's)."""
     joined = "&" if urlsplit(uri).query else "?"
-    return uri + joined + urlencode({k: x for k, x in params.items() if x})
+    return uri + joined + urlencode({k: x for k, x in params.items() if x} | {"iss": base(request)})
 
 
 def _app_for(s: Site, client_id: str, redirect_uri: str):
@@ -154,9 +155,9 @@ def authorize(request: Request, client_id: str = Query("", max_length=100),
     it may only look or also make changes."""
     app, redirect_uri = _app_for(s, client_id, redirect_uri)
     if response_type != "code":
-        return RedirectResponse(_back(redirect_uri, error="unsupported_response_type", state=state), 303)
+        return RedirectResponse(_back(request, redirect_uri, error="unsupported_response_type", state=state), 303)
     if code_challenge_method != "S256" or not re.fullmatch(r"[A-Za-z0-9_-]{43}", code_challenge):
-        return RedirectResponse(_back(redirect_uri, error="invalid_request", state=state,
+        return RedirectResponse(_back(request, redirect_uri, error="invalid_request", state=state,
                                       error_description="PKCE with S256 is needed."), 303)
     account = getattr(request.state, "account", None)
     wait = passkeys.may_add(account, i18n.gettext(LETTING_IN)) if account else None
@@ -181,13 +182,13 @@ def approve(request: Request, body: ApproveBody, v=Depends(viewer), s: Site = De
     """Let it in, or not: either way the person goes back to the app, with its code or with no."""
     app, redirect_uri = _app_for(s, body.client_id, body.redirect_uri)
     if not body.allow:
-        return {"go": _back(redirect_uri, error="access_denied", state=body.state)}
+        return {"go": _back(request, redirect_uri, error="access_denied", state=body.state)}
     recently_signed_in(request, i18n.gettext(LETTING_IN))
     if body.scope not in apps.SCOPES:
         raise HTTPException(400, "Pick look only, or look and make changes.")
     with s.own_con() as c:
         code = apps.new_code(c, app["id"], v.account_id, redirect_uri, body.code_challenge, body.scope)
-    return {"go": _back(redirect_uri, code=code, state=body.state, iss=base(request))}
+    return {"go": _back(request, redirect_uri, code=code, state=body.state)}
 
 
 # ---- the Connected apps page ----------------------------------------------------------------------------------------

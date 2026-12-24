@@ -13,10 +13,11 @@ on this machine (server.py) sends the passwords, to write the file whole.
 import os
 import posixpath
 import re
+import shlex
 from dataclasses import dataclass, field
 from datetime import date
 
-from lineagebox import __version__
+from lineagebox import __version__, config
 
 OLLAMA_VERSION = "0.40.11"   # compose.ollama.yaml's (tests/test_setup.py keeps them the same)
 WHISPER_MODELS = {   # docs/whisper.md: name → what the page says of it
@@ -36,7 +37,7 @@ LANGUAGE = re.compile(r"auto|[a-z]{2,3}")
 VERSION = re.compile(r"\d+\.\d+(\.\d+)?([-.][A-Za-z0-9.]+)?")
 SERVER = re.compile(r"[A-Za-z0-9_.\-]+|\[[0-9A-Fa-f:.%]+\]")   # a name, an IPv4 address or [an IPv6 one]
 IPV4 = re.compile(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})")
-URL = re.compile(r"https?://[^\s/?#]+(:\d+)?(/[^\s]*)?")
+MAX_SOURCES = 12
 NETWORK_FS = ("cifs", "smb3", "smbfs", "nfs", "nfs4", "fuse.sshfs", "9p", "davfs", "fuse.rclone")
 
 
@@ -155,6 +156,22 @@ class Plan:
     def windows(self):
         return bool(self.system and self.system.get("windows"))
 
+    @property
+    def docker_desktop(self):
+        """Whether it runs in Docker Desktop, on the computer people sit at."""
+        return bool(self.system and self.system.get("docker_desktop"))
+
+    @property
+    def own_folders(self):
+        """Whether the folders are the person's own whoever LineageBox runs as: there is nobody to give them to, and
+        only root could."""
+        return self.docker_desktop or bool(self.system and self.system.get("rootless"))
+
+    @property
+    def address(self):
+        """What to open LineageBox at, without its port."""
+        return self.host_name or ("localhost" if self.docker_desktop else "<this machine’s address>")
+
     def full(self, path):
         """path as an absolute one, when compose.yaml's folder is known: for comparing folders."""
         if is_relative(path) and is_absolute(self.install_dir):
@@ -208,6 +225,16 @@ def inside(child, parent):
     if re.match(r"^[A-Za-z]:/", parent):
         child, parent = child.lower(), parent.lower()
     return child == parent or child.startswith(parent.rstrip("/") + "/")
+
+
+def shell(path, windows=False):
+    """path as one word of a command, for a Mac's or Linux's shell, or PowerShell (windows). ~/ stays outside the
+    quotes: inside them it is a folder's name, while in the file docker compose takes it for the home folder."""
+    if windows:
+        return "'" + path.replace("'", "''") + "'" if re.search(r"[$`]", path) else f'"{path}"'
+    if path.startswith("~/"):
+        return "~/" + shlex.quote(path[2:])
+    return shlex.quote(path)
 
 
 def smb_parts(server, share):
@@ -289,7 +316,7 @@ def read(answers, systems):
     if pgid is None:
         problem("error", "pgid", "The group id is a whole number, such as 100 or 1000.")
     p.puid, p.pgid = (0, 0) if p.root else (puid if puid is not None else 1000, pgid if pgid is not None else 1000)
-    if puid == 0 and not p.root and not (p.system or {}).get("rootless"):
+    if puid == 0 and not p.root and not p.own_folders:
         problem("warning", "puid", "User 0 is root. That is right for rootless Docker or Podman, where the containers' "
                                    "root is you. Anywhere else, give the photos' owner, or choose \"Run as root\" "
                                    "below, which gives root the powers it needs.")
@@ -303,8 +330,12 @@ def read(answers, systems):
 
     # the photos
     raw = a.get("sources") if isinstance(a.get("sources"), list) else []
-    names, anchors = {}, set()
-    for i, r in enumerate(raw[:12]):
+    if len(raw) > MAX_SOURCES:
+        problem("error", "sources", f"The wizard writes up to {MAX_SOURCES} places with photos, and these are "
+                                    f"{len(raw)}. Give a folder that holds several of them as one place, and pick the "
+                                    "ones to watch in LineageBox's Settings.")
+    names, anchors = {}, {"lineagebox", "catalog"}   # render() writes these two itself
+    for i, r in enumerate(raw[:MAX_SOURCES]):
         r = r if isinstance(r, dict) else {}
         s = Source(kind="smb" if r.get("kind") == "smb" else "folder")
         where = f"sources.{i}"
@@ -349,6 +380,14 @@ def read(answers, systems):
                                                    "(a comma or a quote).")
             if "," in s.username:
                 problem("error", f"{where}.username", "Docker can't pass a user name with a comma to the share.")
+            if s.username and not s.has_password:
+                problem("warning", f"{where}.password", f"There is no password for {s.username}, so the file has an "
+                                                        "empty one. If the share asks for one, type it in: this "
+                                                        "page forgets passwords when it is reloaded.")
+            elif s.has_password and not s.username:
+                problem("warning", f"{where}.username", "There is a password but no user name, so the share is opened "
+                                                        "as a guest, without the password. Give the user name too, "
+                                                        "or empty the password.")
             if s.version not in SMB_VERSIONS:
                 problem("error", f"{where}.version", "Pick one of the versions offered.")
         p.sources.append(s)
@@ -378,9 +417,8 @@ def read(answers, systems):
     p.ollama_gpu = o.get("gpu") if o.get("gpu") in ("cpu", "nvidia", "amd") else "cpu"
     if p.ollama == "remote":
         p.ollama_url = service(o.get("url"), 11434)
-        if not URL.fullmatch(p.ollama_url):
-            problem("error", "ollama.url", "Give the address of the machine that runs Ollama, such as "
-                                           "192.168.1.10 or http://192.168.1.10:11434.")
+        if wrong := service_problem("Ollama", p.ollama_url, 11434):
+            problem("error", "ollama.url", wrong)
     if p.ollama == "docker" and p.model:
         if p.ollama_gpu == "amd" and p.model.get("arch") == "arm64":
             problem("error", "ollama.gpu", "Ollama runs on AMD graphics cards on x86-64 machines only.")
@@ -392,15 +430,15 @@ def read(answers, systems):
                                                "works better.")
     w = a.get("whisper") if isinstance(a.get("whisper"), dict) else {}
     p.whisper = w.get("where") if w.get("where") in ("none", "docker", "remote") else "none"
-    p.whisper_model = w.get("model") if w.get("model") in WHISPER_MODELS else p.whisper_model
+    if str(w.get("model")) in WHISPER_MODELS:
+        p.whisper_model = str(w["model"])
     p.language = str(w.get("language") or "auto").strip().lower()
     if not LANGUAGE.fullmatch(p.language):
         problem("error", "whisper.language", "The language is a code such as en or de, or auto.")
     if p.whisper == "remote":
         p.whisper_url = service(w.get("url"), 9300)
-        if not URL.fullmatch(p.whisper_url):
-            problem("error", "whisper.url", "Give the address of the machine that runs Whisper, such as "
-                                            "192.168.1.10 or http://192.168.1.10:9300.")
+        if wrong := service_problem("Whisper", p.whisper_url, 9300):
+            problem("error", "whisper.url", wrong)
     p.about = _text(a.get("about"), 200)
 
     # the rest
@@ -450,6 +488,16 @@ def service(text, port):
     return t
 
 
+def service_problem(name, url, port):
+    """What to put right in the address of the machine that runs Ollama or Whisper (as service() has it), or None. It
+    is what LineageBox itself asks of one as it starts, which it doesn't with an address it can't use."""
+    give = f"Give the address of the machine that runs {name}, such as 192.168.1.10 or http://192.168.1.10:{port}."
+    if not url:
+        return give
+    wrong = "has a space in it" if re.search(r"\s", url) else config.url_problem(url)
+    return f"This address {wrong}. {give}" if wrong else None
+
+
 def network_paths(p, given):
     """Where people's PCs find each source, for Copy network path: as given on the page, or worked out: a share's own
     \\\\server\\share, and a folder of a NAS's shared folder as \\\\name\\share\\..., when the machine's name is said."""
@@ -493,7 +541,7 @@ def render(p, secrets=None):
     add("#")
     add("# Start it with your NAS's Docker app (the wizard's page has the steps), or in the folder of this file:")
     add(f"#   {'sudo ' if (p.system or {}).get('sudo') else ''}docker compose up -d")
-    add(f"# then open http://{p.host_name or '<this machine>'}:{p.port}. docs/install.md explains every part:")
+    add(f"# then open http://{p.address}:{p.port}. docs/install.md explains every part:")
     add("#   https://github.com/mutilator/LineageBox/blob/main/docs/install.md")
     add("name: lineagebox")
     add("")
@@ -591,7 +639,8 @@ def render(p, secrets=None):
         index = p.sources.index(s)
         add(f"  {s.volume}:")
         add(f"    # {s.device}, mounted by Docker. Its options are kept from the first start: after changing them, run")
-        add(f"    #   docker compose down && docker volume rm lineagebox_{s.volume}")
+        add("    #   docker compose down")
+        add(f"    #   docker volume rm lineagebox_{s.volume}")
         add("    # which only unmounts it; nothing on the share is touched.")
         add("    driver: local")
         add("    driver_opts:")
@@ -654,7 +703,11 @@ def _updater(p, add, tag):
     add('      lineagebox.update: "true"   # it updates itself, last')
     add("    volumes:")
     add(f"      - {quote(p.socket + ':/var/run/docker.sock')}")
-    add(f"      - {quote(posixpath.join(p.data, 'update') + ':/update')}")
+    update = posixpath.join(p.data, "update")
+    if _has_colon(p):   # Docker splits the short form at colons, and can't make a folder with one in its path
+        add(f"      - {{type: bind, source: {quote(update)}, target: /update, bind: {{create_host_path: false}}}}")
+    else:
+        add(f"      - {quote(update + ':/update')}")
 
 
 def _ollama(p, add):
@@ -703,18 +756,29 @@ def _whisper(p, add, tag):
         add('      - "127.0.0.1:9300:9300"')
 
 
+def _has_colon(p):
+    """Whether the catalog folder's path has a colon in it, besides a Windows drive's."""
+    return ":" in re.sub(r"^[A-Za-z]:", "", p.full(p.data))
+
+
 def folders_to_make(p):
-    """The folders that must be there before the first start: the catalog folder, and new photo folders."""
+    """The folders that must be there before the first start: the catalog folder, and new photo folders. The updater's
+    folder in the catalog's too when Docker can't make that itself (_updater)."""
     out = [p.data]
+    if p.updater and _has_colon(p):
+        out.append(posixpath.join(p.data, "update"))
     out += [s.path for s in p.folder_sources() if s.new and s.path]
     return out
 
 
-def steps(p):
-    """What to do with the file, in order, as the page shows it: [{title, lines, code}]."""
+def steps(p, ready=()):
+    """What to do with the file, in order, as the page shows it: [{title, lines, code}]. ready: those of
+    folders_to_make that are there already, and LineageBox's to write."""
     sysinfo = p.system or {}
     sudo = "sudo " if sysinfo.get("sudo") else ""
     user = f"{p.puid}:{p.pgid}"
+    # where people type the commands: an app of the computer they sit at, or a shell on another machine
+    at = "in PowerShell" if p.windows else "in Terminal" if p.docker_desktop else "over SSH"
     out = []
     by_nas = set()   # new shared folders the NAS makes itself: mkdir would make a plain folder, not a share
     for s in p.folder_sources():
@@ -727,21 +791,27 @@ def steps(p):
             lines = [fill(t, size=s.size_gb, name=name, user=user) for t in how]
             lines += [fill(t, user=user, name=name) for t in sysinfo.get("permissions_how", [])]
             out.append({"title": f"Make the shared folder for the photos ({s.path})", "lines": lines, "code": ""})
+    needed = [f for f in folders_to_make(p) if f not in by_nas and f not in ready]
     shown = [f if not is_relative(f) or not p.install_dir else posixpath.normpath(posixpath.join(p.install_dir, f))
-             for f in folders_to_make(p) if f not in by_nas]
-    if shown and not p.windows:
-        code = "\n".join(f'{sudo}mkdir -p "{f}" && {sudo}chown {user} "{f}"' for f in shown)
+             for f in needed]
+    if shown:
         one = len(shown) == 1
-        lines = [f"LineageBox needs {'this folder' if one else 'these folders'} to be there, and to be able to write "
-                 f"{'it' if one else 'them'}. Docker would make a missing one itself, as root, which LineageBox "
-                 "couldn't write. Over SSH:"]
-        if sysinfo.get("permissions_how"):
-            lines.append(f"Or make {'it' if one else 'them'} in the NAS's file manager, and check that the user can "
-                         "write there.")
-        out.append({"title": "Make the catalog folder" if one else "Make the folders LineageBox needs", "lines": lines,
-                    "code": code})
+        needs = f"LineageBox needs {'this folder' if one else 'these folders'} to be there"
+        if p.own_folders:
+            code = "\n".join(f"mkdir {'-Force' if p.windows else '-p'} {shell(f, p.windows)}" for f in shown)
+            lines = [f"{needs}. {at[0].upper()}{at[1:]}:"]
+        else:
+            code = "\n".join(f"{sudo}mkdir -p {shell(f)} && {sudo}chown {user} {shell(f)}" for f in shown)
+            lines = [f"{needs}, and to be able to write {'it' if one else 'them'}. Docker would make a missing one "
+                     "itself, as root, which LineageBox couldn't write. Over SSH:"]
+            if sysinfo.get("permissions_how"):
+                lines.append(f"Or make {'it' if one else 'them'} in the NAS's file manager, and check that the user "
+                             "can write there.")
+        title = ("Make the folders LineageBox needs" if not one else "Make the catalog folder" if needed == [p.data]
+                 else "Make the folder LineageBox needs")
+        out.append({"title": title, "lines": lines, "code": code})
     where = p.install_dir or "the folder of compose.yaml"
-    code = (f'cd "{p.install_dir}"\n' if p.install_dir else "") + f"{sudo}docker compose up -d"
+    code = (f"cd {shell(p.install_dir, p.windows)}\n" if p.install_dir else "") + f"{sudo}docker compose up -d"
     if p.in_place:   # the wizard's own compose.yaml started it: the new file takes its place, in the same project
         start = ["Save it above: it takes the place of the compose.yaml that started this wizard, which is kept beside "
                  "it." if p.in_place == "save" else
@@ -752,17 +822,19 @@ def steps(p):
             start.append(f"In {sysinfo['docker_app']}: open the project the wizard runs in (lineagebox), put the new "
                          "file in place of its YAML if it shows the wizard's, and start it again (stop it first if it "
                          "asks).")
-        start.append("Or over SSH, in that folder:")
+        start.append(f"Or {at}, in that folder:")
     else:
         start = [fill(t, install_dir=where) for t in sysinfo.get("compose_how", [])]
-        start.append("Or over SSH, in the folder of compose.yaml:" if start else "In the folder of compose.yaml:")
+        start.append("Then run:" if p.docker_desktop else "Or over SSH, in the folder of compose.yaml:" if start
+                     else "In the folder of compose.yaml:")
     out.append({"title": "Start LineageBox", "lines": start, "code": code})
-    lines = [f"Open http://{p.host_name or '<this machine’s address>'}:{p.port} in a browser. It opens on Getting "
+    lines = [f"Open http://{p.address}:{p.port} in a browser. It opens on Getting "
              "started: watch your photos' folder first (Settings → Watched folders), and the worker starts within a "
              "minute. Status shows how far it has got."]
     if p.ollama == "docker":
         lines.append("Then download the model to Ollama on Settings → AI: qwen3.5:4b, or qwen3.5:9b with a graphics "
-                     "card of 8 GB or more (docs/models.md compares them).")
+                     "card of 8 GB or more (docs/models.md compares them). And nomic-embed-text, a small one for search "
+                     "by meaning.")
     if p.ollama == "host":
         lines.append("Ollama on this machine must answer more than itself: set OLLAMA_HOST=0.0.0.0 for it and restart "
                      "it (docs/ollama.md).")

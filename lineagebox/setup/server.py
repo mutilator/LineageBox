@@ -12,8 +12,10 @@ Two ways it runs:
   It only makes files from the answers it is sent, and keeps nothing. Passwords never come to it (compose.py).
 """
 import hmac
+import json
 import os
 import posixpath
+import stat
 import time
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +31,7 @@ from lineagebox.setup import compose, host as hostlib, profiles
 
 STATIC = Path(__file__).with_name("static")
 MAX_BODY = 64 * 1024
+TOO_MUCH = "That is more than the setup page ever sends."
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
                                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
@@ -44,6 +47,8 @@ def create_app(hosted=False, host=None, key=None, first=False):
     app = FastAPI(title="LineageBox setup", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.last = time.monotonic()
     machine = None if hosted or host is None or not host.available else host
+    # on Docker Desktop, /host is its own small Linux: there is nothing of the person's computer to look at in it
+    folders = None if machine is None or machine.docker_desktop else machine
     saving = host if not hosted and host is not None and host.can_save else None
     locks = machine is not None or saving is not None   # with neither, a key would keep nothing from anyone
 
@@ -55,7 +60,7 @@ def create_app(hosted=False, host=None, key=None, first=False):
         except ValueError:
             return JSONResponse({"detail": "That wasn't what the page sends."}, status_code=400)
         if size > MAX_BODY:
-            return JSONResponse({"detail": "That is more than the setup page ever sends."}, status_code=413)
+            return JSONResponse({"detail": TOO_MUCH}, status_code=413)
         response = await call_next(request)
         for k, v in HEADERS.items():
             response.headers.setdefault(k, v)
@@ -81,8 +86,13 @@ def create_app(hosted=False, host=None, key=None, first=False):
 
     def needs_machine():
         if machine is None:
-            raise HTTPException(404, "This setup can't see the machine's folders.")
+            raise HTTPException(404, "This setup can't see the machine it runs on.")
         return machine
+
+    def needs_folders():
+        if folders is None:
+            raise HTTPException(404, "This setup can't see the machine's folders.")
+        return folders
 
     @app.get("/")
     def page():
@@ -97,7 +107,9 @@ def create_app(hosted=False, host=None, key=None, first=False):
         out = {"mode": "hosted" if hosted else "local", "version": __version__, "image": compose.image(),
                "repository": compose.repository(), "systems": list(systems.values()), "whisper_models": compose.WHISPER_MODELS,
                "smb_versions": compose.SMB_VERSIONS, "mb_per_photo": compose.CATALOG_MB_PER_PHOTO,
-               "can_browse": mine and machine is not None, "can_save": mine and saving is not None, "detected": None,
+               "max_sources": compose.MAX_SOURCES,
+               "can_browse": mine and folders is not None, "can_save": mine and saving is not None, "detected": None,
+               "can_check": mine and machine is not None,
                # without its key, the page makes files as the hosted one does, and says how to let it look
                "locked": not mine, "wrong_key": not mine and bool(request.headers.get("x-setup-key")),
                "first": first, "by_hand": first and host is not None and host.set_up_by_hand()}
@@ -114,19 +126,21 @@ def create_app(hosted=False, host=None, key=None, first=False):
         answers = await _json(request)
         plan = compose.read(answers.get("answers"), profiles.load())
         plan.in_place = in_place(request)
-        if machine is not None and unlocked(request):
-            plan.problems += look_at_folders(machine, plan)
-        return result(plan)
+        if folders is None or not unlocked(request):
+            return result(plan)
+        plan.problems += look_at_folders(folders, plan)
+        return result(plan, ready(folders, plan))
 
     @app.get("/api/browse", dependencies=[Depends(keyed)])
-    def browse(path: str = "/", uid: int | None = None, gid: int | None = None, m=Depends(needs_machine)):
+    def browse(path: str = "/", uid: int | None = None, gid: int | None = None, m=Depends(needs_folders)):
         return m.browse(path, uid, gid)
 
     @app.post("/api/check", dependencies=[Depends(keyed)])
     async def check(request: Request, m=Depends(needs_machine)):
         body = await _json(request)
         # it waits up to seconds on the network: in a thread, so the page's other requests don't wait with it
-        return await run_in_threadpool(check_service, str(body.get("kind")), str(body.get("url") or ""))
+        return await run_in_threadpool(check_service, str(body.get("kind")), str(body.get("url") or ""),
+                                       m.docker_desktop)
 
     @app.post("/api/save", dependencies=[Depends(keyed)])
     async def save(request: Request):
@@ -135,8 +149,9 @@ def create_app(hosted=False, host=None, key=None, first=False):
         body = await _json(request)
         plan = compose.read(body.get("answers"), profiles.load())
         plan.in_place = in_place(request)
-        if machine is not None:
-            plan.problems += look_at_folders(machine, plan)
+        wrong = plan.problems
+        if folders is not None:
+            plan.problems = wrong + look_at_folders(folders, plan)
         here = saving.install_dir() if machine is not None else None
         if here and plan.install_dir and posixpath.normpath(plan.install_dir) != here:
             plan.problems.append(compose.Problem("error", "install_dir", f"This setup was started in {here}, so "
@@ -150,30 +165,44 @@ def create_app(hosted=False, host=None, key=None, first=False):
         except FileExistsError:
             return JSONResponse({"exists": True, "detail": "There is a compose.yaml in that folder already."},
                                 status_code=409)
-        return done
+        there = done.pop("ready")
+        if folders is not None:   # as they are now that Save has made and given some
+            plan.problems = wrong + look_at_folders(folders, plan)
+            there += ready(folders, plan)
+        if done["not_given"]:
+            plan.problems.append(kept_for_another(done, plan))
+        return {**done, **result(plan, there)}
 
     return app
 
 
 async def _json(request):
+    """What the page sent. It is counted as it comes, for a request that doesn't say its length (guard)."""
+    sent = bytearray()
+    async for part in request.stream():
+        sent += part
+        if len(sent) > MAX_BODY:
+            raise HTTPException(413, TOO_MUCH)
     try:
-        body = await request.json()
-    except ValueError:
+        body = json.loads(sent)
+    except (ValueError, RecursionError):
         raise HTTPException(400, "That wasn't what the page sends.")
     if not isinstance(body, dict):
         raise HTTPException(400, "That wasn't what the page sends.")
     return body
 
 
-def result(plan):
-    """What the page shows: the file (passwords as stand-ins), what is wrong, the steps, and what was worked out."""
+def result(plan, there=()):
+    """What the page shows: the file (passwords as stand-ins), what is wrong, the steps, and what was worked out.
+    there: the folders the steps needn't say to make (ready)."""
     return {"compose": compose.render(plan), "problems": [vars(p) for p in plan.problems],
-            "steps": compose.steps(plan), "network_paths": plan.network_paths,
+            "steps": compose.steps(plan, there), "network_paths": plan.network_paths,
             "catalog_gb": compose.catalog_gb(plan.photos_count), "folders": compose.folders_to_make(plan)}
 
 
 def look_at_folders(machine, plan):
-    """What the machine itself says of the folders: missing ones, ones the user can't write, a catalog on a share."""
+    """What the machine itself says of the folders: missing ones, ones the user can't read or write, a catalog on a
+    share."""
     out = []
     Problem = compose.Problem
     user = f"{plan.puid}:{plan.pgid}"
@@ -193,11 +222,16 @@ def look_at_folders(machine, plan):
             if not may_be_missing:
                 out.append(Problem("warning", where, f"There is no folder {full} on this machine (yet)."))
             continue
-        if look.get("writable") is False and not plan.root:
+        closed = source is not None and look.get("readable") is False
+        if (closed or look.get("writable") is False) and not plan.root:
             whose = look.get("user") or f"user {look.get('uid')}"
             text = (f"{full} belongs to {whose} (group {look.get('group') or look.get('gid')}), and its permissions "
-                    f"don't let {user} write it.")
-            if where == "data":
+                    f"don't let {user} {'read' if closed else 'write'} it.")
+            if closed:
+                out.append(Problem("warning", where, text + " Unless ACLs let it, LineageBox will find no photos "
+                                                            "there: change the user, or let that user read the "
+                                                            "folder."))
+            elif where == "data":
                 out.append(Problem("warning", where, text + " LineageBox won't start until it can: change the user "
                                                             "above, or give the folder to them."))
             elif source.writable:
@@ -207,10 +241,26 @@ def look_at_folders(machine, plan):
     return out
 
 
+def kept_for_another(done, plan):
+    """What to do when the disk wouldn't give what Save made to LineageBox's user (write)."""
+    uid, gid = done["keeper"].split(":")
+    return compose.Problem("warning", "puid", "LineageBox can't start with this file yet. The disk keeps every file for "
+                           f"user {uid}:{gid}, whoever makes it, so it couldn't write in {', '.join(done['not_given'])} "
+                           f"as user {plan.puid}:{plan.pgid}. Have it run as user {uid}, group {gid} (type them under "
+                           "Manually defined if they aren't listed), then save again.")
+
+
+def ready(machine, plan):
+    """The folders LineageBox needs that are on the machine already, for its user to write."""
+    looks = {f: machine.look(plan.full(f), plan.puid, plan.pgid) for f in compose.folders_to_make(plan)}
+    return [f for f, look in looks.items() if look.get("exists") and look.get("writable")]
+
+
 def write(target, plan, install_dir, secrets, replace):
     """Save on the machine: compose.yaml in /install (one there already kept beside it, with replace), and the
-    folders it needs that are inside it, given to LineageBox's user. Folders elsewhere can't be made from here: the
-    page lists them."""
+    folders it needs that are inside it, given to LineageBox's user, as are those an earlier Save made, still empty,
+    for another one. Folders elsewhere can't be made from here: the page lists them. install_dir is /install on the
+    machine, "" where it can't be told: only folders given relative to compose.yaml are known to be inside it then."""
     folder = target.install
     file = folder / "compose.yaml"
     kept = None
@@ -228,55 +278,77 @@ def write(target, plan, install_dir, secrets, replace):
     fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if has_password else 0o644)
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
-    not_given = []   # what couldn't be given to LineageBox's user
-    _give(file, plan, not_given)
-    made, todo = [], []
+    # A disk that gives every file to one user whoever makes it shows on the new compose.yaml. LineageBox couldn't write
+    # its own files again there, not even in a folder that lets anyone make them: no folder on it counts as given
+    whole = _give(file, plan)
+    made, todo, refused, there = [], [], {}, []   # refused: folder → who the disk keeps it for
     for path in compose.folders_to_make(plan):
-        full = posixpath.normpath(posixpath.join(install_dir, path)) if compose.is_relative(path) else path
-        if install_dir and compose.inside(full, install_dir) and full != install_dir:
-            here = folder / posixpath.relpath(full, install_dir)
-            if not here.resolve().is_relative_to(folder.resolve()):   # never outside /install, whatever the path
-                todo.append(full)
-                continue
-            missing = []
-            p = here
-            while not p.exists() and p != folder:
-                missing.append(p)
-                p = p.parent
-            for p in reversed(missing):
-                p.mkdir(mode=0o755)
-                _give(p, plan, not_given, full if p == here else None)
-            made.append({"path": full, "new": bool(missing)})
-        else:
+        relative = compose.is_relative(path)
+        full = posixpath.normpath(posixpath.join(install_dir, path)) if relative and install_dir else path
+        inner = (posixpath.normpath(path) if relative else
+                 posixpath.relpath(path, install_dir) if install_dir and compose.inside(path, install_dir) else ".")
+        here = folder / inner
+        # never /install itself, nor outside it, whatever the path
+        if inner == "." or not here.resolve().is_relative_to(folder.resolve()):
             todo.append(full)
+            continue
+        missing = []
+        p = here
+        while not p.exists() and p != folder:
+            missing.append(p)
+            p = p.parent
+        for p in reversed(missing):
+            p.mkdir(mode=0o755)
+        theirs = missing or ([here] if _unused(here) else [])   # one that is: an earlier Save's, maybe
+        keeper = next(filter(None, [_give(p, plan) for p in theirs]), whole)
+        made.append({"path": full, "new": bool(missing)})
+        if keeper:
+            refused[full] = keeper
+        if plan.own_folders or theirs and not keeper:
+            there.append(path)
     return {"saved": posixpath.join(install_dir, "compose.yaml") if install_dir else "compose.yaml",
-            "kept": kept.name if kept else None, "made": made, "todo": todo, "not_given": not_given}
+            "kept": kept.name if kept else None, "made": made, "todo": todo, "not_given": list(refused),
+            "keeper": next(iter(refused.values()), ""), "ready": there}
 
 
-def _give(path, plan, failed, name=None):
-    """Give what Save made to LineageBox's user, when this runs as root (in its container, it does). A disk that
-    won't (Docker Desktop's shared folders, whose files have no owner of their own) leaves it as it is, and the page
-    says so of a folder (name)."""
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
-        try:
-            os.chown(path, plan.puid, plan.pgid)
-        except OSError:
-            if name:
-                failed.append(name)
+def _unused(folder):
+    """Whether a folder has nothing in it, or only the updater's empty one."""
+    try:
+        return set(os.listdir(folder)) <= {"update"}
+    except OSError:
+        return False
 
 
-def check_service(kind, url):
+def _give(path, plan):
+    """Give what Save made to LineageBox's user, when this runs as root (in its container, it does). "" when it is
+    theirs then, or their group's or anyone's to write. Else who the disk keeps it for ("0:0"): some won't change an
+    owner (chown is refused, or says it worked and changes nothing, as on a Windows drive WSL shares by virtiofs)."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return ""
+    try:
+        os.chown(path, plan.puid, plan.pgid)
+    except OSError:
+        pass   # what counts is whose it is now
+    st = os.stat(path)
+    if (plan.root or st.st_uid == plan.puid or st.st_mode & stat.S_IWOTH
+            or st.st_gid == plan.pgid and st.st_mode & stat.S_IWGRP):
+        return ""
+    return f"{st.st_uid}:{st.st_gid}"
+
+
+def check_service(kind, url, docker_desktop=False):
     """Whether Ollama or Whisper answers at url, asked from this container: on Docker's bridge network like
-    LineageBox's will be, so what answers here answers there."""
+    LineageBox's will be, so what answers here answers there. The machine itself is this network's gateway, except on
+    Docker Desktop, whose gateway is its own small Linux: there, Docker knows the machine by its name."""
     if kind not in ("ollama", "whisper"):
         return {"ok": False, "text": "Nothing to check."}
     url = compose.service(url, 11434 if kind == "ollama" else 9300)
-    if not compose.URL.fullmatch(url):
-        return {"ok": False, "text": "That isn't an address."}
-    asked = url
-    if "//host.docker.internal" in url and (gw := hostlib.gateway()):
-        asked = url.replace("//host.docker.internal", f"//{gw}")
     name = "Ollama" if kind == "ollama" else "Whisper"
+    if problem := compose.service_problem(name, url, 11434 if kind == "ollama" else 9300):
+        return {"ok": False, "text": problem}
+    asked = url
+    if "//host.docker.internal" in url and not docker_desktop and (gw := hostlib.gateway()):
+        asked = url.replace("//host.docker.internal", f"//{gw}")
     try:
         r = httpx.get(asked + ("/api/version" if kind == "ollama" else "/health"), timeout=4)
     except httpx.HTTPError:
@@ -310,20 +382,22 @@ def serve(hosted=False, bind="0.0.0.0", port=8080, root="/host", install="/insta
     if hosted:
         print(f"LineageBox setup (hosted) on port {port}", flush=True)
     else:
-        name = ""
-        if host.available:
+        looks = host.available and not host.docker_desktop   # Docker Desktop's own Linux isn't this machine
+        name = "localhost" if host.available and not looks else ""
+        if looks:
             name = (host.read("/etc/hostname").strip().splitlines() or [""])[0].strip()
         name = name or ("<this machine>" if Path("/.dockerenv").exists() else socket.gethostname())
         lines = [""]
         if first:
             lines += ["LineageBox's image starts this, its setup wizard, until its compose file says",
                       "LINEAGEBOX_SETUP: done, as the one the wizard writes does."]
-        lines += ["LineageBox's setup is running. Open this in a browser on your network:", "",
+        lines += ["LineageBox's setup is running. Open this in a browser on "
+                  + ("this computer:" if name == "localhost" else "your network:"), "",
                   f"    http://{name}:{port}/" + (f"?key={key}" if host.available or host.can_save else ""), "",
                   f"(or put this machine's address in place of {name}, and its port on this machine if it isn't "
                   f"{port})."]
         if first:
-            lines.append("It looks at this machine's folders, read-only." if host.available else
+            lines.append("It looks at this machine's folders, read-only." if looks else
                          "It can't see this machine's folders: you type the paths.")
             lines.append("It saves the new compose.yaml here, in place of this one. Start that the same way, and "
                          "LineageBox takes the wizard's place." if host.can_save else
@@ -334,8 +408,11 @@ def serve(hosted=False, bind="0.0.0.0", port=8080, root="/host", install="/insta
                           "compose file is now compose.manual.yaml: put COMPOSE_FILE=compose.manual.yaml in .env",
                           "(first, where it lists other files), then run docker compose up -d again."]
         else:
-            lines.append("It can see this machine's folders, read-only." if host.available else
-                         "It can't see this machine's folders: start it with -v /:/host:ro to have it look for you.")
+            lines.append("It can see this machine's folders, read-only." if looks else
+                         "It can't see this machine's folders" + (" through Docker Desktop: you type the paths."
+                                                                  if host.available else
+                                                                  ": start it with -v /:/host:ro to have it look for "
+                                                                  "you."))
             lines.append("It saves the compose file in the folder it was started from." if host.can_save else
                          "It can't save on this machine (start it with -v \"$PWD\":/install for that): download the "
                          "file instead.")

@@ -1,6 +1,10 @@
 """A journey (journeys.py): an album read as a trip, its stops in the album's own order, the line between them on the
 map, and putting an album in the order its photos were taken."""
 import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +16,8 @@ from lineagebox.web import app as webapp
 from tests.conftest import LAN, write_jpeg
 
 APP = {"X-Requested-With": "lineagebox"}
+STATIC = Path(webapp.__file__).parent / "static"
+NODE = shutil.which("node")
 
 # a trip there and back: Michigan, Colorado, Yellowstone, Mount Rushmore, the Mall of America, Michigan again
 TRIP = [("home.jpg", 42.963, -85.668, "2012:07:01 09:00:00"),
@@ -197,6 +203,44 @@ def test_the_map_draws_the_journeys_too(con, cfg, trip):
     albums.add(con, one, [trip["ids"]["home.jpg"]])
     con.commit()
     assert len(journeys.on_map(con)) == 1
+
+
+@pytest.mark.skipif(not NODE, reason="node isn't installed")
+def test_a_way_over_the_pacific_goes_the_short_way_round():
+    """app.js's wayRound, run in node, which both maps draw from: past 180 rather than back over Africa."""
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    body = re.search(r"function wayRound\(stops\) \{.*?\n\}", js, re.S).group(0)
+
+    def drawn(*lons):
+        stops = json.dumps([{"lat": 10, "lon": lon} for lon in lons])
+        out = subprocess.run([NODE, "-e", body + "\nprocess.stdout.write(JSON.stringify(wayRound(JSON.parse("
+                              "process.argv[1])).map((p) => p[1])))", stops], capture_output=True, text=True, timeout=60)
+        assert out.returncode == 0, out.stderr
+        return json.loads(out.stdout)
+    assert drawn(151, -118, 151) == [151, 242, 151]  # Sydney, Los Angeles and home
+    assert drawn(-118, 140, 100, 2, -80) == [-118, -220, -260, -358, -440]  # on around the world, going west
+    assert drawn(-85, 2, -105) == [-85, 2, -105]  # nothing to go round
+    for script in ("map.js", "journey.js"):
+        assert "wayRound(" in (STATIC / script).read_text(encoding="utf-8")
+
+
+def test_a_journey_shows_for_each_year_of_a_stop(con, cfg, library):
+    """The lake house, from home, summer after summer: one stop, shown for every year with a photo there."""
+    for name, year, color in (("a.jpg", 2001, "red"), ("b.jpg", 2010, "blue"), ("c.jpg", 2020, "green")):
+        write_jpeg(library / "Lake" / name, taken=f"{year}:07:01 09:00:00", color=color)
+    scan(con, cfg)
+    ingest(con, cfg)
+    ids = [con.execute("SELECT image_id FROM file WHERE path LIKE ?", (f"%/Lake/{n}.jpg",)).fetchone()[0] for n in "abc"]
+    for image_id in ids:
+        places.place_photo(con, image_id, 44.26, -88.41)
+    album = albums.create(con, "The lake house", None)
+    albums.add(con, album, ids)
+    albums.set_end(con, album, "start", *HOME, "Home")
+    con.commit()
+    home = TestClient(webapp.create_app(cfg), client=LAN)
+    shown = {y: len(home.get(f"/api/map?year={y}").json()["journeys"]) for y in (2001, 2005, 2010, 2020)}
+    assert shown == {2001: 1, 2005: 0, 2010: 1, 2020: 1}
+    assert len(home.get("/api/map?from=2005&to=2015").json()["journeys"]) == 1
 
 
 HOME = (42.963, -85.668)  # where the trip set out from, and came back to

@@ -244,9 +244,9 @@ def _albums(con: sqlite3.Connection, album_ids=None) -> dict[int, dict]:
 
 def on_map(con: sqlite3.Connection, near_km: float | None = None) -> list[dict]:
     """Every journey the map can draw: each album the connection sees whose photos (and the places its maker said it
-    started and ended at) make LEAST stops or more, with its stops in the album's order and the years its photos were
-    taken (the map shows one year at a time). Worked out for all the albums together, and kept for a minute by the
-    page that asks (routes/places.py)."""
+    started and ended at) make LEAST stops or more, with its stops in the album's order and the years its photos on
+    the map were taken (the map shows the years picked). Worked out for all the albums together, and kept for a minute
+    by the page that asks (routes/places.py)."""
     every_album = _albums(con)
     if not every_album:
         return []
@@ -262,7 +262,7 @@ def on_map(con: sqlite3.Connection, near_km: float | None = None) -> list[dict]:
                          ends(every_album[album_id]), hand.label)
         if len(made["stops"]) < LEAST:
             continue
-        years = sorted({int(d[:4]) for s in made["stops"] for d in (s["from"], s["to"]) if d})
+        years = sorted({int(taken[i][:4]) for i in ids if i in found and taken.get(i)})
         out.append({"album_id": album_id, "name": every_album[album_id]["name"], "km": made["km"],
                     "days": made["days"], "years": years,
                     "stops": [{"n": s["n"], "name": s["name"], "lat": s["lat"], "lon": s["lon"],

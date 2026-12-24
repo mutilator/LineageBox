@@ -1,29 +1,36 @@
 """Photos and videos family members upload from the browser, into their own uploads folder in the photo folders.
 
 Each member's folder is <watched folder>/<uploads folder>/<their person's id> (accounts.upload_folder), so the worker
-finds the files like any others. A file comes as the body of one request and is written as it arrives, as
-.<name>.part beside where it goes, and renamed once complete: the scan only takes known photo and video
-extensions, so a half-written file is never read. Names are cleaned part by part (no folders above, no characters
-Windows can't have, nothing hidden, no folder the scan skips), only photo and video types the catalog reads are
-taken, their first bytes must look like that type (an .html file named .jpg is refused), and a name already there gets
-" (2)", unless it is the same file sent again (already_there): then it is kept once.
+finds the files like any others. A file comes as the body of one request and is written as it arrives, as a hidden
+.part file of its own beside where it goes, and put under its name once it is whole and on the disk: the scan only takes
+known photo and video extensions, so a half-written file is never read, and files of one name sent at once never touch
+each other's. One left behind by a restart in the middle of an upload is deleted later (clear_leftovers).
+
+Names are cleaned part by part (no folders above, no characters Windows can't have, nothing hidden, no folder the scan
+skips), only photo and video types the catalog reads are taken, their first bytes must look like that type (an .html
+file named .jpg is refused), and a name already there gets " (2)", unless it is the same file sent again
+(already_there): then it is kept once.
 """
 import asyncio
+import contextlib
 import hashlib
 import os
 import re
+import secrets
 import shutil
+import sqlite3
 import time
 import zipfile
 from pathlib import Path
 
-from lineagebox import errors
+from lineagebox import errors, tools
 from lineagebox.scan import is_ignored
 
 MARGIN = 2 * 2**30  # free space the photo storage keeps after an upload
 CHUNK = 1 << 20
 ROOM_EVERY = 64 * CHUNK  # how often the free space is looked at again while a file is written
 NAME_BYTES = 200  # the longest name kept, in bytes as file systems count them (most allow 255)
+LEFT_OVER = 24 * 3600  # seconds since a .part file was last written to: no upload pauses this long
 FULL = "The photo storage is nearly full: nothing more can be uploaded for now."
 _BAD = re.compile(r'[\x00-\x1f<>:"/\\|?*]')
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
@@ -124,28 +131,39 @@ def destination(share_root: Path, upload_folder: str, folder: str, path: str, ex
     if not parts:
         raise Problem("The file has no name.")
     if Path(parts[-1]).suffix.lower() not in extensions:
-        raise Problem(f"{parts[-1]}: only photos, videos, recordings and documents ({', '.join(sorted(extensions))}).")
+        raise Problem(f"{parts[-1]}: only photos, videos, recordings and documents can be uploaded.")
     for part in parts[:-1]:
         if is_ignored(part, skipped) or part.lower().endswith("-removed"):
             raise Problem(f"Photos in a folder called {part} are never shown here: use another name for it.")
     root = (share_root / upload_folder).resolve()
-    target = root.joinpath(*parts).resolve()
-    if root not in target.parents:
+    for _ in range(3):  # in Windows, a path comes out written another way when an upload makes its folder just then
+        target = root.joinpath(*parts).resolve()
+        if root in target.parents:
+            break
+    else:
         raise Problem("That file can't go there.")
     target = free_name(target)
     return target, f"{upload_folder}/{target.relative_to(root).as_posix()}"
 
 
+_COPY_NUMBER = re.compile(r"^(.*) \((\d+)\)$")
+
+
 def free_name(target: Path) -> Path:
     """target, or "name (2).jpg" and so on when it is taken."""
-    n, found = 1, target
-    while found.exists() or found.with_name(f".{found.name}.part").exists():
+    return next(name for name in _names(target) if not name.exists())
+
+
+def _names(target: Path):
+    """target, then "name (2).jpg", "name (3).jpg" and so on. One that is numbered already, with the "name.jpg" it was
+    numbered for beside it, goes on from its number, so that already_there finds them all."""
+    yield target
+    stem, n = target.stem, 1
+    if (m := _COPY_NUMBER.match(stem)) and target.with_name(f"{m[1]}{target.suffix}").exists():
+        stem, n = m[1], int(m[2])
+    while True:
         n += 1
-        found = target.with_name(f"{target.stem} ({n}){target.suffix}")
-    return found
-
-
-_COPY_NUMBER = re.compile(r"^(.*) \((\d+)\)$")
+        yield target.with_name(f"{stem} ({n}){target.suffix}")
 
 
 def already_there(target: Path) -> Path | None:
@@ -158,8 +176,9 @@ def already_there(target: Path) -> Path | None:
     size = target.stat().st_size
     for n in range(1, int(m[2])):
         other = target.with_name(f"{m[1]}{target.suffix}" if n == 1 else f"{m[1]} ({n}){target.suffix}")
-        if other.is_file() and other.stat().st_size == size and _digest(other) == _digest(target):
-            return other
+        with contextlib.suppress(OSError):  # gone while it is compared: another upload of the same photo, kept once
+            if other.is_file() and other.stat().st_size == size and _digest(other) == _digest(target):
+                return other
     return None
 
 
@@ -196,17 +215,20 @@ def _room(folder: Path, need: int) -> None:
         raise Problem(FULL)
 
 
-async def receive(chunks, target: Path, most: int, expected: int = 0) -> int:
-    """Write the chunks (an async iterator of bytes) to target, through .<name>.part. Returns the size; raises
-    Problem (nothing kept) when it is too big, not the type its name says, or the disk it goes on is too full for
-    `expected` bytes (the size the browser gave, if any) and MARGIN, then or while it is written. The disk is written
-    in a thread: a slow one (a USB drive, a network share) keeps the web app answering everyone else meanwhile."""
-    await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
+async def receive(chunks, target: Path, most: int, expected: int = 0) -> Path:
+    """Write the chunks (an async iterator of bytes) to target, through a .part file of its own. Returns the path it was
+    kept as: target, or the next free name when another file took that meanwhile. By then it is on the disk, so whoever
+    sent it may delete theirs. Raises Problem (nothing kept) when it is too big, not the type its name says, or the disk
+    it goes on is too full for `expected` bytes (the size the browser gave, if any) and MARGIN, then or while it is
+    written. The disk is written in a thread: a slow one (a USB drive, a network share) keeps the web app answering
+    everyone else meanwhile."""
+    made = await asyncio.to_thread(_make_folder, target.parent)
     await asyncio.to_thread(_room, target.parent, expected)
-    part = target.with_name(f".{target.name}.part")
+    part = target.with_name(f".upload-{secrets.token_hex(6)}.part")  # short: a long name leaves little room on Windows
     size, looked, head, checked = 0, 0, b"", False
+    writing = open(part, "xb")  # outside the try: what is deleted when it fails is this upload's file, never another's
     try:
-        with open(part, "xb") as f:
+        with writing as f:
             async for chunk in chunks:
                 if not chunk:
                     continue
@@ -223,15 +245,80 @@ async def receive(chunks, target: Path, most: int, expected: int = 0) -> int:
                 if size - looked >= ROOM_EVERY:
                     await asyncio.to_thread(_room, part.parent, 0)
                     looked = size
+            await asyncio.to_thread(_on_disk, f)
         if size == 0:
             raise Problem(f"{target.name} is empty.")
         if not checked and not looks_like(target.name, head):
             raise Problem(f"{target.name} isn't a {target.suffix.lstrip('.').upper()} file.")
-        os.replace(part, target if not target.exists() else free_name(target))  # another came meanwhile: kept
-        return size
+        return await asyncio.to_thread(_keep, part, target, made)
     except BaseException:
         part.unlink(missing_ok=True)
         raise
+
+
+def _make_folder(folder: Path) -> list[Path]:
+    """The folder made, with those above it. Returns the folders that got a new one in them."""
+    into = [p.parent for p in (folder, *folder.parents) if not p.exists()]
+    folder.mkdir(parents=True, exist_ok=True)
+    return into
+
+
+def _on_disk(f) -> None:
+    f.flush()
+    os.fsync(f.fileno())
+
+
+def _keep(part: Path, target: Path, made: list[Path]) -> Path:
+    """part put under target's name, or the next free one: only one upload can have a name, however many of one name end
+    at the same moment. made: folders to have on the disk with it."""
+    for name in _names(target):
+        try:
+            _put(part, name)
+        except FileExistsError:
+            continue
+        for folder in {name.parent, *made}:
+            tools.sync_folder(folder)
+        return name
+
+
+def _put(part: Path, name: Path) -> None:
+    """part under a name no other file has (FileExistsError when one does), whole from the first moment: the worker may
+    be reading the folder just then."""
+    if os.name == "nt":
+        os.rename(part, name)  # refused there when the name is taken
+        return
+    try:
+        os.link(part, name)
+    except FileExistsError:
+        raise
+    except OSError:  # a disk or share without second names (exFAT, some shares): the name is taken by an empty file
+        open(name, "xb").close()
+        try:
+            os.replace(part, name)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                name.unlink()
+            raise
+    else:
+        part.unlink()
+
+
+def clear_leftovers(con: sqlite3.Connection, share_root: Path, root: str) -> int:
+    """Delete the .part files that uploads left behind (LineageBox stopped or updated in the middle of one), under root
+    (the uploads folder) and the accounts' own folders. Returns how many."""
+    folders = {root, *(f for (f,) in con.execute("SELECT upload_folder FROM account WHERE upload_folder IS NOT NULL"))}
+    done, old = 0, time.time() - LEFT_OVER
+    for folder in folders:
+        for at, _, names in os.walk(share_root / folder):
+            for name in names:
+                if not name.startswith(".") or not name.endswith(".part") or name.startswith(".lineagebox-"):
+                    continue  # (a photo LineageBox was writing into when it stopped: writeback.py settles those)
+                path = Path(at, name)
+                with contextlib.suppress(OSError):
+                    if path.stat().st_mtime < old:
+                        path.unlink()
+                        done += 1
+    return done
 
 
 class _Pipe:

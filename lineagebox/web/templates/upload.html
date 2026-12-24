@@ -29,8 +29,11 @@ accounts.{% endtrans %}</p>
     <p><b>{% trans %}Drop them here{% endtrans %}</b></p>
     <p><label class="button file-pick">{% trans %}Pick photos or documents{% endtrans %} <input type="file" multiple accept="{{ extensions|join(',') }},image/*,video/*" data-pick></label>
       <label class="button file-pick">{% trans %}Pick a folder{% endtrans %} <input type="file" webkitdirectory multiple data-pick></label></p>
-    <p class="hint">{% trans extensions=extensions|join(", ")|upper|replace(".", "") %}{{ extensions }} · up to {{ max_size }} a file{% endtrans %}</p>
+    <p class="hint">{% trans %}Up to {{ max_size }} a file{% endtrans %}</p>
   </div>
+  <details class="hint"><summary>{% trans %}Which kinds?{% endtrans %}</summary>
+    <p>{% trans extensions=extensions|join(", ")|upper|replace(".", "") %}Photos, videos, recordings and documents:
+    {{ extensions }}.{% endtrans %}</p></details>
   <p class="hint" data-upload-status role="status"></p>
   <ul class="upload-list" data-upload-list></ul>
 </section>

@@ -11,7 +11,8 @@ What it promises (docs/remote-access.md, and the terms at https://lineagebox.com
 - Each name's CAA record lets only its own Let's Encrypt account get it a certificate, and only by the DNS check: whoever
   gets a house's old address after it changes can't get one by answering on port 80, and a stolen token alone can't.
 - Kept: the name, a hash of its token, its address, its Let's Encrypt account, when it was last heard from, and a hash
-  of the address that asked for it (for the limits). No email, no account, nothing about the family.
+  of the address that asked for it (for the limits). No email, no account, nothing about the family. The day's limit
+  keeps that hash in a list of its own, for a day at most (forget_askers), even when the name is given up.
 
 Requests send the token as `Authorization: Bearer <token>`. Answers are JSON; a refusal is {"detail": "..."} in words a
 person can be shown. IPv4 only for now: a house's IPv6 address is the computer's own, not the router's.
@@ -19,6 +20,7 @@ person can be shown. IPv4 only for now: a house's IPv6 address is the computer's
 import hashlib
 import hmac
 import ipaddress
+import itertools
 import os
 import re
 import secrets
@@ -36,18 +38,19 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from lineagebox import __version__
-from lineagebox.names import google, words, zone as zones
+from lineagebox.names import CHECK_PORTS, PORTS_SAID, google, one_home, words, zone as zones
 
 TERMS = "https://lineagebox.com/terms/"
 PRIVACY = "https://lineagebox.com/privacy/"
 ABUSE = "abuse@lineagebox.com"
 PER_DAY = 3            # new names a day from one address
+LOOK_EVERY = 600       # seconds between looks for who asked for a name a day ago
+ASKED_FOR = timedelta(days=1) - timedelta(seconds=LOOK_EVERY)  # so, with the wait for a look, a day at most
 PER_WEEK = 40          # new names a week in all: Let's Encrypt gives a domain 50 new certificates a week
 QUIET_DAYS = 90        # a name not heard from this long stops resolving (it stays its holder's)
 CHANGE_EVERY = 30      # seconds: a name's address changes at most this often
 CHALLENGES_AN_HOUR = 20
 CHECK_EVERY = 10       # seconds between reachability checks of one name
-CHECK_PORTS = frozenset({443, 8443, *range(8000, 8100)})
 SHARED = ipaddress.ip_network("100.64.0.0/10")  # carrier NAT, and VPNs such as Tailscale: a home-network address
 ACCOUNT = re.compile(r"https://acme(-staging)?-v02\.api\.letsencrypt\.org/acme/acct/\d{1,20}")
 NAME = re.compile(r"[a-z]+-[a-z]+(?:-\d{2})?")  # maple-river; maple-river-42 as given until 2026-11-24
@@ -68,6 +71,9 @@ CREATE TABLE IF NOT EXISTS name (
     released_at TEXT,                          -- given up by its holder: never given out again
     disabled    TEXT                           -- switched off by the service, and why (abuse)
 );
+-- the names asked for this last day, for the day's limit: apart from the names, since one given up counts too and
+-- keeps nothing of who asked for it
+CREATE TABLE IF NOT EXISTS asked (who TEXT NOT NULL, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -141,7 +147,7 @@ class Store:
             return self.con.execute(sql, args).fetchall()
 
     def asked_by(self, ip: str) -> str:
-        return hmac.new(self.salt.encode(), ip.encode(), hashlib.sha256).hexdigest()
+        return hmac.new(self.salt.encode(), one_home(ip).encode(), hashlib.sha256).hexdigest()
 
 
 def create_app(zone, data: Path, trust_proxy: bool = True, google_client: tuple[str, str] = ("", ""),
@@ -165,15 +171,17 @@ def create_app(zone, data: Path, trust_proxy: bool = True, google_client: tuple[
         return peer
 
     def held(request: Request, name: str) -> sqlite3.Row:
-        """The name, if the request has its token; refused otherwise, the same way whether or not it exists."""
+        """The name, if the request has its token; refused otherwise, the same way whether or not it exists. One given
+        up is said to be so to whoever asks: nothing is kept of its token, and its server may not know that its last
+        request got through."""
         token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
         rows = store.run("SELECT * FROM name WHERE name = ?", (name,)) if NAME.fullmatch(name) else []
+        if rows and rows[0]["released_at"]:
+            raise HTTPException(410, "This address was given up. Ask for a new one.")
         if not rows or not token or not hmac.compare_digest(rows[0]["token"],
                                                             hashlib.sha256(token.encode()).hexdigest()):
             raise HTTPException(403, "That isn't this address's key.")
         row = rows[0]
-        if row["released_at"]:
-            raise HTTPException(410, "This address was given up. Ask for a new one.")
         if row["disabled"]:
             raise HTTPException(403, f"This address was switched off: {row['disabled']} Write to {ABUSE} if that "
                                      "is a mistake.")
@@ -234,6 +242,22 @@ def create_app(zone, data: Path, trust_proxy: bool = True, google_client: tuple[
     def your_address(request: Request):
         return {"address": caller(request)}
 
+    def forget_askers() -> None:
+        """Who asked for names is forgotten after a day, which the privacy page promises: looked for as names are asked
+        for, and every LOOK_EVERY seconds (main)."""
+        store.run("DELETE FROM asked WHERE at <= ?",
+                  ((datetime.now(timezone.utc) - ASKED_FOR).isoformat(timespec="seconds"),))
+
+    def counted(who: str) -> int:
+        """One more name asked for by who, today: refused past PER_DAY. Written down first and counted then, or several
+        asked for in the same moment would each find the day still free."""
+        forget_askers()
+        mine = store.run("INSERT INTO asked VALUES (?, ?) RETURNING rowid", (who, now()))[0]["rowid"]
+        if store.run("SELECT count(*) n FROM asked WHERE who = ? AND rowid <= ?", (who, mine))[0]["n"] > PER_DAY:
+            store.run("DELETE FROM asked WHERE rowid = ?", (mine,))
+            raise HTTPException(429, "This address has asked for enough names today. Try again tomorrow.")
+        return mine
+
     @app.post("/v1/names")
     def register(request: Request, body: Register):
         ip = caller(request)
@@ -249,10 +273,16 @@ def create_app(zone, data: Path, trust_proxy: bool = True, google_client: tuple[
                 raise HTTPException(400, "A home-network address is a private one, such as 192.168.1.20.")
             address = str(ipv4(body.address))
         who = store.asked_by(ip)
-        day = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
+        asked = counted(who)
+        try:
+            return given(body, address, who)
+        except HTTPException:  # nothing was given out after all
+            store.run("DELETE FROM asked WHERE rowid = ?", (asked,))
+            raise
+
+    def given(body: Register, address: str, who: str) -> dict:
+        """The name asked for (or any free one), kept and in the DNS, with its token."""
         week = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat(timespec="seconds")
-        if store.run("SELECT count(*) n FROM name WHERE asked_by = ? AND created_at > ?", (who, day))[0]["n"] >= PER_DAY:
-            raise HTTPException(429, "This address has asked for enough names today. Try again tomorrow.")
         if store.run("SELECT count(*) n FROM name WHERE created_at > ?", (week,))[0]["n"] >= PER_WEEK:
             raise HTTPException(429, "Every free address for this week has been given out. Try again in a few days.")
         token = secrets.token_urlsafe(32)
@@ -350,7 +380,7 @@ def create_app(zone, data: Path, trust_proxy: bool = True, google_client: tuple[
         if row["mode"] != "outside":
             raise HTTPException(400, "This address is for the home network only: the internet isn't meant to reach it.")
         if body.port not in CHECK_PORTS:
-            raise HTTPException(400, "Check port 443, 8443 or one from 8000 to 8099.")
+            raise HTTPException(400, f"Only port {PORTS_SAID} can be checked.")
         often(f"check {name}", 1, CHECK_EVERY)
         return reach(row["address"], f"{name}.{domain}", body.port)
 
@@ -368,7 +398,7 @@ def create_app(zone, data: Path, trust_proxy: bool = True, google_client: tuple[
             done += 1
         return done
 
-    app.state.sweep, app.state.forget = sweep, forget
+    app.state.sweep, app.state.forget, app.state.forget_askers = sweep, forget, forget_askers
     return app
 
 
@@ -430,16 +460,17 @@ def main(action: str, host: str, port: int, data: str, name: str = "", why: str 
     if action == "serve":
         import uvicorn
 
-        def every_day():
-            while True:
+        def looks():
+            for n in itertools.count():
                 try:
-                    if done := app.state.sweep():
+                    app.state.forget_askers()
+                    if n % (86400 // LOOK_EVERY) == 0 and (done := app.state.sweep()):  # once a day
                         print(f"{done} quiet name(s) stopped resolving", flush=True)
                 except Exception as e:  # the DNS host away: next time
                     print(f"sweep failed: {e}", flush=True)
-                time.sleep(86400)
+                time.sleep(LOOK_EVERY)
 
-        threading.Thread(target=every_day, daemon=True, name="sweep").start()
+        threading.Thread(target=looks, daemon=True, name="sweep").start()
         print(f"names for {zone.domain} on http://{host}:{port}/v1/", flush=True)
         uvicorn.run(app, host=host, port=port, log_level="warning", proxy_headers=False)
     elif action == "list":

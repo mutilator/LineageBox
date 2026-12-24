@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% set nav = "timeline" %}
 {% block title %}{% trans %}Timeline{% endtrans %}{% endblock %}
+{% block head %}
+<script src="/static/timeline.js?v={{ static_version }}" defer></script>
+{% endblock %}
 {% block main %}
 <h1>{% trans %}Timeline{% endtrans %}</h1>
 <p class="meta">{% trans %}Photos by capture date, by decade. Bars show each month, January to December (square-root scale, so quiet
@@ -24,18 +27,22 @@
     <small>{% trans count=total, n=total|number %}{{ n }} photo{% pluralize %}{{ n }} photos{% endtrans %}</small></h2>
   <div class="years">
   {%- for y in ys %}{% set months = years[y] %}
-    {#- each year folds out its events (data-glance: pointing at the year shows them; the year itself opens its page) #}
-    <details class="year-glance" data-glance>
-      <summary><a class="year" href="/timeline/{{ y }}">
+    {#- the year opens its page, and beside it Events folds its events out (data-glance: pointing at either shows them,
+        timeline.js) #}
+    <div class="year-row">
+      <a class="year" href="/timeline/{{ y }}">
         <span class="y">{{ y }}</span>
         <span class="bars" aria-hidden="true">
           {%- for mo in range(1, 13) %}{% set n = months.get(mo, 0) %}<i{% if not n %} class="z"{% endif %} style="--h: {{ ((n / peak) ** 0.5 * 100)|round(1) }}%" title="{{ month_names[mo] }}: {{ n }}"></i>{% endfor -%}
         </span>
         <span class="n">{{ months.values()|sum|number }}</span>
-      </a><span class="events-toggle" aria-hidden="true">{% trans %}Events{% endtrans %}</span></summary>
+      </a>
+      <details class="year-glance" data-glance>
+      <summary class="events-toggle" aria-label="{{ _('Events in %(y)s', y=y) }}">{% trans %}Events{% endtrans %}</summary>
       <div class="year-events" data-on-open="/timeline/{{ y }}/events"
         aria-label="{{ _('Events in %(y)s', y=y) }}"><p class="hint loading">{% trans %}Looking for events in {{ y }}…{% endtrans %}</p></div>
-    </details>
+      </details>
+    </div>
   {%- endfor %}
   </div>
 </section>

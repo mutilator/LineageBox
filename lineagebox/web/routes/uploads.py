@@ -9,7 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from lineagebox import access, accounts, activity, catalog, db, demo, scan, sidecars, tours, uploads
 from lineagebox.web.common import (ADMIN, MEMBER, PRIVATE, ZIP_BYTES, ZIP_MOST, HiddenBody, attachment, client_ip,
-                                   from_app, image_or_404, uploads_root, within)
+                                   from_app, hiding, image_or_404, uploads_root, within)
 from lineagebox.web.deps import con, page, site, viewer, writer
 from lineagebox.web.routes.tours import shown
 from lineagebox.web.site import Site
@@ -101,9 +101,10 @@ async def upload_file(request: Request, path: str = Query(min_length=1, max_leng
         size = int(request.headers.get("content-length") or 0)
         if size > most:
             raise uploads.TooBig(f"{target.name} is over {uploads.size_text(most)}, the most one upload may be.")
-        await uploads.receive(request.stream(), target, most, size)
-        if (same := await run_in_threadpool(uploads.already_there, target)) is not None:
-            await run_in_threadpool(target.unlink, True)  # sent again: kept once, and (in a demo) not counted
+        kept = await uploads.receive(request.stream(), target, most, size)
+        rel = f"{rel.rpartition('/')[0]}/{kept.name}"
+        if (same := await run_in_threadpool(uploads.already_there, kept)) is not None:
+            await run_in_threadpool(kept.unlink, True)  # sent again: kept once, and (in a demo) not counted
             return {"saved": f"{rel.rpartition('/')[0]}/{same.name}", "already": True}
         counted = ""  # taken: it counts
     except uploads.TooBig as e:
@@ -188,19 +189,27 @@ def download_tour(tour_id: int, v=Depends(viewer), c=Depends(con), w=Depends(wri
 
 
 @router.post("/api/images/{image_id}/hidden", dependencies=[Depends(from_app)])
-def hide_image(image_id: int, body: HiddenBody, c=Depends(con)):
+def hide_image(image_id: int, body: HiddenBody, v=Depends(viewer), c=Depends(con)):
     """Never shown to family members (papers, medical), whoever is in it; its uploader still sees it."""
     image_or_404(c, image_id)
-    c.execute("UPDATE image SET hidden = ? WHERE id = ?", (int(body.hidden), image_id))
-    c.commit()
-    return {"reload": True}
+    with hiding(c, v, "Hid a photo from family members" if body.hidden else "Showed a photo to family members again",
+                "image", [image_id]) as kept:
+        c.execute("UPDATE image SET hidden = ? WHERE id = ?", (int(body.hidden), image_id))
+    message = "Hidden from family members." if body.hidden else "Family members see it again."
+    if body.hidden and c.execute("""SELECT 1 FROM image i JOIN document d ON d.image_id = i.page_of
+                                    WHERE i.id = ? AND d.summary IS NOT NULL""", (image_id,)).fetchone():
+        message += " Its document has a summary someone wrote: check that it says nothing of this page."
+    return {"reload": True, "undo": kept.id, "message": message}
 
 
 @router.post("/api/folders/{folder_id}/hidden", dependencies=[Depends(from_app)])
-def hide_folder(folder_id: int, body: HiddenBody, c=Depends(con)):
+def hide_folder(folder_id: int, body: HiddenBody, v=Depends(viewer), c=Depends(con)):
     """Nothing in this folder, or below it, is shown to family members (except to whoever uploaded it)."""
-    if not c.execute("SELECT 1 FROM folder WHERE id = ?", (folder_id,)).fetchone():
+    row = c.execute("SELECT name FROM folder WHERE id = ?", (folder_id,)).fetchone()
+    if row is None:
         raise HTTPException(404, "No such folder")
-    c.execute("UPDATE folder SET hidden = ? WHERE id = ?", (int(body.hidden), folder_id))
-    c.commit()
-    return {"reload": True}
+    with hiding(c, v, f"Hid the folder {row['name']} from family members" if body.hidden else
+                f"Showed the folder {row['name']} to family members again", "folder", [folder_id]) as kept:
+        c.execute("UPDATE folder SET hidden = ? WHERE id = ?", (int(body.hidden), folder_id))
+    return {"reload": True, "undo": kept.id, "message": "Hidden from family members." if body.hidden else
+            "Family members see it again."}

@@ -6,8 +6,8 @@ from datetime import date, datetime
 import pytest
 from fastapi.testclient import TestClient
 
-from lineagebox import (access, accounts, documents, family, historical, introductions, llm, outbox, paper_cards,
-                        paper_search, search, settings)
+from lineagebox import (access, accounts, apps, documents, family, historical, introductions, llm, outbox,
+                        paper_cards, paper_search, people, search, settings)
 from lineagebox.web import app as webapp
 from tests.conftest import LAN
 from tests.test_face_checks import photo
@@ -67,6 +67,70 @@ def test_searching_the_words_of_papers(con):
     assert [p["id"] for p in paper_search.query(con, "farm")] == [letter]
 
 
+def test_words_on_different_pages_of_a_paper(con):
+    diary = paper(con, 1, "Grandma's diary", "January, cold and snow")
+    historical.add_pages(con, diary, [paper(con, 2, "b", "The orchard burned."),
+                                      paper(con, 3, "c", "Ben came to see the orchard in the snow.")])
+    letter = paper(con, 4, "Letter to Ada", "Snow again.")
+    historical.add_pages(con, letter, [paper(con, 5, "b", "The orchard is under water.")])
+    ada = person(con, "Ada Miller")
+    paper_cards.confirm(con, diary, ada, True)
+    con.commit()
+    indexed(con)
+    ids = lambda text: [p["id"] for p in paper_search.query(con, text)]  # noqa: E731
+    assert ids("diary orchard") == [diary]  # its title, and a page after the first
+    assert ids("Ada Miller burned") == [diary]
+    assert ids("letter water") == [letter] and ids("water burned") == []
+    both = paper_search.query(con, "snow orchard")
+    assert [p["id"] for p in both] == [diary, letter]  # those with them on one page first
+    assert [h["n"] for h in both[0]["hits"]] == [3]  # that page alone; else each with some of them
+    assert sorted(h["n"] for h in both[1]["hits"]) == [1, 2]
+    assert "<mark>orchard</mark>" in next(h["snippet"] for h in both[1]["hits"] if h["n"] == 2)
+
+
+def test_a_moved_page_is_found_where_it_is(con):
+    diary = paper(con, 1, "Diary", "snow")
+    historical.add_pages(con, diary, [paper(con, 2, "b", "the orchard"), paper(con, 3, "c", "a wedding")])
+    indexed(con)
+    assert [h["n"] for h in paper_search.query(con, "wedding")[0]["hits"]] == [3]
+    historical.move_page(con, diary, 3, 2)
+    con.commit()
+    indexed(con)
+    assert [h["n"] for h in paper_search.query(con, "wedding")[0]["hits"]] == [2]
+    assert [h["n"] for h in paper_search.query(con, "orchard")[0]["hits"]] == [3]
+
+
+def test_papers_are_found_by_the_name_someone_has_now(con, cfg):
+    """Someone renamed or merged, and either taken back: the papers linked to them are found by the name they have."""
+    letter, card, will = (paper(con, n, t, "x") for n, t in ((1, "One"), (2, "Two"), (3, "Three")))
+    wrong, twice, ruth = person(con, "Addie Millr"), person(con, "Rth Bakr"), person(con, "Ruth Baker")
+    paper_cards.confirm(con, letter, wrong, True)
+    paper_cards.confirm(con, card, twice, True)
+    con.execute("INSERT INTO citation(image_id, person_id) VALUES (?, ?)", (will, twice))  # a record of her
+    indexed(con)
+    found = lambda: {n: [p["id"] for p in paper_search.query(con, n)] for n in ("Ada", "Addie", "Baker", "Bakr")}
+    c = TestClient(webapp.create_app(cfg), client=LAN)
+    assert c.post(f"/api/people/{wrong}/rename", json={"name": "Ada Miller"}, headers=APP).status_code == 200
+    assert c.post(f"/api/people/{twice}/merge", json={"into": ruth}, headers=APP).status_code == 200
+    assert found() == {"Ada": [letter], "Addie": [], "Baker": [card, will], "Bakr": []}
+    for (change,) in con.execute("SELECT id FROM change_log ORDER BY id DESC").fetchall():
+        assert c.post(f"/api/changes/{change}/undo", headers=APP).status_code == 200
+    indexed(con)  # the worker's search stage
+    assert found() == {"Ada": [], "Addie": [letter], "Baker": [], "Bakr": [card, will]}
+
+
+@pytest.mark.parametrize("kept, other, after", [("not", "auto", "not"), ("not", "suggested", "not"),
+                                                ("not", "user", "user"), ("auto", "not", "auto"),
+                                                ("suggested", "auto", "auto"), ("auto", "user", "user")])
+def test_a_merge_keeps_what_people_said_of_a_paper(con, kept, other, after):
+    """A "not them" about the person kept gives way only to a link made by hand, never to the AI's guess."""
+    letter, ada, double = paper(con, 1, "Letter", "x"), person(con, "Ada M. Miller"), person(con, "Ada Miller")
+    con.executemany("INSERT INTO paper_person(paper_id, person_id, role, state, at) VALUES (?, ?, 'named', ?, 'x')",
+                    [(letter, ada, kept), (letter, double, other)])
+    people.merge(con, double, ada)
+    assert [tuple(r) for r in con.execute("SELECT person_id, state FROM paper_person")] == [(ada, after)]
+
+
 # ---- the AI's card ---------------------------------------------------------------------------------------------------
 
 class Summer:
@@ -121,6 +185,107 @@ def test_the_card_and_the_people_it_names(con):
     assert (p["kind"], p["title"], p["summary"]) == ("Card or note", "From Ada", "A note")
 
 
+def test_a_paper_is_summed_up_again_when_its_words_change(con):
+    """Each scan of a letter was read and summed up as a paper of its own; then they were put together."""
+    first, second, third = (paper(con, n, f"scan{n}", text) for n, text in enumerate(
+        ("Dear Ada, the farm is sold.", "It was a hard winter.", "Your loving sister, Ruth Baker"), 1))
+    con.commit()
+    ai = Summer({"kind": "Letter", "title": "A letter", "summary": "The farm is sold.", "people": [], "places": []})
+
+    def summed_up(paper_id):
+        """Whether it was waiting to be; it is now."""
+        con.commit()
+        waited = paper_id in paper_cards.waiting(con)
+        paper_cards.make_waiting(con, ai)
+        assert paper_cards.waiting(con) == []
+        return waited
+
+    assert summed_up(first)
+    historical.add_pages(con, first, [second, third])
+    assert summed_up(first) and "[Page 3]\nYour loving sister" in ai.asked[-1]
+    historical.move_page(con, first, 3, 2)
+    assert not summed_up(first)  # the same words
+    historical.take_out(con, first, 3)
+    assert summed_up(first) and "hard winter" not in ai.asked[-1]
+    historical.read_again(con, first, 1)
+    con.commit()
+    assert paper_cards.waiting(con) == []  # once it is read
+    con.execute("UPDATE paper_page SET text = 'Dear Ada, the farm is not sold.', text_source = 'ai' WHERE paper_id = ? "
+                "AND n = 1", (first,))
+    assert summed_up(first) and "not sold" in ai.asked[-1]
+    # a card the family wrote is theirs, whatever comes of its pages
+    con.execute("UPDATE document SET card_model = 'family' WHERE image_id = ?", (first,))
+    historical.add_pages(con, first, [second])
+    historical.set_text(con, first, 1, "Dear Ada, the farm is sold after all.")
+    assert not summed_up(first)
+
+
+def test_words_corrected_while_the_ai_sums_them_up(con):
+    letter = paper(con, 1, "scan001", "Dear Ada, the farm is sold.")
+    con.commit()
+
+    class Slow(Summer):
+        def chat_json(self, *args, **more):
+            if not self.asked:  # someone corrects the page while the AI reads the old words
+                historical.set_text(con, letter, 1, "Dear Ada, the farm is not sold.")
+                con.commit()
+            return super().chat_json(*args, **more)
+
+    ai = Slow({"kind": "Letter", "title": "A letter", "summary": "The farm is sold.", "people": [], "places": []})
+    paper_cards.make_waiting(con, ai)
+    assert historical.get(con, letter)["summary"] is None and paper_cards.waiting(con) == [letter]
+    ai.answer["summary"] = "The farm is not sold."
+    paper_cards.make_waiting(con, ai)
+    assert "not sold" in ai.asked[-1] and historical.get(con, letter)["summary"] == "The farm is not sold."
+    assert paper_cards.waiting(con) == []
+
+
+def test_what_people_said_stays_when_a_paper_is_summed_up_again(con):
+    letter = paper(con, 1, "scan001", "Dear Ada, the farm is sold. John Miller")
+    john = person(con, "John Miller")
+    ai = Summer({"kind": "Letter", "title": "A letter", "written": "1931", "sender": "J. Miller",
+                 "summary": "The farm is sold.", "people": [{"name": "John Miller", "role": "wrote"}], "places": []})
+    paper_cards.make_waiting(con, ai)
+
+    def again():
+        con.execute("UPDATE document SET card_at = NULL")
+        con.commit()
+        paper_cards.make_waiting(con, ai)
+        assert paper_cards.waiting(con) == []
+        p = historical.get(con, letter)
+        return p["kind"], p["title"], p["written"], p["sender"], p["summary"]
+
+    paper_cards.confirm(con, letter, john, False)
+    historical.set_details(con, letter, historical.Details("Email", "To Ada", "about 1935", "", "", "Bad news."))
+    assert again() == ("Email", "To Ada", "about 1935", None, "Bad news.")
+    assert paper_cards.people(con, letter) == []
+    historical.set_details(con, letter, historical.Details("Email", "To Ada", "about 1935", "", "", ""))
+    assert not again()[4]  # a summary they took off, too
+    # one nobody has summed up yet is, though its details are saved
+    note = paper(con, 2, "Note", "Eggs, 40 cents")
+    historical.set_details(con, note, historical.Details("Card or note", "For the store", "", "", "", ""))
+    paper_cards.make_waiting(con, ai)
+    assert historical.get(con, note)["summary"] == "The farm is sold."
+
+
+def test_a_card_the_family_writes_while_the_ai_does(con):
+    letter = paper(con, 1, "scan001", "Dear Ada, John Miller sold the farm.")
+    person(con, "John Miller")
+    con.commit()
+
+    class Slow(Summer):
+        def chat_json(self, *args, **more):
+            con.execute("UPDATE document SET card_model = 'family', card_at = '2026-12-01T10:00:00', places = '[]'")
+            con.commit()
+            return super().chat_json(*args, **more)
+
+    paper_cards.make_waiting(con, Slow({"kind": "Letter", "title": "A letter", "summary": "The farm is sold.",
+                                        "people": [{"name": "John Miller", "role": "about"}], "places": ["Mill Road"]}))
+    kept = historical.get(con, letter)
+    assert (kept["card_model"], kept["summary"], kept["places"]) == ("family", None, "[]")
+    assert paper_cards.people(con, letter) == []
+
+
 @pytest.mark.parametrize("said, kind", [
     ("Letter", "Letter"), ("money or tax paper", "Money or tax paper"),  # one of the list, in any case
     ("Receipt", "Money or tax paper"), ("Sams Club Receipt", "Money or tax paper"),  # once forced to "Recipe"
@@ -154,11 +319,13 @@ def test_cards_held_to_the_list_of_kinds_are_made_again(con):
 def test_matching_names():
     import sqlite3
     con = sqlite3.connect(":memory:")
-    con.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, birth_date TEXT)")
+    con.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, birth_date TEXT, sex TEXT)")
+    con.execute("CREATE TABLE partner(a INTEGER, b INTEGER, current INTEGER)")
     con.execute("CREATE TABLE person_name(person_id INTEGER, name TEXT)")
     con.execute("CREATE TABLE event(person_id INTEGER, tag TEXT, sort_date TEXT)")
     con.execute("INSERT INTO event VALUES (2, 'DEAT', '1920')")
-    con.executemany("INSERT INTO person VALUES (?, ?, ?)", [(1, "Ada Mae Miller", "1900"), (2, "Zoë Baker", None)])
+    con.executemany("INSERT INTO person(id, name, birth_date) VALUES (?, ?, ?)",
+                    [(1, "Ada Mae Miller", "1900"), (2, "Zoë Baker", None)])
     assert paper_cards.match_name(con, "Mrs. Ada Miller") == [(1, 0.85)]
     assert paper_cards.match_name(con, "ada mae miller") == [(1, 0.95)]
     assert paper_cards.match_name(con, "A. Miller") == [(1, 0.6)]
@@ -166,6 +333,75 @@ def test_matching_names():
     assert paper_cards.match_name(con, "Zoe Baker", 1950)[0][1] < 0.9  # dead thirty years by then
     assert paper_cards.match_name(con, "Ada Miller", 1890) == []  # not born yet
     assert paper_cards.match_name(con, "Ada") == []
+
+
+def test_a_wife_under_her_husbands_name(con):
+    ben, ruth = person(con, "Ben Baker"), person(con, "Ruth Miller")
+    con.execute("INSERT INTO partner(a, b, current) VALUES (?, ?, 1)", (ben, ruth))
+    match = lambda name: paper_cards.match_name(con, name)  # noqa: E731
+    assert match("Ben Baker") == [(ben, 0.95)]
+    assert match("Mrs. Ben Baker") == [(ben, 0.85)]  # nobody said who of them is the wife: at most asked about
+    con.execute("UPDATE person SET sex = 'female' WHERE id = ?", (ruth,))
+    assert match("Mrs. Ben Baker") == [(ruth, 0.85)]  # his wife, not him
+    assert match("Mrs. Ruth Miller") == [(ruth, 0.95)]
+    clipping = paper(con, 1, "Clipping", "Mrs. Ben Baker poured the tea.", "Newspaper clipping")
+    paper_cards.keep(con, clipping, {"people": [{"name": "Mrs. Ben Baker", "role": "about"}]}, "m")
+    assert [(x["person_id"], x["state"]) for x in paper_cards.people(con, clipping)] == [(ruth, "suggested")]
+    # named in full elsewhere on it: linked, whatever was guessed first
+    paper_cards.keep(con, clipping, {"people": [{"name": "Mrs. Ben Baker", "role": "about"},
+                                                {"name": "Ruth Miller", "role": "named"}]}, "m")
+    assert [(x["person_id"], x["state"]) for x in paper_cards.people(con, clipping)] == [(ruth, "auto")]
+
+
+def test_a_father_and_son_of_the_same_name(con):
+    father, son = person(con, "John Miller Sr."), person(con, "John Miller, Jr.")
+    match = lambda name: paper_cards.match_name(con, name)  # noqa: E731
+    assert match("John Miller Jr") == [(son, 0.95)] and match("John Miller Sr.") == [(father, 0.95)]
+    assert match("John Miller") == [(father, 0.85), (son, 0.85)] and match("John Miller III") == []
+    ben = person(con, "Ben Baker")
+    assert match("Ben Baker Jr.") == [(ben, 0.85)]  # his son, maybe
+    assert match("Sr. Ben Baker") == [(ben, 0.95)]  # a title before the name says nothing of a father
+
+
+def test_when_a_paper_was_written_and_the_days_that_means(con):
+    letter = paper(con, 1, "Letter", "Dear Ada")
+
+    def said():
+        return tuple(historical.get(con, letter)[k] for k in ("written", "written_from", "written_to"))
+
+    paper_cards.keep(con, letter, {"written": "June 3, 1931"}, "m")
+    assert said() == ("June 3, 1931", "1931-06-03", "1931-06-03")
+    paper_cards.keep(con, letter, {"written": ""}, "m")
+    assert said() == ("June 3, 1931", "1931-06-03", "1931-06-03")
+    paper_cards.keep(con, letter, {"written": "Sunday evening"}, "m")  # not on the days of the date it had
+    assert said() == ("Sunday evening", None, None)
+    # the other details are saved with a date nobody could read, as long as it is the one it has
+    historical.set_details(con, letter, historical.Details("Letter", "To Ruth", " Sunday  evening "))
+    assert said() == ("Sunday evening", None, None) and historical.get(con, letter)["title"] == "To Ruth"
+    con.execute("UPDATE document SET written_from = '1931-06-07', written_to = '1931-06-07'")  # as an import may say
+    historical.set_details(con, letter, historical.Details("Letter", "To Ruth", "Sunday evening"))
+    assert said() == ("Sunday evening", "1931-06-07", "1931-06-07")
+    with pytest.raises(historical.Problem, match="The date it was written"):
+        historical.set_details(con, letter, historical.Details("Letter", "To Ruth", "Monday evening"))
+    historical.set_details(con, letter, historical.Details("Letter", "To Ruth", ""))
+    assert said() == (None, None, None)
+    # the days are worked out again when it is saved, as dates are read now
+    historical.set_details(con, letter, historical.Details("Letter", "To Ruth", "3/4/1931"))
+    assert said() == ("3/4/1931", "1931-03-04", "1931-03-04")
+    settings.put(con, "day_first", True)
+    historical.set_details(con, letter, historical.Details("Letter", "To Ruth", "3/4/1931"))
+    assert said() == ("3/4/1931", "1931-04-03", "1931-04-03")
+
+
+def test_an_email_was_sent_when_it_says(con):
+    """Not on the date of the letter it quotes."""
+    mail = paper(con, 1, "The reunion", "Dear Ben,\nOn Sunday evening, Ada wrote:", "Email")
+    con.execute("UPDATE image SET media = 'document', format = 'eml' WHERE id = ?", (mail,))
+    con.execute("""UPDATE document SET written = 'Jun 3, 2004', written_from = '2004-06-03', written_to = '2004-06-03'
+                   WHERE image_id = ?""", (mail,))
+    paper_cards.keep(con, mail, {"written": "Sunday evening", "title": "About the reunion"}, "m")
+    kept = historical.get(con, mail)
+    assert (kept["title"], kept["written"], kept["written_from"]) == ("About the reunion", "Jun 3, 2004", "2004-06-03")
 
 
 # ---- introductions ---------------------------------------------------------------------------------------------------
@@ -249,11 +485,51 @@ def test_who_gets_introductions(con, cfg):
     assert introductions.about_line(con, friend, found[0])[0]["kin"] is None  # named, not "your grandfather"
 
 
+def test_a_new_account_has_seen_nothing(con):
+    """Nothing a removed account opened, was offered or had seen in New for you counts as that of the next one made,
+    which doesn't get its number (what is kept for undo goes by it)."""
+    ids = family_tree(con)
+    letter = paper(con, 1, "Ben's letter", "Dear Ruth")
+    about(con, letter, ids["Ben Baker"])
+    marks = lambda: [con.execute(f"SELECT count(*) FROM {t} WHERE account_id > 0").fetchone()[0]  # noqa: E731
+                     for t in ("paper_seen", "paper_offer", "outbox_seen")]
+
+    def account(email):
+        found = accounts.get(con, accounts.add(con, email, ids["Emma Miller"]))
+        con.commit()
+        return access.compute(con, dict(found))
+
+    def look(v):
+        introductions.mark_seen(con, v, letter)
+        outbox.mark_seen(con, v, 7)
+        con.execute("INSERT INTO paper_offer(account_id, paper_id, offered_at) VALUES (?, ?, '2026-11-26')",
+                    (v.account_id, letter))
+
+    introductions.mark_seen(con, access.Viewer(), letter)  # the house's own marks are left alone
+    first = account("wrong@example.com")
+    look(first)
+    accounts.remove(con, first.account_id)
+    assert marks() == [0, 0, 0] and con.execute("SELECT count(*) FROM paper_seen").fetchone()[0] == 1
+    second = account("emma@example.com")
+    assert second.account_id == first.account_id + 1
+    assert [p["id"] for p in introductions.ranked(con, con, second)] == [letter]
+    look(second)
+    con.execute("DELETE FROM account WHERE id = ?", (second.account_id,))  # as if removed before numbers were kept
+    assert account("ruth@example.com").account_id == second.account_id
+    assert marks() == [0, 0, 0]
+
+
 def test_the_mark_in_the_menu(con):
     letter = paper(con, 1, "A letter", "Dear Ruth")
     con.commit()
     house = access.Viewer()
     morning = datetime(2026, 11, 26, 9, 0)
+    assert not introductions.waiting_mark(con, house, "day", morning)  # nobody is "me": they get no introductions
+    settings.put(con, "me", person(con, "Emma Miller"))
+    con.execute("UPDATE document SET kind = 'Medical record'")  # nor is one offered that looks private
+    assert introductions.offer(con, con, con, house) is None
+    assert not introductions.waiting_mark(con, house, "day", morning)
+    con.execute("UPDATE document SET kind = 'Letter'")
     assert introductions.waiting_mark(con, house, "day", morning)
     assert not introductions.waiting_mark(con, house, "never", morning)
     con.execute("INSERT INTO paper_offer(account_id, paper_id, offered_at) VALUES (0, ?, '2026-11-26T08:00:00')",
@@ -261,6 +537,8 @@ def test_the_mark_in_the_menu(con):
     assert not introductions.waiting_mark(con, house, "day", morning)  # offered today already
     assert introductions.waiting_mark(con, house, "day", datetime(2026, 11, 27, 9, 0))
     assert not introductions.waiting_mark(con, house, "week", datetime(2026, 11, 27, 9, 0))  # the same week
+    introductions.offer(con, con, con, house)  # the same one, which they haven't opened: offered again today
+    assert not introductions.waiting_mark(con, house, "day")
     introductions.mark_seen(con, house, letter)
     assert not introductions.waiting_mark(con, house, "day", datetime(2026, 11, 28, 9, 0))  # nothing left to meet
 
@@ -397,6 +675,8 @@ def test_the_historical_pages_by_person(con, cfg):
     assert 'href="?all=1&amp;nobody=1"' in every  # the papers no one is linked to, as a filter
     alone = client.get("/historical?nobody=1").text
     assert "Apple pie" in alone and "Deed to the farm" not in alone and "Not linked to anyone" in alone
+    # the last page's papers were just linked, and the same address loads again: what is the last page now
+    assert "Apple pie" in client.get("/historical?nobody=1&page=2").text
     exhibit = client.get(f"/historical/person/{ben}").text
     assert "<h1>Ben Baker</h1>" in exhibit and "1900–1980 · your grandfather" in exhibit
     assert exhibit.index('id="gallery-letters"') < exhibit.index('id="gallery-home"')
@@ -414,6 +694,96 @@ def test_the_historical_pages_by_person(con, cfg):
     assert nothing.status_code == 200 and "No document is linked to them yet" in nothing.text
     assert client.get("/historical/person/99999").status_code == 404
     assert f'href="/historical/person/{ben}"' in client.get(f"/person/{ben}/papers").text
+
+
+def test_a_kind_that_is_not_on_the_list_stays(con, cfg):
+    """Kinds may be any words (an app's, an import's): the forms have it picked, or the browser would send the first."""
+    wire = paper(con, 1, "To Ada", "Arriving Sunday", "Telegram")
+    con.commit()
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    for url in (f"/historical/{wire}", f"/image/{wire}"):
+        page = client.get(url).text
+        kinds = page[page.index('<select name="kind"'):]
+        assert "<option selected>Telegram</option>" in kinds[:kinds.index("</select>")]
+
+
+def test_two_admins_each_see_their_own_family(con, cfg):
+    """What is kept for a minute for the admins isn't what people are to the one who looked first."""
+    ids = family_tree(con)
+    con.execute("""INSERT INTO event(person_id, tag, date, sort_date, place)
+                   VALUES (?, 'IMMI', '1901', '1901', 'New York')""", (ids["Ben Baker"],))
+    emma, ollie = (accounts.add(con, f"{name[:4].lower()}@example.com", ids[name], "admin")
+                   for name in ("Emma Miller", "Ollie Stranger"))
+    settings.save(con, cfg, {"accounts_enabled": True})
+    con.commit()
+    app = webapp.create_app(cfg)
+    said = []
+    for account in (emma, ollie):
+        client = TestClient(app, client=LAN, follow_redirects=False)
+        client.cookies.set(accounts.COOKIE, accounts.new_session(con, account, 30))
+        script = {"Authorization": f"Bearer {apps.make_token(con, account, 'script', 'read')}"}
+        con.commit()
+        pages = [client.get("/historical/moments/immigration").text,
+                 client.get("/api/v1/moments", headers=script).text,
+                 client.get(f"/api/v1/people/{ids['Ben Baker']}", headers=script).text]
+        assert all("Ben Baker" in page for page in pages)
+        said.append(["grandfather" in page for page in pages])
+    assert said == [[True] * 3, [False] * 3]
+
+
+def test_what_was_just_said_of_a_paper_is_found(con, cfg):
+    """Not only after the worker's next pass."""
+    letter = paper(con, 1, "A letter", "Dear Ruth")
+    historical.add_pages(con, letter, [paper(con, 2, "b", "the orchard")])
+    ada = person(con, "Ada Miller")
+    con.commit()
+    client = TestClient(webapp.create_app(cfg), client=LAN, headers=APP)
+
+    def found(text):
+        return [(p["id"], [h["n"] for h in p["hits"]]) for p in paper_search.query(con, text)]
+
+    def say(url, body):
+        assert client.post(f"/api/historical/{letter}{url}", json=body).status_code == 200
+
+    say("/pages/1/text", {"text": "The farm is sold."})
+    assert found("farm") == [(letter, [1])]
+    say("/details", {"kind": "Letter", "title": "News from Mill Road"})
+    assert found("mill road") == [(letter, [])]
+    say(f"/people/{ada}", {"yes": True})
+    assert found("Ada Miller") == [(letter, [])]
+    third = paper(con, 3, "c", "a wedding")
+    con.commit()
+    say("/pages", {"images": [third]})
+    assert found("wedding") == [(letter, [3])]
+    say("/pages/3/move", {"to": 2})
+    assert found("wedding") == [(letter, [2])]
+    say("/pages/2/take-out", {})
+    assert found("wedding") == [(third, [1])]
+
+
+def test_a_member_takes_a_page_out(con, cfg):
+    """It is linked to those the whole paper is, so that they still see it; and they are told when they won't."""
+    ada, ben = person(con, "Ada Miller"), person(con, "Ben Baker")
+    letter = paper(con, 1, "Letter", "Dear Ada")
+    pages = [photo(con, n, None, path=f"f1/scan{n:03d}.jpg") for n in (2, 3)]
+    historical.add_pages(con, letter, pages)
+    paper_cards.confirm(con, letter, ada, True)
+    paper_cards.confirm(con, letter, ben, False)
+    accounts.add(con, "admin@example.com", None, "admin")
+    account = accounts.add(con, "ada@example.com", ada)
+    settings.save(con, cfg, {"accounts_enabled": True})
+    con.commit()
+    client = TestClient(webapp.create_app(cfg), client=LAN, follow_redirects=False, headers=APP)
+    client.cookies.set(accounts.COOKIE, accounts.new_session(con, account, 30))
+    said = client.post(f"/api/historical/{letter}/pages/3/take-out", json={}).json()["message"]
+    assert said == "It is a document of its own now." and client.get(f"/historical/{pages[1]}").status_code == 200
+    assert con.execute("SELECT state FROM paper_person WHERE paper_id = ? AND person_id = ?",
+                       (pages[1], ben)).fetchone()[0] == "not"  # what was said of the whole paper holds
+    con.execute("UPDATE paper_person SET pages = '[1]' WHERE paper_id = ?", (letter,))  # known not to be on page 2
+    con.commit()
+    said = client.post(f"/api/historical/{letter}/pages/2/take-out", json={}).json()
+    assert "you don't see it" in said["message"] and said["undo"]
+    assert client.get(f"/historical/{pages[0]}").status_code == 404
 
 
 # ---- the pages people are on -----------------------------------------------------------------------------------------
@@ -465,6 +835,55 @@ def test_the_pages_people_are_on(con, cfg):
     paper_cards.make_waiting(con, ai)
     assert historical.people_on_pages(con, chapter) == {john: [1, 2]}  # Ada isn't on a page by that name
     assert {x["person_id"] for x in paper_cards.people(con, chapter)} == {john, ada}
+
+
+def test_who_people_said_is_named_goes_along_when_scans_are_put_together(con):
+    """Each scan was a paper of its own, and named the same people: a person's word holds on either, and stays when the
+    paper is summed up again; the AI's guess is made anew."""
+    ada, ben, ruth, john = (person(con, n) for n in ("Ada Miller", "Ben Baker", "Ruth Baker", "John Miller"))
+    first, second = paper(con, 1, "Letter", "A. Miller and Ben Baker"), paper(con, 2, "Scan 2", "Ruth Baker, John Miller")
+
+    def link(paper_id, pid, state):
+        con.execute("INSERT INTO paper_person(paper_id, person_id, role, state, at) VALUES (?, ?, 'named', ?, 'x')",
+                    (paper_id, pid, state))
+
+    for pid, one, two in ((ada, "suggested", "user"), (ben, "auto", "not"), (ruth, "not", "user"), (john, "user", "not")):
+        link(first, pid, one)
+        link(second, pid, two)
+    historical.add_pages(con, first, [second])
+    said = lambda: {r["person_id"]: (r["state"], r["pages"]) for r in con.execute(  # noqa: E731
+        "SELECT * FROM paper_person WHERE paper_id = ?", (first,))}
+    assert said() == {ada: ("user", "[2]"), ben: ("not", "[2]"), ruth: ("user", "[2]"), john: ("user", None)}
+    paper_cards.keep(con, first, {"people": [{"name": n, "role": "named"} for n in ("A. Miller", "Ben Baker")]}, "m")
+    assert said()[ada] == ("user", "[2]") and said()[ben] == ("not", "[2]")
+    # a page they are on is added to theirs, and one they aren't on isn't
+    third, fourth = paper(con, 3, "Scan 3", "Ada Baker"), paper(con, 4, "Scan 4", "Ada Miller")
+    link(third, ada, "not")
+    link(fourth, ada, "auto")
+    historical.add_pages(con, first, [third, fourth])
+    assert said()[ada] == ("user", "[2, 4]")
+
+
+def test_someone_added_by_hand_to_a_scan_put_with_a_paper(con, cfg):
+    """They were added to the scan: they are in the paper it is a page of, found by it, and can be taken off there."""
+    ada = person(con, "Ada Miller")
+    first, second = paper(con, 1, "Letter to Ben", "Dear brother"), paper(con, 2, "Scan 2", "Love, A.")
+    con.commit()
+    client = TestClient(webapp.create_app(cfg), client=LAN, headers=APP)
+    assert client.post(f"/api/images/{second}/people", json={"name": "Ada Miller", "name_id": ada}).status_code == 200
+    assert client.post(f"/api/historical/{first}/pages", json={"images": [second]}).status_code == 200
+    indexed(con)
+    page = client.get(f"/historical/{first}").text
+    assert 'href="#page-2">page 2</a>' in page and f"/api/images/{second}/people/{ada}/remove" in page
+    assert "Ada Miller" in page[page.index('id="page-2"'):]
+    assert [p["id"] for p in historical.for_person(con, ada)] == [first]
+    assert introductions._people_of(con, [first]) == {first: [ada]}
+    assert [p["id"] for p in paper_search.query(con, "Ada Miller")] == [first]
+    assert [p["id"] for p in paper_search.query(con, "brother", people=(ada,))] == [first]
+    # taken off there: gone from the paper, whose words are still found
+    client.post(f"/api/images/{second}/people/{ada}/remove", json={})
+    assert paper_search.query(con, "Ada Miller") == [] and historical.for_person(con, ada) == []
+    assert [p["id"] for p in paper_search.query(con, "love")] == [first]
 
 
 # ---- moments from the family history ------------------------------------------------------------------------------
@@ -524,6 +943,22 @@ def test_moments_from_the_family_history(con, cfg):
     asked, war = moments.search(found, "World War I")
     assert asked == ["service"] and [m["what"] for m in war] == ["Private, 70th Engineers"]
     assert [m["what"] for m in moments.search(found, "mill road")[1]] == ["bought the farm on Mill Road, 80 acres"]
+    # a war nobody here was in finds nobody's service, and nothing else either
+    for q in ("the Civil War", "in the Civil War", "Vietnam", "Vietnam War", "the War of 1812", "Revolutionary War",
+              "Spanish-American War", "the Mexican-American War"):
+        assert moments.search(found, q) == (["service"], []), q
+    event(joan, "IMMI", "1975", place="Hue, Vietnam")
+    event(joan, "GRAD", "1961", place="American School, Great Falls")
+    event(joan, "EVEN", "1944", "sold the farm before World War II ended", kind="Land")
+    more = moments.collect(con)
+    assert [m["place"] for m in moments.search(more, "Vietnam")[1]] == ["Hue, Vietnam"]
+    assert moments.search(more, "Spanish-American War")[1] == []
+    assert [m["year"] for m in moments.search(more, "the Great War")[1]] == [1917]  # not Great Falls
+    for q in ("WWII", "World War 2", "the second world war"):  # however either says it
+        assert [m["year"] for m in moments.search(more, q)[1]] == [1944], q
+    assert [m["year"] for m in moments.search(more, "World War II farm")[1]] == [1944]  # not the farm of 1950
+    con.execute("DELETE FROM event WHERE place LIKE '%Vietnam' OR place LIKE 'American%' OR note LIKE '%World War%'")
+    con.commit()
     assert moments.short_kin("great-great-great-grandfather") == "3× great-grandfather"
 
     # whose family: Emma's own first (her blood relatives, her cousin too); her husband Luke's, his father's crossing

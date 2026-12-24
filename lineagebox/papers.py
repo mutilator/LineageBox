@@ -11,13 +11,18 @@ Nothing in such a file is run or shown as it is: a web page's or email's markup 
 site offers the file itself only to download (web/routes/historical.py), never as a page of its own. Each is read
 with limits (MOST_BYTES, MOST_PAGES, and a zip's own sizes for Word and OpenDocument), since anyone may upload one.
 
+PDFium may be used by one thread at a time in a process, whichever PDFs they read: with two in it at once its memory is
+corrupted and the whole worker, or website, ends (or never does). So what uses it waits its turn (_alone_in_pdfium).
+
 A text file or web page with fewer than MIN_WORDS words isn't a paper (a camera's readme, a gallery's index page):
 ingest leaves it out, as it leaves out songs (NOT_A_PAPER).
 """
 import codecs
+import functools
 import io
 import re
 import textwrap
+import threading
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -51,6 +56,7 @@ MOST_PAGES = 2000       # pages of a PDF read: an abstract of title can have hun
 TEXT_PAGE = 0.6         # a PDF page with fewer letters than this per square inch of page is read as a picture
 PAGE_SIZE = (1275, 1650)  # a drawn page: a letter-size page at 150 dots an inch
 _WORD = re.compile(r"[^\W\d_]{2,}")
+_PDFIUM = threading.Lock()  # held by the one thread that is using PDFium
 
 
 class Unreadable(Exception):
@@ -117,9 +123,9 @@ def _kept(path: Path, fmt: str, why: str) -> Read:
 
 def _read_data(data: bytes, fmt: str, path: Path) -> Read:
     if fmt == "docx":
-        title, text, written = _docx(data)
+        title, text, written = _docx(_zipped(data))
     elif fmt == "odt":
-        title, text, written = _odt(data)
+        title, text, written = _odt(_zipped(data))
     elif fmt == "rtf":
         title, text, written = None, rtf_text(decode_text(data)), None
     elif fmt == "eml":
@@ -147,6 +153,17 @@ def _name_title(path: Path) -> str:
 
 # ---- the formats ---------------------------------------------------------------------------------------------------
 
+def _alone_in_pdfium(work):
+    """One at a time: everything this function does with PDFium, from opening the PDF to closing it. What it returns
+    holds nothing of PDFium's."""
+    @functools.wraps(work)
+    def waits_its_turn(*args, **kwargs):
+        with _PDFIUM:
+            return work(*args, **kwargs)
+    return waits_its_turn
+
+
+@_alone_in_pdfium
 def _pdf(path: Path) -> Read:
     try:
         import pypdfium2 as pdfium
@@ -187,10 +204,11 @@ def _open_pdf(pdfium, path: Path):
         return pdfium.PdfDocument(str(path))
     except pdfium.PdfiumError as e:
         if "password" in str(e).lower():
-            raise Unreadable("the PDF is locked with a password: its pages can't be shown or read here") from None
+            raise Unreadable("locked with a password: its pages can't be shown or read here") from None
         raise Damaged(f"the PDF can't be opened: damaged, or not a PDF ({e})") from None
 
 
+@_alone_in_pdfium
 def pdf_page(path: Path, n: int, longest: int = 2048) -> Image.Image:
     """Page n (from 1) of a PDF, drawn with its longest side about `longest` pixels. Raises Unreadable or Damaged,
     and ImportError without pypdfium2."""
@@ -209,6 +227,7 @@ def pdf_page(path: Path, n: int, longest: int = 2048) -> Image.Image:
 
 
 def render_page(page, longest: int = 2048) -> Image.Image:
+    """An open PDF's page, drawn: only for the functions above, which have PDFium to themselves."""
     width, height = page.get_size()
     scale = min(longest / max(width, height, 1), 4.0)  # a tiny page isn't blown up past 288 dots an inch
     return page.render(scale=scale).to_pil().convert("RGB")
@@ -218,6 +237,19 @@ _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
 _DC = "{http://purl.org/dc/elements/1.1/}"
 _DCTERMS = "{http://purl.org/dc/terms/}"
+
+
+def _zipped(data: bytes) -> bytes:
+    """The bytes of a Word or OpenDocument file as they are, when it is the zip it should be. One locked with a password
+    isn't damaged, and is kept to download: a Word file is then in the box that old Word files are in too (OLE), an
+    OpenDocument file a zip whose list of parts says they are encrypted."""
+    if data.startswith(bytes.fromhex("d0cf11e0a1b11ae1")):
+        raise Unreadable("locked with a password, or an old Word file: its words can't be read here. Save it in Word "
+                         "as .docx, without a password, to search it.")
+    if b"encryption-data" in (_unzip(data, "META-INF/manifest.xml") or b""):
+        raise Unreadable("locked with a password: its words can't be read here. Save it without a password to search "
+                         "it.")
+    return data
 
 
 def _unzip(data: bytes, name: str) -> bytes | None:
@@ -369,8 +401,9 @@ def decode_text(data: bytes) -> str:
 
 
 class _HtmlText(HTMLParser):
-    """A web page's words, as they read: no scripts, styles or markup."""
-    SKIP = {"script", "style", "head", "noscript", "template", "svg", "iframe", "object"}
+    """A web page's words, as they read: no scripts, styles or markup. The head isn't skipped whole: many old pages
+    never say where it ends, and all it has to show is the title, which is kept apart."""
+    SKIP = {"script", "style", "noscript", "template", "svg", "iframe", "object"}
     BLOCKS = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "table",
               "blockquote", "pre", "hr", "dd", "dt"}
 

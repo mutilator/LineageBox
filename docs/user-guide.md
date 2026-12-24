@@ -35,7 +35,8 @@ Every page is in the menu at the side, in sections:
 
 - **Add photos** (with a family account), the button at the top: photos and videos from this computer or phone.
 - **Home**.
-- **Library:** **Folders**, **Timeline**, **Map** and **Tags**, the ways to look through the photos.
+- **Library:** **Folders**, **Timeline**, **Map**, **Tags** and **Historical** (for family members, once there are
+  papers they can see), the ways to look through the photos and papers.
 - **Collections:** **Favorites**, **Albums** and **Tours**.
 - **People:** **People** and **Family**.
 - **Tidy up:** **Name faces** and **Cleanup**.
@@ -50,17 +51,17 @@ in, with Sign out, and how the site looks (below). The LineageBox logo always go
 
 ### Light or dark
 
-**Colors**, under the round button at the top right: **Automatic** follows the computer or phone (light, or dark when it is set to dark),
-**Light** and **Dark** keep that one. The choice is kept in each browser, so a phone and a computer can differ, and the
-page never flashes the other colors first. The map's popups and boxes follow it too; a picture of the family tree is
-always drawn on white.
+**Colors**, under the round button at the top right: **Automatic** follows the computer or phone (light, or dark when it
+is set to dark), **Light** and **Dark** keep that one. The choice is kept in each browser, so a phone and a computer can
+differ, and the page never flashes the other colors first. The map's popups and boxes follow it too; a picture of the
+family tree is always drawn on white.
 
 ![The round button at the top right opened: Colors (Automatic, Light, Dark) and Photo tiles (Squares or Whole photos; Small, Medium, Large)](screenshots/colors-and-tiles.png)
 
 **Photo tiles**, under Colors, sets how lists of photos look, Home's photos by the day too, in each browser the
 same way:
 
-- **Squares** (as it was): every photo in a square, cropped around the faces in it, so heads in a tall photo and the
+- **Squares** (the default): every photo in a square, cropped around the faces in it, so heads in a tall photo and the
   people at the ends of a wide one stay in sight.
 - **Whole photos**: every photo in its own shape, in rows.
 - **Small**, **Medium** and **Large**: how big the tiles are. On a phone or tablet, pinch two fingers apart over the
@@ -72,23 +73,23 @@ in this browser. Names, captions and what the family wrote stay as they were wri
 
 ### Printing
 
-A person's page and the Family page print as a page about the family: the top bar, buttons and boxes to type in are
-left out, filled-in details print as words, the folded panels (a person's files from another family tree; everyone
-by relationship) print unfolded, and dark pages print light on white. The ways to add to a person's page are left out. For a book to keep, see the family book on a
-person's page.
+A person's page and the Family page print as a page about the family: the top bar, buttons and boxes to type in are left
+out, filled-in details print as words, the folded panels (a person's files from another family tree; everyone by
+relationship) print unfolded, and dark pages print light on white. The ways to add to a person's page are left out. For
+a book to keep, see the family book on a person's page.
 
 ## People and the family tree
 
 ### Naming faces
 
-The **People** page lists everyone named, most photos first, with a box to find someone by name, group or
-relationship (**×** in it clears it). **No photos**, beside the box, picks out those no photo here shows: people in
-the family tree whose photos aren't in the library, people a reading or an import added, and names typed by mistake.
-They can be opened and edited like anyone else. **With photos** picks out the rest, and **All** shows everyone
-again. **Name faces** at its top asks about the
-faces still to name, one at a time: the face large, with the whole photo beside it (above it on a phone) and the face outlined. Recognition learns
-from the faces you name, so each answer helps it find the rest. (Of a video's faces of one person, it learns only
-from the clearest, since a video leaves several looks at the same person, some of them blurry.)
+The **People** page lists everyone named, most photos first, with a box to find someone by name, group or relationship
+(**×** in it clears it). **No photos**, beside the box, picks out those no photo here shows: people in the family tree
+whose photos aren't in the library, people a reading or an import added, and names typed by mistake. They can be opened
+and edited like anyone else. **With photos** picks out the rest, and **All** shows everyone again. **Name faces** at its
+top asks about the faces still to name, one at a time: the face large, with the whole photo beside it (above it on a
+phone) and the face outlined. Recognition learns from the faces you name, so each answer helps it find the rest. (Of a
+video's faces of one person, it learns only from the clearest, since a video leaves several looks at the same person,
+some of them blurry.)
 
 ![Name faces: a face recognized as someone, asking whether it is them, with Yes, Not them and Skip, and the face outlined on its photo](screenshots/name-faces.webp)
 
@@ -130,7 +131,7 @@ from the clearest, since a video leaves several looks at the same person, some o
   **Looks like someone** and **Recognized, to check** can say yes to every face at least 98%, 95% or 90% sure at once:
   each then counts as named by you, and recognition learns from it, so pick a bar you trust. **Undo**, in the message
   after, puts them all back.
-- A video keeps faces from a frame every 10 seconds, so strangers and crowds pile up. On its page, **Ignore the unnamed
+- A video keeps faces from many frames, so strangers and crowds pile up. On its page, **Ignore the unnamed
   faces** sets aside, for everyone, every face in it that nobody has named or set aside; named and recognized faces
   stay as they are, and **Undo** puts them back.
 - **Cleanup → Confirm faces** has the same faces as lists, for going through many at once: **Seen together** (untick
@@ -168,8 +169,8 @@ from the clearest, since a video leaves several looks at the same person, some o
   faces found**. New photos get it a little after they arrive, and **Settings → Faces** says how many are left and
   when to look at every photo again: every 6 months, every year, or only when you ask (**Look again at every photo
   now**). Looking again finds faces in photos turned since, or after an update that looks better.
-
-  Admins' **Find more photos of these people**, on People, names the faces elsewhere that clearly match.
+- Admins' **Find more photos of these people**, on People, names the faces elsewhere that clearly match. The worker
+  does it in the background, a minute or so, and the page shows what it found when it is ready.
 - A face's look can't tell anyone's age (it takes children for adults), so ages are never used to recognize anyone.
   On the page of someone with no birth date, **Born** may say between which years the photos say they were born, when
   their face looks like a young child's in some of them.
@@ -184,12 +185,17 @@ Names you give by hand always win: recognition never overwrites them.
 
 ### The family tree
 
-Enter only facts on each person's page: parents, children, siblings, partners, sex, and other
-relationships such as friends, teachers or pets. A couple can be a husband and wife, partners who share a life
-without marrying, or a boyfriend and girlfriend, and each of those can be current or former ("ex-wife",
-"ex-girlfriend"): say which when you add them, and the page shows it. Only one of them is current at a time; **mark
-former** beside a partner says they no longer are. Children belong to both of a couple whether they married or not. LineageBox works out the rest (grandparents, nieces, in-laws,
-step-family) relative to the person marked **This is me**. Those words work in search, too.
+Enter only facts on each person's page: parents, children, siblings, partners, sex, and other relationships such as
+friends, teachers or pets. Everyday words do ("mom", "kid"), and a family word that looks misspelled is asked about,
+because any other word is kept as a label, outside the tree. A couple can be a husband and wife, partners who share a
+life without marrying, or a boyfriend and girlfriend, and each of those can be current or former ("ex-wife",
+"ex-girlfriend"): say which when you add them, and the page shows it. Only one of them is current at a time; **Mark as a
+former partner**, under **⋯** on the partner's card, says they no longer are. Children belong to both of a couple
+whether they married or not. Brothers and sisters entered as such share their parents by birth: a parent entered for one
+is everyone's, unless they have others entered. A brother with a father of his own is a half-brother, and the mother
+stays everyone's. An adoptive or a foster parent is only the child's they are entered for. LineageBox works out the rest
+(grandparents, nieces, in-laws, step-family) relative to the person marked **This is me**. Those words work in search,
+too.
 
 - The **Family** page shows the family around one person, starting with you; click anyone to put them in the middle.
   **View in classic family tree style** and **A book of this family** are at the top, beside who is in the middle.
@@ -225,10 +231,10 @@ step-family) relative to the person marked **This is me**. Those words work in s
   religion, a title and the like, **What** says which. The kinds to add start with **Born**, **Died** and **Married**
   (with a partner), then list every kind from A to Z.
 - **Adopted or fostered:** add someone as an adopted son, a foster daughter, an adoptive mother and so on, or change
-  **by birth** under **⋯** on a parent's or child's card on their page. Relationships say so ("adoptive mother", "birth mother",
-  "adopted son", "foster brother"), and search finds those words. Adoption makes family as birth does (an adoptive
-  mother's mother is a grandmother, an adopted son is among the sons); a foster family is family through the foster
-  link only ("foster grandmother"). A child can have two birth parents and two adoptive ones, and foster parents
+  **by birth** under **⋯** on a parent's or child's card on their page. Relationships say so ("adoptive mother", "birth
+  mother", "adopted son", "foster brother"), and search finds those words. Adoption makes family as birth does (an
+  adoptive mother's mother is a grandmother, an adopted son is among the sons); a foster family is family through the
+  foster link only ("foster grandmother"). A child can have two birth parents and two adoptive ones, and foster parents
   besides; the tree marks adopted and foster children.
 - **Groups** hold people who aren't family: the kids' friends, family friends, a band from a concert. Groups are
   filters on the People page, and searchable. Putting someone in a group asks first whether their own family goes in
@@ -241,7 +247,7 @@ step-family) relative to the person marked **This is me**. Those words work in s
   the person or one of their life events, with where in it ("page 12, line 4", or the record's web address). One
   typed again by the same title is the same source. Family tree programs get documents and sources alike.
 - **Stories** on a person's page are recordings of the family telling about them: how they met, the farm, the war.
-  **Record a story** records with the microphone, or (on a phone) opens its recorder; pick **About** to make it a
+  **Record a story** records with the microphone, or takes a recording you pick; choose **About** to make it a
   story of one of their life events (a wedding's story shows on both partners' pages). Anyone who can see the person
   can record one, up to 30 minutes. Whisper, when it is set up, writes down what is said; whoever recorded a story,
   or an admin, can **correct** its words and title or **take it away** (Undo brings it back for a month). Someone
@@ -252,14 +258,17 @@ step-family) relative to the person marked **This is me**. Those words work in s
   (favorites first) with the family's captions; a family's book has everyone descended from that person, a few pages
   each, with a list of contents. **Print or save as a PDF** opens the browser's print window: choose **Save as PDF**
   as the printer. It is made from what you see, as the tree and photos are now.
-- **Export** (folded away at the bottom of the Family page, under **Family tree programs**) writes the tree as GEDCOM, for Ancestry, FamilySearch, MyHeritage,
-  Gramps and the like: GEDCOM 7.0, or 5.5.1 for older programs. You can include each person's portrait, cropped to
-  their face (a GEDZIP), and leave out living people's details for sharing. Life stories go as notes, adoptions as
-  adopted, sources with where in them, and the places you put on the map with their coordinates.
-- **Import** brings in a family tree: it reads a GEDCOM file and matches its people with yours, by ID, names, birth
-  years and relatives, with the AI's opinion on the unsure ones. You check every match before anything is added, and
-  nothing you entered is overwritten unless you choose the file's.
-  **To check**, at the top of the import page, lists what may be wrong, with what you can do about each:
+- **Export** (folded away at the bottom of the Family page, under **Family tree programs**) writes the tree as GEDCOM,
+  for Ancestry, FamilySearch, MyHeritage, Gramps and the like: GEDCOM 7.0, or 5.5.1 for older programs. You can include
+  each person's portrait (a GEDZIP: the whole photo, with where their face is in it), and leave out living people's
+  details and photos for sharing. Life stories go as notes, adoptions as adopted, sources with where in them, and the
+  places you put on the map with their coordinates. The documents linked to someone, or to a life event of theirs, go
+  along by their title (with portraits, their pictures too). Papers linked to nobody stay out, and so do documents and
+  photos only admins see.
+- **Import** (admins) brings in a family tree: it reads a GEDCOM file and matches its people with yours, by ID, names,
+  birth years and relatives, with the AI's opinion on the unsure ones. You check every match before anything is added,
+  and nothing you entered is overwritten unless you choose the file's. **To check**, at the top of the import page,
+  lists what may be wrong, with what you can do about each:
 
   ![To check on the import page: a match to confirm or add as new, one found through the family, and a parent the file and the catalog disagree on](screenshots/import-checks.png)
 
@@ -276,31 +285,36 @@ step-family) relative to the person marked **This is me**. Those words work in s
   - Where the file and the catalog disagree about someone matched: a birth, death, burial or cremation, a wedding or
     divorce, their sex or their name. Keep what is here, or use the file's (a name changed this way keeps the old one
     as another name). A child who would get another mother or father: keep the one here, put the file's in their
-    place, say the two are the same person, or add the file's as an adoptive or foster parent. A file saved as UTF-8 or as Unicode (UTF-16) reads as it was written; one in
-  the old ANSEL characters of some 5.5 programs loses its accents, so save it again as UTF-8 if you can. A date in a
-  year no calendar has (0000, or 9999 for "not known") is kept as the file wrote it, but gives no ages. Its sources come in cited where the tree cited them, and its places' coordinates
-  put them on the map. Its photos are looked for in your photo folders by file name: one found has the person added
-  to it (or, for a record, cites them); one not found is listed on the person's page, under **Files another family
-  tree names**, so you can copy it in.
-- **Read into the family tree** (near the foot of the Family page, above family tree programs, or on a document
-  photo's page) takes an obituary, a
+    place, say the two are the same person, or add the file's as an adoptive or foster parent.
+
+  A file saved as UTF-8 or as Unicode (UTF-16) reads as it was written; one in the old ANSEL characters of some 5.5
+  programs loses its accents, so save it again as UTF-8 if you can. A date in a year no calendar has (0000, or 9999 for
+  "not known") is kept as the file wrote it, but gives no ages. Its sources come in cited where the tree cited them, and
+  its places' coordinates put them on the map. Its photos are looked for in your photo folders by file name: one found
+  has the person added to it (or, for a record, cites them); one not found is listed on the person's page, under **Files
+  another family tree names**, so you can copy it in. A fact LineageBox has no kind for (a description, a custom fact)
+  becomes another life event, and a note joins the notes here. When it is done, the page lists where the two disagreed
+  and what of the file has no place here.
+- **Read into the family tree** (admins; near the foot of the Family page, above family tree programs, or on a
+  document photo's page) takes an obituary, a
   wedding or birth announcement, a letter or notes, pasted in or as photos, and the AI lists what it would add: new
   people, other names, life events, parents, partners. Each change is a box to tick. People already in the tree are
   found through their relatives ("his wife Kathy" is the wife the tree has, whatever her first name there), and you
   can pick someone else, add them as new or leave them out. Where the text and the tree disagree, the change is
   offered unticked, with what the tree has. Relatives the text doesn't place (grandchildren whose parents it doesn't
-  name) are listed, not added. Your ticks are kept as you click them. Once you make the ticked changes, the page shows
-  only what changed, and someone added by mistake can be removed from the tree right there; reading it again lists
-  what you left unticked once more. It needs the AI (Ollama) on; it takes a minute or two (the page shows an
-  hourglass meanwhile), and a long obituary is read in two halves.
+  name), and friends and pallbearers it names, are listed, not added. Your ticks are kept as you click them. Once you
+  make the ticked changes, the page shows only what changed, and someone added by mistake can be removed from the tree
+  right there; reading it again lists what you left unticked once more. It needs the AI (Ollama) on; it takes a minute
+  or two (the page shows an hourglass meanwhile), and a long obituary is read in two halves. If the AI stops answering,
+  photos it hasn't copied the text from yet are kept, and **Read it again** goes on with them.
 
   ![An obituary read into the tree: 1 who each person named is in the tree, 2 the changes for them, ticked, to untick any that are wrong, 3 Make the ticked changes](screenshots/read-into-tree.png)
 
-- **Remove** (under **Edit** at the top of a person's page, for admins) takes someone out of the catalog: added by mistake, or a
-  name you don't want any more. Every face named as them loses the name and goes back to the unnamed faces
+- **Remove** (under **Edit** at the top of a person's page, for admins) takes someone out of the catalog: added by
+  mistake, or a name you don't want any more. Every face named as them loses the name and goes back to the unnamed faces
   (Cleanup → Confirm faces), where it can be grouped, recognized or named as whoever it is; their family links, life
-  events and other names go with them. Someone with an account stays until the account is removed. For a few faces
-  named wrongly, use **Check faces**; for someone here twice under two names, **Merge**.
+  events and other names go with them. Someone with an account stays until the account is removed. For a few faces named
+  wrongly, use **Check faces**; for someone here twice under two names, **Merge**.
 
 ### A person's page
 
@@ -316,7 +330,9 @@ Each person's page tells their life, and asks for what it lacks:
   name as family tree programs get it, their other names, groups and sex, in words, with how many photos they're in.
   **✎ Edit**, under them, shows the boxes to change all of that in their place, and to rename them; for admins, to
   merge them into someone else or remove them too. Their keys (`b` birth date, `n` rename and so on) open it.
-  **Done** closes it.
+  Each row has its own **Save**. **Close** puts the boxes away, and says first if something typed isn't saved. A birth
+  name added under **Other names** makes the name they go by their married name, or one they are also known as, unless
+  you have said what kind it is.
 - **Their portrait**, beside it: click it (or **Choose the portrait**) to pick, from the faces named as them, the one
   People, the Family page, the tree and exports show: their clearest faces, or a year's. On any photo of them, **☆
   portrait** beside their name makes that face it. Until you choose one, it is their clearest named face.
@@ -373,9 +389,11 @@ The bell at the top of every page counts what happened since you last looked, an
   or you said you don't know them);
 - new photos of your family, once the worker has looked for the faces in them (with a few of them; the line opens
   all of them). A member is told only of photos they can see; their own uploads aren't news to them;
+- new documents of your family's history in **Historical**, once they have been read (not ones you uploaded);
 - words someone wrote under a photo you uploaded, are in, or wrote on before.
 
-Admins also see **alerts**, which are on the Status page too: files the check found damaged, a disk nearly full
+Admins also see **alerts**, which are on the Status page too: photos that look like private papers, files the check
+found damaged, a disk nearly full
 (again each week while it stays so), a service with a problem (the AI's model missing, describing or transcribing
 failing, videos that can't be converted, a backup that failed), Ollama not answering for three days, and a newer
 version of LineageBox.
@@ -393,9 +411,10 @@ store: in Chrome on Android, the menu → **Install app** (or **Add to Home scre
 and icons are kept on the phone. Pages and photos are always fetched from LineageBox, so signing out, or an account
 switched off, works as it always has; with no connection, a page says LineageBox can't be reached.
 
-On Android, once installed, LineageBox is in the gallery's **Share** menu: pick photos or videos, share them to
-LineageBox, and Upload opens and sends them into your uploads folder. A photo shared again is kept once (Upload
-says it is already here). Over plain http at home nothing of this is offered, and every page works as before.
+On Android, once installed, and with family accounts, LineageBox is in the gallery's **Share** menu: pick photos or
+videos, share them to LineageBox, and Upload opens and sends them into your uploads folder. A photo shared again is kept
+once (Upload says it is already here). Over plain http at home nothing of this is offered, and every page works as
+before.
 
 ### Photo frames and TVs
 
@@ -429,20 +448,22 @@ The search box at the top matches:
 - people's names, including other names such as maiden names and nicknames;
 - relationship words, worked out from the family tree: "nephews 2024", "grandma";
 - places and events read from folder names, and the folder names themselves;
-- dates: "2012", "june 2012", "summer";
+- dates: "2012", "june 2012", "summer", or a day as you would write it: "April 19, 2025", "4/19/2025";
 - what is said in videos and sound recordings, and the text of documents read into the family tree (an obituary, a
   letter);
 - the stories recorded on a photo: their titles, and what is said in them, which count like comments. Search for
   "recording" to find the sound recordings (cassettes, voice memos).
 
 Every word must match. The last one may be the start of a word, so "birthd" already finds birthdays. Examples:
-"goat", "emma zoo 2012", "christmas tree", "happy birthday". Results also list the people whose names match.
+"goat", "emma zoo 2012", "christmas tree", "happy birthday". Results also list the people whose names match. Of a
+group of similar shots, search shows one, found by the tags, people and words given to any of them.
 
-Search also finds photos by what the words mean, not only the words themselves: "kids sledding" finds a photo
-described as "children on a snowy hill", and "a pup by the seaside" a dog on the beach. Photos found both ways come
-first, then the best of each mix. Names, family words and years still have to be in the photo: "emma sledding" finds
-only Emma's. This needs the AI's computer to be on (Ollama, with the model for search by meaning: [Ollama](ollama.md#search-by-meaning));
-while it is off, search finds words alone, as it always did, and nothing waits for it.
+Search also finds photos by what the words mean, not only the words themselves: "kids sledding" finds a photo described
+as "children on a snowy hill", and "a pup by the seaside" a dog on the beach. Photos found both ways come first, then
+the best of each mix. Names, family words and years still have to be in the photo: "emma sledding" finds only Emma's.
+This needs the AI's computer to be on (Ollama, with the model for search by meaning:
+[Ollama](ollama.md#search-by-meaning)); while it is off, search finds words alone, as it always did, and nothing waits
+for it.
 
 As you type, a list under the box offers the people, family words ("cousins"), places, tags and years that fit. Pick
 one with a click or a tap (or ↓ ↑ and Enter): a tag or a family word goes into the search, and a person, a place or a
@@ -467,32 +488,37 @@ else, finds only the photos they can see, and suggests only the people, places a
 
 ### Browsing
 
-- **Home** starts with a row of memories: photos from this week in earlier years ("5 years ago"), tours worth
-  making (a birthday coming up, someone through the years, a holiday) and a few of your own tours. One opens like a
-  tour, and **Keep as a tour** saves it. Each person's memories are kept for them and shown at once; new ones come
-  each day (an admin can choose minutes, hours, days or weeks on **Settings → Browsing**) and when you have new
-  photos to see (at most once an hour), and they are there the next time you open Home. Below come faces someone
-  asked about, what others shared with you, then the newest photos by the day they were taken (Yesterday, Tuesday,
-  then by month), older photos added lately, and your own uploads. A relative with a family account sees the newest photos of
-  themselves and their closest family (parents, partner, brothers and sisters, children, and the partners they once
-  had) first, however long ago they were taken, with **Show older photos of your family** to go further back, and
-  then the rest. A row of buttons above them opens the memories and newest photos of one person: the first is their
-  own, with only photos of them, then one for each of their closest family. A former husband, wife, boyfriend or
-  girlfriend is one of them, since those years of photos are the family's too; the last button, **Hide former
-  partners**, leaves them out for whoever would rather not see them (this browser remembers, and **Show former
-  partners** brings them back). There, under the memories, **Through the years** plays their face a year
-  at a time; click it to watch the whole of it (see A person's page). Anyone who is someone in the tree has these buttons, admins too
-  (without family accounts, the person marked with **This is me**), though an admin's Home doesn't put their
-  family's photos first. With a family account, admin or not, their memories start
-  with their family's biggest days of photos and the latest, each named by a life event on those days, the event
-  its folder is named for, or what its photos show (a wedding, Christmas). Admins also see how full the disk is, and
-  on a new LineageBox, [the first steps](#the-first-steps) until they are done.
+- **Home** starts with a row of memories: photos from this week in earlier years ("5 years ago"), tours worth making (a
+  birthday coming up, someone through the years, a holiday) and a few of your own tours. One opens like a tour, and
+  **Keep as a tour** saves it. Each person's memories are kept for them and shown at once; new ones come each day (an
+  admin can choose minutes, hours, days or weeks on **Settings → Browsing**) and when you have new photos to see (at
+  most once an hour), and they are there the next time you open Home. Below come faces someone asked about, what others
+  shared with you, then the newest photos by the day they were taken (Yesterday, Tuesday, then by month), older photos
+  added lately, and your own uploads. A relative with a family account sees the newest photos of themselves and their
+  closest family (parents, partner, brothers and sisters, children, and the partners they once had) first, however long
+  ago they were taken, with **Show older photos of your family** to go further back, and then the rest. A row of buttons
+  above them opens the memories and newest photos of one person: the first is their own, with only photos of them, then
+  one for each of their closest family. A former husband, wife, boyfriend or girlfriend is one of them, since those
+  years of photos are the family's too; the last button, **Hide former partners**, leaves them out for whoever would
+  rather not see them (this browser remembers, and **Show former partners** brings them back). There, under the
+  memories, **Through the years** plays their face a year at a time; click it to watch the whole of it (see A person's
+  page). Anyone who is someone in the tree has these buttons, admins too (without family accounts, the person marked
+  with **This is me**), though an admin's Home doesn't put their family's photos first. With a family account, admin or
+  not, their memories start with their family's biggest days of photos and the latest, each named by a life event on
+  those days, the event its folder is named for, or what its photos show (a wedding, Christmas). Admins also see how
+  full the disk is, and on a new LineageBox, [the first steps](#the-first-steps) until they are done.
 - **Folders** shows the watched folders as they are on disk. A photo with copies in several folders shows in each.
   At the top of a folder, **Sharing and removing** shares it with family accounts or moves the whole folder to
   Removed (for a family member: a folder of their own uploads). For an admin, **What this folder means** shows what
   its name was read as (a place, an occasion, a date, names) and corrects it: every photo in it and below takes that
   on, so one misread folder name can be put right for all of them at once. A correction is never read again by the AI
-  (**Read the name again** gives it back), and Recent changes can undo it.
+  (**Read the name again** gives it back), and Recent changes can undo it. Renaming or moving a folder on the share
+  keeps what was set for it: this, its place on the map, whom it is shared with, and that it is hidden.
+
+  A photo you edit in another program and save under its own name keeps its names, date, tags, comments and albums, as
+  long as it is still the same picture: turned, brighter, smaller, or with something written into it, but not cropped.
+  Another picture saved under that name, such as the next shot of a group or the next scan of the same form, is a photo
+  of its own, and so is one that is edited and renamed at the same time.
 
   ![What this folder means, open on a folder's page: its place, occasion, date and names as its name was read, each a box to put right](screenshots/folder-meaning.png)
 
@@ -501,14 +527,16 @@ else, finds only the photos they can see, and suggests only the people, places a
   and quiet months stand out. Click a year to see its photos. Point at it, or press **Events** beside it, to see its
   events: its biggest days of photos, named by what they were (a wedding, a birthday, the event a folder is named for)
   or by their dates. Click one to see its photos.
-- **Map** shows where photos were taken, from their GPS or from a place in their folder's name, along with family
-  events that have a place. A slider with two ends picks the years shown, from one to the other; a year's bar picks
-  that year alone, and shift-clicking another takes in the years between. Photos with GPS are named after the nearest
-  town (Springfield, near Springfield, or 60 km from it), from a list of towns that comes with LineageBox, so nothing
-  is looked up online for them. See [Putting photos on the map](#putting-photos-on-the-map) for photos with no place.
-  **How the map works**, beside its name, says how to read it. The box at the map's top right says what each color
-  is and turns each on or off (photos by where their place came from, family events, journeys); on a phone it is
-  folded into **Layers**, to leave the map room.
+- **Map** shows where photos were taken, from their GPS or from a place in their folder's name, along with family events
+  that have a place. Places named in folders and life events show once an admin turns on **Settings → Map → Find the
+  places in folder names and life events on the map, with OpenStreetMap** (off to begin with; it sends the place names
+  to OpenStreetMap). Places that came with coordinates in an imported family tree show without it. A slider with two
+  ends picks the years shown, from one to the other; a year's bar picks that year alone, and shift-clicking another
+  takes in the years between. Photos with GPS are named after the nearest town (Springfield, near Springfield, or 60 km
+  from it), from a list of towns that comes with LineageBox, so nothing is looked up online for them. See [Putting
+  photos on the map](#putting-photos-on-the-map) for photos with no place. **How the map works**, beside its name, says
+  how to read it. The box at the map's top right says what each color is and turns each on or off (photos by where their
+  place came from, family events, journeys); on a phone it is folded into **Layers**, to leave the map room.
 - **Tags** lists every keyword the AI or you have given, with photo counts and a filter box. A tag's page shows its
   photos and the tags most often given with it. For admins, **Rename, merge or remove this tag** on a tag's page
   changes it across the whole library:
@@ -562,10 +590,13 @@ opens the photo, and ↗ still opens it in a new tab. On a phone or tablet, hold
   write it (**+ Add a caption**) or change it, and it shows above the AI's description, in search and on the photo's
   slide in a tour.
   **Comments** go under it ("I remember this day"); whoever wrote one, or an admin, can change it or take it away.
+  What you typed and didn't send yet, here or on a person's or a paper's page, is still there when another change loads
+  the page again or you come back to it, marked **Not saved yet**: in that browser tab, for a day, or until you sign out.
 - **♡** at the top (or **h**) makes the photo one of your favorites: tours pick it before others like it, and
   memories show it. **Albums**, near the foot, lists the albums it is in and adds it to one.
-- The side panel lists every copy of the file, with download and **Copy network path** (paste it into File
-  Explorer's address bar; set the paths under **Settings → On the network**). When the family has given the photo
+- For admins, the side panel lists every copy of the file, with download and **Copy network path** (paste it into
+  File Explorer's address bar; set the paths under **Settings → On the network**). Family members get **Download the
+  original**. When the family has given the photo
   names, a caption, tags, a date or a place, **its sidecar (.xmp)** beside a download is a small file with them, for
   other photo programs: keep it next to the photo, with the same name plus .xmp ([other photo
   programs](#other-photo-programs)).
@@ -580,26 +611,28 @@ opens the photo, and ↗ still opens it in a new tab. On a phone or tablet, hold
 - **Someone else here?** adds a person whose face wasn't found.
 - **Look for faces again** looks more closely, for small faces in group photos.
 - **Describe again…**, under the AI's description, has the AI look at the photo again and write a new description. The
-  worker does it soon, or in the hours the AI may work (**Settings → Schedule**); Status shows how many are waiting.
-  The caption, and the tags people gave or took off, stay as they are. Admins may name another AI model in the box
-  beside it, from those Ollama has, to try a better one on a photo the usual one got wrong ([Ollama](ollama.md#describing-again)).
-  Sound recordings ticked with photos are left out: the AI has nothing to look at in them. Many photos asked for at
-  once are described a little each time the worker looks at the library, before any others.
+  worker does it soon, or in the hours the AI may work (**Settings → Schedule**); Status shows how many are waiting. The
+  caption, and the tags people gave or took off, stay as they are. Admins may name another AI model in the box beside
+  it, from those Ollama has, to try a better one on a photo the usual one got wrong
+  ([Ollama](ollama.md#describing-again)). Sound recordings ticked with photos are left out: the AI has nothing to look
+  at in them. Many photos asked for at once are described a little each time the worker looks at the library, before any
+  others.
 - **More like this**, under the similar photos, shows the photos whose descriptions are closest to this one's, from
   other days as much as there are (with search by meaning on).
-- **Remove photo** and **Remove this copy** move files to the Removed folder.
-- **Stories:** under the comments, **Record a story** records what you remember about the photo, in your own words.
-  On a phone the button opens its own recorder; on a computer the page records with the microphone, but only when the
-  site is opened by its secure (https) address (at home over plain http, use the computer's own recorder and pick
-  the file). Listen to it, then **Keep this story**; it can be up to 30 minutes. Anyone who can see the photo can
-  record one. Whisper, when it is set up, writes down what is said, and search finds the photo by it. Whoever
-  recorded a story, or an admin, can correct its words or take it away (**Undo** brings it back).
+- **Remove photo** and **Remove this copy** move files to the Removed folder, and say so at the foot of the page.
+- **Stories:** under the comments, **Record a story** records what you remember about the photo, in your own words. Over
+  the site's secure (https) address the page records with the microphone (**● Record**), on phones and computers alike.
+  Over plain http, use **Or pick a recording**: on a phone it opens the phone's recorder; on a computer, record with its
+  own recorder and pick the file. Listen to it, then **Keep this story**; it can be up to 30 minutes. Anyone who can see
+  the photo can record one. Whisper, when it is set up, writes down what is said, and search finds the photo by it.
+  Whoever recorded a story, or an admin, can correct its words or take it away (**Undo** brings it back).
 - **Videos** play on the page. Under the player, **Said in the video** lists what was said, each line a link to its
   moment; **fix** beside a line puts right a word Whisper misheard (leave it empty to take out a line nobody said).
-  Corrections are kept, searched, and never written over when the video is transcribed again; **as Whisper heard
-  it** puts a line back. A long video (a digitized tape) lists its **chapters**: where each recording on the tape
-  starts, or the picture changes completely, each with a picture and the first words said in it. Click one to go
-  there. Long videos get more frames too: one every 10 seconds for the first 20, then one a minute.
+  Corrections are kept, searched, and never written over when the video is transcribed again; **as first heard**, in the
+  fix box of a corrected line, puts it back. A long video (a digitized tape) lists its **chapters**: where each
+  recording on the tape starts, or the picture changes completely, each with a picture and the first words said in it.
+  Click one to go there. A video gets more frames the longer it is, spread evenly over it: one for about every 10
+  seconds of a clip of up to three minutes or so, about 80 for an hour-long tape, 120 at most.
 - **Sound recordings** (a cassette digitized to MP3, a phone's voice memo) are in the folders and lists like photos,
   marked 🎙 with their length, with a picture of their sound wave. Their page plays them, and shows what is said in
   them as for a video. **Whose voices are these?** adds the people speaking. A song from an album (tagged with its
@@ -614,13 +647,13 @@ opens the photo, and ↗ still opens it in a new tab. On a phone or tablet, hold
 
 ### Putting photos on the map
 
-A photo with no place (or the wrong one) is put on the map from its page: **Details → Put it on the map** opens the
-map with a box above it. Click where it was taken, or find it in **Find a place**, then drag the pin to the very spot
-and press **Save this place**. **Undo** in the message that shows takes it back, and Cleanup →
-Recent changes keeps it. Anyone who can see a photo can place it; admins can also place a whole folder, from **Put it
-on the map** at the top of the folder's page: its photos, and those of the folders in it, without a place of their
-own, are then shown there. From the keyboard, move the map with the arrow keys (+ and − zoom) and press **Pin the
-middle of the map**.
+A photo with no place (or the wrong one) is put on the map from its page: **Details → Put it on the map** opens the map
+with a box above it. Click where it was taken, or find it in **Find a place**, then drag the pin to the very spot and
+press **Save this place**. **Undo** in the message that shows takes it back; admins also find it later under Cleanup →
+Recent changes. Anyone who can see a photo can place it; admins can also place a whole folder, from **Put it on the
+map** at the top of the folder's page: its photos, and those of the folders in it, without a place of their own, are
+then shown there. From the keyboard, move the map with the arrow keys (+ and − zoom) and press **Pin the middle of the
+map**.
 
 **Find a place** takes:
 - **A town**, from the list that comes with LineageBox (towns of over 5,000 people): type the start of its name and
@@ -656,7 +689,8 @@ search's photos in one go; on an album, **Select photos** and then **Select all*
 over a place one of them was given before, so it is also the way to put a batch right.
 
 Which place a photo shows: one put there by hand wins (a phone's GPS can be wrong), then the camera's GPS, then the
-nearest folder, up from its own, that is placed by hand or whose name gives a place. Places put there by hand go into
+nearest folder, up from its own, that is placed by hand or whose name gives a place (a name's place only once
+it has been looked up: see **Map** under [Browsing](#browsing)). Places put there by hand go into
 the photo's XMP sidecar, when those are on ([other photo programs](#other-photo-programs)), and into the file itself
 only when an admin asks on its page; a folder's, only for its photos the camera gave no position.
 
@@ -714,16 +748,18 @@ Put them in the photo folders, or upload them on **Add photos**:
   collection, and Reorganize folders leaves them where they are. 300 dots an inch in grayscale or color lets the AI
   read faint ink and handwriting; black and white loses them. The AI finds the documents among the photos (it says
   which are letters or certificates rather than screenshots), and copies out each page's words.
-- **Files.** PDFs (scanned or typed, any number of pages), Word (.docx) and OpenDocument (.odt) files, RTF, plain
+- **Files.** PDFs (scanned or typed, up to the first 2,000 pages), Word (.docx) and OpenDocument (.odt) files, RTF, plain
   text and emails (.eml) are read for their own words; a saved web page too, from the photo folders. An old Word
-  file (.doc), WordPerfect, Works, Outlook's .msg and Apple Pages files are kept to download, but their words can't
-  be read here: save them as .docx or PDF to have them searched. A text file with too few words to be a paper (a
-  camera's readme) is left out.
+  file (.doc), WordPerfect, Works, Outlook's .msg and Apple Pages files, and files locked with a password, are kept to
+  download, but their words can't be read here: save them as .docx or PDF, without a password, to have them searched.
+  Files other than PDFs that are over 200 MB are kept but not read. A text file with too few words to be a paper
+  (a camera's readme) is left out.
 
 A letter scanned one page at a time is a document of several pages once its pages are put together: open its first
 page, and under **Add pages** tick the scans that follow it in its folder. On a page, ↑ and ↓ move it, and **Take
 this page out** makes it a document of its own again. A photo the AI took for a document that isn't one: open it
-(**Open as a photo**) and say **Not a document**; one it missed: **Is this a document?** on its photo page.
+(**Open as a photo**) and say **Not a document**; one it missed: **Is this a document?** on its photo page. Moving a
+document to Removed takes all its pages, and restoring it brings them all back.
 
 ### Reading a paper
 
@@ -774,10 +810,12 @@ and what is found comes in below anything set in LineageBox, which it never chan
 - **keywords** become tags (one taken off here stays off), and a keyword that is someone's name adds them to the photo;
 - **captions**, unless the photo has one here (cameras' own words, like "OLYMPUS DIGITAL CAMERA", are left out; a
   longer one than a caption here may be keeps its first 2,000 characters);
-- **dates**, for photos dated only by their file's time, a folder or a file name; and **places**, for photos without
+- **dates**, for photos dated only by their file's time, a folder or a file name (the day a file was made, which for an
+  old print is the day it was scanned, only for those dated by their file's time); and **places**, for photos without
   GPS;
 - **Google Takeout's** files beside the photos (IMG_1234.JPG.json or IMG_1234.JPG.supplemental-metadata.json): when a
-  photo was taken, where, its description and the people Google Photos named in it.
+  photo was taken, where, its description and the people Google Photos named in it. Its date is taken only for photos
+  dated by their file's time or a folder: a date in the file's name is kept.
 
 **Settings → Other photo programs** turns it on or off (**Bring in the names, tags, captions, dates and places other
 apps left with the photos**) and counts what came in.
@@ -788,14 +826,15 @@ IMG_1234.JPG): names on faces (as boxes, the way digiKam, Lightroom and Picasa m
 tags given by hand, a date set by hand and a place put on the map by hand. Names recognition guessed and nobody
 confirmed, and the AI's words, are left out. digiKam, darktable, ExifTool and Lightroom (for raw files) read them. The
 worker keeps them up to date as names and captions change, and takes LineageBox's away from a photo that has nothing
-left to say. A file of that name another program made is left alone, and so is one of LineageBox's that another
-program has written into since (darktable and digiKam add their own work to the sidecar they find). Cleanup moves a
-photo's sidecar with it to the Removed folder and back. Photos downloaded as a zip, and Download everything, carry the same sidecars whether this is
-on or not.
+left to say. A file of that name another program made is left alone, and so is one of LineageBox's that another program
+has written into since (darktable and digiKam add their own work to the sidecar they find). Cleanup moves a photo's
+sidecar with it to the Removed folder and back. Photos downloaded as a zip, and Download everything, carry the same
+sidecars whether this is on or not.
 
 ## Dates
 
-LineageBox dates each photo from its camera date, else its folder's name, else its file name, else the file's time.
+LineageBox dates each photo from its camera date, else its file name, else its folder's name, else the file's time
+(a folder's date replaces only a file's time).
 **Status → Where dates come from** lists the photos dated by file time, which may be in the wrong year.
 
 To fix a wrong date (a scan dated by its folder, a camera with its clock wrong), set it under **Taken** on the photo's
@@ -811,9 +850,10 @@ The photo is placed in the middle of that span, and searches find it under every
 automatic date** goes back. To date many photos at once (a roll of film), use **Select photos**.
 
 A photo dated only by its file's time or its folder may show **Probably …** under Taken: `June 2012` when the photos
-beside it in its folder were all taken that month, `about 2012` when within a couple of years, or the years who is in
-it allows (nobody is in a photo from before they were born, or after they died). **Why?** says how it was worked out, and **Use it** dates
-the photo that way, as if you had typed it. Otherwise it may say **Not before 2014**, from who is in it.
+beside it in its folder were all taken that month, `about 2012` when within a couple of years, or the years who is in it
+allows (nobody is in a photo from before they were born, or after they died). **Why?** says how it was worked out, and
+**Use it** dates the photo that way, as if you had typed it. Otherwise it may say **Not before 2014**, from who is in
+it.
 
 An edited, resized or scanned copy that lost its camera date takes the date of the photo it is a copy of (its
 near-duplicate), shown as "camera date of a copy". A date set by hand always stays.
@@ -836,14 +876,17 @@ time, with the time its clock gave each; ⚠ marks a photo with someone named in
 
 The panel of a photo put right also starts or ends the wrong dates at it, forgets a date you gave, or puts them all
 back. Photos of that camera read later are moved the same way, dates set by hand stay, and **Recent changes** can undo
-each change (photos of the camera read since go back too).
+each change (photos of the camera read since go back too). With **every photo after it**, a photo read later that would
+end up in the future shows that the clock was set right again: the photos from that one on keep the camera's dates, and
+the page says so, with a button to end the wrong dates there.
 
 **Scans:** a scanner, or a phone's scanning app, dates what it scans by the day it was scanned, so a letter from 1952
 scanned this year is dated this year. **Cleanup → Suggested dates** lists them in three tabs:
 
-- **Documents:** photos marked as a document on their page, or that the AI describes as one, that were scanned, plus
-  documents with no date at all but their file's time. A document dated by its folder is left alone: someone named
-  that folder.
+- **Documents:** every photo marked as a document on its page, whatever date the camera or the folder gave it, and
+  those the AI describes as one that were scanned or have no date but their file's time. One the AI found that is dated
+  by its folder, and isn't a scan, is left alone: someone named that folder. A date set by hand takes a document off
+  the list.
 - **Scanned photos:** old prints scanned the same way.
 - **Looks too young:** other photos where someone named looks as they did as a child while the photo's date makes
   them 18 or older: an old print photographed with a phone, a copy dated the day it was made. A face looks like their
@@ -855,7 +898,8 @@ A scan is known by its scanner (its camera name, such as an HP ScanJet or Epson 
 of its folder or file (ScannedPhotos, CamScanner, Scan_0001). Under each, what can tell its real date, best first:
 
 - a date written on it: the AI reads each scan on the list once, in the hours it describes photos (documents first),
-  and **Read the date on it** asks now;
+  and **Read the date on it** asks now. A year may have two digits: "JUL 63" on a print's border is July 1963. Words
+  it read that give no date with a year are shown too;
 - a date the AI's description saw on it;
 - the family tree: a document cited for someone's life event takes its date, and a marriage certificate, birth or
   death certificate, obituary or diploma of someone takes the date of that event;
@@ -876,26 +920,28 @@ Removed folder, as on its own page; a family member has **Suggest removing it** 
 front, as JPEG or TIFF: `Photo_0001_b.jpg` beside `Photo_0001_a.jpg` (touched up) and `Photo_0001.jpg` (as scanned,
 when the originals are kept). With **Settings → Folders → Backs of prints** on, the AI reads what is written on each
 back, in the hours it describes photos, with the model for reading documents. A date written there is given to its
-photo, as if you had typed it on the photo's page, and written into its file (EXIF and XMP). A date someone set by hand
-stays, unless you give the photo another on Cleanup. It reads dates as people write them on prints: `2-19-77`, `11-89`, `1987`, `1989-90`, `summer 87`,
-`4th of July wk 1989`, and the date a photo lab printed on an APS print (`01/APR/1 03:21`). The writing is often
-upside down or sideways, so the AI looks at it each way up. **Cleanup → Backs of prints** lists what it read, one back
-at a time. Each has a box with the date read on the back, or the photo's own date when none was read. Put it right if
-it is wrong, and press **Apply date and remove back**: the photo gets the date, in its file too (a date left as it was
-changes nothing), and the back goes to the Removed folder. Untick **Remove the back** to keep it: the button then says
-**Apply date**. When the date read on the back is wrong and the photo's own date is right, press **Ignore date read**
-(**Ignore date read and remove back** while the tick is on): a date set by hand stays, and a date the back gave the
-photo goes back to its own. Either way the back leaves the list, and Recent changes can undo the date. The backs are in
-three tabs:
+photo, as if you had typed it on the photo's page, and written into its file (EXIF and XMP). A date someone set by
+hand stays, unless you give the photo another on Cleanup. It reads dates as people write them on prints: `2-19-77`,
+`11-89`, `1987`, `1989-90`, `summer 87`, `4th of July wk 1989`, `about 1950`, and the date a photo lab printed
+(`01/APR/1 03:21`, `2004/07/12`). A day and month with no year (`June 12`, `5-24`) dates nothing: `'12` with an
+apostrophe is a year. The writing is often upside down or sideways, so the AI looks at it each way up. **Cleanup →
+Backs of prints** lists what it read, one back at a time. Each has a box with the date read on the back, or the
+photo's own date when none was read. Put it right if it is wrong, and press **Apply date and remove back**: the photo
+gets the date, in its file too (a date left as it was changes nothing), and the back goes to the Removed folder.
+Untick **Remove the back** to keep it: the button then says **Apply date**. When the date read on the back is wrong
+and the photo's own date is right, press **Ignore date read** (**Ignore date read and remove back** while the tick is
+on): a date set by hand stays, and a date the back gave the photo goes back to its own, in its file too. Either way
+the back leaves the list, and Recent changes can undo the date. The backs are in three tabs:
 
 - **Only a date:** backs with nothing on them but the date.
-- **More written:** backs with a name, a place or other words besides the date. They are always kept, so these have
-  only **Apply date**.
+- **More written:** backs with a name, a place or other words besides the date, or writing that no date with its year
+  could be read from. They are always kept, so these have only **Apply date**.
 - **Nothing written:** backs with nothing written by hand, or only a photo lab's numbers.
 
-What a back says shows under **On its back** on its photo's page, also after the back is removed. Leave the setting off
-when photos named `_a` and `_b` in your folders aren't fronts and backs. Of the models tried on real backs,
-`qwen3.5` read the most dates right: 69 of 71, where `ministral-3` read 58 ([Choosing an AI model](models.md)).
+What a back says shows under **On its back** on its photo's page, also after the back is removed; a back you hide from
+family members says nothing to them there. Leave the setting off when photos named `_a` and `_b` in your folders
+aren't fronts and backs. Of the models tried on real backs, `qwen3.5` read the most dates right: 69 of 71, where
+`ministral-3` read 58 ([Choosing an AI model](models.md)).
 
 ## Working on many photos at once
 
@@ -904,7 +950,7 @@ album, a person's page (above their life by age) or a Status list, ticks photos:
 Space. Hold **Shift** and click another photo to tick every photo between the two. Ticks stay as more of the list
 loads and on its other pages, until the photos are moved away or you press **Clear**; the bar says how many are
 ticked, and how many of them aren't on the screen. **Select all** ticks the whole list, also the photos further down.
-Then, all at once:
+Then, all at once (on a phone, **Do something with them** opens these over the photos):
 
 - tag them, or take a tag off;
 - add someone to them;
@@ -914,7 +960,8 @@ Then, all at once:
 - add them to an album (type its name; a new name makes a new album), or, on an album of your own, take them out of
   it;
 - have the AI describe them again (an admin may name the model in the box beside it);
-- move them to Removed. On a folder's page that takes only their files in that folder; copies elsewhere stay;
+- move them to Removed. On a folder's page that takes only their files in that folder; copies elsewhere stay. A
+  family member suggests them for removal instead, except on a folder of their own uploads;
 - download their originals as one zip (**Download**).
 
 ![Select photos: a click ticks one, Shift and a click ticks those between, and the bar at the foot dates them all at once](screenshots/select-photos.webp)
@@ -944,7 +991,8 @@ photos: with more ticked, the bar says so, and nothing is done to only some of t
   it is turned on again. The same music plays behind albums, favorites and Through the years.
 - **♪ Music**, beside Play, lists the music: LineageBox comes with a few tracks, and **Add** puts in your own (MP3,
   M4A, Ogg, WAV or FLAC). Your own tracks play behind your own slideshows, with LineageBox's unless you choose
-  **Don't play them**. An admin can have a track play behind everyone's slideshows (**For everyone**).
+  **Don't play them**. An admin can have a track play behind everyone's slideshows (**For everyone**); it stays when
+  their account is removed, while anyone's own tracks go with their account.
 - **Save as a video** makes the slideshow into one video file (an MP4, 1280 × 720) to send to someone or play on a TV,
   with the music under it, round again as often as it takes (untick **with music** for none).
   The worker makes it in a few minutes; the page says how far it has got and offers **Download the video** when it
@@ -960,7 +1008,8 @@ reunion, a trip. Tours pick their photos by rules and change as photos are added
 it. They are listed on **Albums** (under Tours).
 
 - **Make one** on Albums by its name, or tick photos on any page of photos (a folder, a year, a search, a person) and
-  type an album's name under **Add to an album** in the bar at the foot: a name you have no album of makes a new one.
+  type an album's name under **Add to an album** in the bar at the foot: a name you have no album of makes a new one
+  (an admin with none adds to a relative's album of that name if there is one, and the message says whose it is).
   A photo's page adds it too, under **Albums**, which also lists the albums it is in.
 - In your own album, drag the photos into order (on a phone or tablet, rest a finger on a photo a moment, then drag
   it; or use ↑ and ↓, also with the keyboard). Held near the top or bottom of the window, a photo scrolls the page,
@@ -1094,7 +1143,8 @@ you say otherwise.
 
 The **Cleanup** page lists what could go. Nothing is removed until you pick it, and removed files go to a Removed folder
 next to their watched folder, keeping their folder path. **Removed** restores a whole cleanup step at once, or a single
-photo from its page. **Empty the Removed folder** is the only thing in LineageBox that deletes files. You can also
+photo from its page. **Empty the Removed folder** is the only thing in LineageBox that deletes your photos and
+videos (Reorganize folders, under [Settings](#settings), can also delete other programs' junk files). You can also
 delete files from a Removed folder yourself, over the share: the worker notices on its next check and forgets them, so
 the storage on Status stops counting the room they took and they are no longer offered to be put back.
 
@@ -1115,9 +1165,10 @@ with them, to hide or keep as they choose.
   share or photo frame. Whoever uploaded one still sees it, and admins do. **Fine to show** stops listing those that
   aren't private. **Undo**, or Recent changes, puts either back; a hidden photo's page has **Show to family members
   again**.
-- **Move to Removed** takes the ticked photos out of the library, to the Removed folder, as on the other Cleanup
-  lists: those you don't want to keep at all. An admin can put them back from **Removed** until it is emptied. A
-  family member moves the photos they uploaded there too, and suggests removing the others.
+- **Move to Removed** (admins) takes the ticked photos out of the library, to the Removed folder, as on the other
+  Cleanup lists: those you don't want to keep at all. An admin can put them back from **Removed** until it is emptied.
+  A family member presses **Suggest for removal** instead; photos they uploaded they can also move to Removed
+  themselves, from their folders or the photo's page.
 - They are found in the AI's descriptions: a phrase such as "driver's license" or "tax form" in a description of a
   document or an object (not one of people, where "identification" is a badge at the zoo), or something in the text
   it read off the photo that looks like a Social Security number or a card number. That text is never shown on the
@@ -1126,7 +1177,10 @@ with them, to hide or keep as they choose.
   listed.
 
 - **Duplicate copies:** folders holding byte-identical copies of the same photos. You remove the copies on one side,
-  and the photo stays on the other. A photo's last copy is never removed this way.
+  and the photo stays on the other. A photo's last good copy is never removed this way: another has to be on the disk
+  at that moment, and not be damaged. Nor is a copy that was changed in another program and not read again yet: it may
+  be another picture now. For the similar shots below, too, one that stays has to be there, and it is looked at once
+  more when the Removed folder is emptied: what is all there is of a photo stays there, for you to restore.
 - **Similar shots:** burst shots and copies of the same picture, with a filter for each kind:
   - **Smaller copies:** the same picture at a lower resolution.
   - **Same-size copies:** saved twice, re-saved or renamed.
@@ -1144,9 +1198,9 @@ with them, to hide or keep as they choose.
   caption, comments, a favorite or the back of the print. Moving every group at once leaves it too. When it's the
   date, **Give this date to the suggested keep** dates the photo to keep as that copy is, and the copy is ticked once
   nothing else is only on it. Tick it yourself if it can go anyway.
-- **Damaged files:** files a disk spoilt: cut short, with a blank stretch where a block couldn't be read, or with
+- **Damaged files:** files a disk damaged: cut short, with a blank stretch where a block couldn't be read, or with
   different bytes than when they were cataloged. The worker reads every file whole once, a while each pass. Move them
-  to Removed, or copy a good one from a backup over the damaged file.
+  to Removed, or copy a good one from a backup over the damaged file, which keeps the photo's names, date and albums.
 - **Blank and blurry:** ranked by a sharpness score measured from the pixels, worst first. Black frames and lens caps
   come first, and soft keepers further down. The cut-off is under **Settings → Cleanup**.
 - **Papers, screens, wiring and repairs:** photos without people whose description mentions things like "receipt",
@@ -1158,16 +1212,18 @@ with them, to hide or keep as they choose.
   is turned and saved again, which loses nothing, as PNG keeps every pixel. A PNG with 16 bits a color, or a moving
   one, can't be turned here; mark it fine if it is right as it is.
 - **Family tree:** checks, with nothing to remove:
-  - someone with only one parent entered;
+  - someone with only one parent entered, or with more than two by birth;
   - siblings with no parents;
-  - dates that can't be right (born before a parent, or after a parent died);
+  - dates that can't be right (born before a parent, or after a parent died). A date known only as before, after or
+    about a year counts as wrong only when nothing it may mean is right;
   - photos that don't fit the dates: someone named in photos taken before they were born, or more than a year after
     they died, or in a photo from before a parent was born. The name may be wrong, or the photo's date (a scan of an
     old photo often has the day it was scanned); **see the photos** opens them. Marked fine, one comes back if more
     such photos are named;
   - two names that may be one person ("Jenny" and "Jenny Smith");
   - parents with no sex set;
-  - a child's parents not entered as partners.
+  - a child's parents not entered as partners;
+  - someone with two current partners, both living.
 
   **Fine as it is** stops listing one that is right.
 - **Same person?:** people who may be in the catalog twice: added by a family member under a name already here, or
@@ -1187,10 +1243,12 @@ with them, to hide or keep as they choose.
 - **Keep** takes photos off the lists for good. Tick them and press **Keep**, press **Keep all** on a group of similar
   shots, or **Keep both** on a pair of folders. **Kept** lists them all and can put any back.
 - **Recent changes:** what was changed on the site (names given, people merged or removed, tags, dates, the family
-  tree, folders' meanings), newest first, with **Undo** for each, whether or not family accounts are on. An undo never
-  overwrites a change made over it since; it says so instead. Changes are kept for 90 days, then forgotten.
+  tree, folders' meanings, photos and folders hidden from family members), newest first, with **Undo** for each,
+  whether or not family accounts are on. An undo never overwrites a change made over it since; it says so instead.
+  Changes are kept for 90 days, then forgotten.
 
-Any search result has **Select photos to remove**.
+Any search result has **Select photos**, to tick some and move them to Removed (a family member suggests them for
+removal instead).
 
 A family member's Cleanup page has the lists of the photos they see: **Confirm faces**, **No faces found** and
 **Family tree** for their part of the family, **Suggested dates**, **Blank and blurry**, **Similar shots**, and
@@ -1211,8 +1269,10 @@ papers with who they mention, or putting a family history book into the tree. Ad
 server) in the assistant, with the address shown on **Connected apps** in the round button's menu. The assistant
 opens LineageBox for you to sign in, and you choose whether it may only look, or also make changes.
 
-It works as you, and does no more than you can: a family member's assistant sees only their part of the family. Each
-change it makes is on **Cleanup → Recent changes**, where it can be undone. **Connected apps** lists the assistants
+It works as you, and does no more than you can: a family member's assistant sees only their part of the family.
+Changes to people, the family tree and papers are listed on **Cleanup → Recent changes** (admins), with Undo. Files it
+adds, family trees it brings in and tree problems it marks fine are not: make a backup before an import. **Connected
+apps** lists the assistants
 you let in, when each was last used, and **Revoke** stops one at once. It also makes a token for a script of
 your own. [The API and MCP](api.md) says how to connect each assistant, and lists everything they can do.
 
@@ -1225,17 +1285,19 @@ your own. [The API and MCP](api.md) says how to connect each assistant, and list
   as each pass starts and ends, so the pace counts the hours between passes too; a pass or two after a start it can
   tell. **Not moving lately** means it is waiting for its turn after other steps. The AI's work and transcripts say
   what they wait for instead: the describing hours (with the next start), Ollama or Whisper not answering, a model
-  that can't look at pictures, or that they are paused or off. A line above the rows says when they run;
+  that can't look at pictures, or that they are paused or off; the video copies say when folders are read-only for
+  LineageBox. A line above the rows says when the AI's work and transcripts run;
 - downloads (face models, Ollama models, Whisper models), while there are any;
-- red notes when something needs attention, such as Ollama not answering or a model that can't look at pictures;
+- red notes when something needs attention, such as Ollama not answering, a model that can't look at pictures or a photo
+  folder that can't be read;
 - **Storage**: how full each disk is that holds the watched folders or LineageBox's data folder, and how much of it
   is photos and videos, removed files waiting in the Removed folders (emptying them gives that back), LineageBox's
   previews and catalog (measured once a day), and other files. It turns red when less than a tenth, or less than
   20 GB, is free.
 - **Backups**: the last good nightly copy of the catalog (when, where, how big, how many are kept), and a red note
   when a copy failed or none has been made for two days.
-- **Alerts**, at the top when there are any: the newest of the admins' alerts from New for you (damaged files, a disk
-  nearly full, a service with a problem, a newer version).
+- **Alerts**, at the top when there are any: the newest of the admins' alerts from New for you (photos that look like
+  private papers, damaged files, a disk nearly full, a service with a problem, a newer version).
 
 It refreshes itself every 10 seconds. The numbers link to their photos (all with GPS, all dated by file time, each
 format), and pointing at a line says what it counts. **Check now** starts a worker pass at once.
@@ -1251,30 +1313,32 @@ The menu at the side shows one part at a time (on a phone, it is above the setti
 
 - **Folders:**
   - **Watched folders:** browse the photos and press **Watch**, or paste a network path. **Stop watching** hides a
-    folder's photos but keeps their descriptions and names in case it comes back.
+    folder's photos but keeps their descriptions and names in case it comes back. A folder that had photos and
+    lists none is taken for one whose disk is away, with a red note, and its photos stay on the pages: **I emptied it**
+    says that they are gone.
   - **Scanning:** how many photos are read at once, and folder names to skip. A slow disk or share does better with
     fewer.
   - **On the network:** the network paths for **Copy network path**.
   - **Set in the config file:** the photo folders, the catalog folder and the network allow list. They are set only in
     the config, so a mistake on the page can't lock anyone out.
 - **Reorganize folders:** moves every photo, video and recording in the watched folders into a folder for its year and
-  month (`2016/2016-07`), by the date LineageBox has for it, keeping its name (a second of that name in the same
-  month gets ` (2)`). Ticked, **Folders by kind** puts `Photos`, `Scans` (scanned prints), `Videos` and `Recordings`
-  at the top, each with its years and months; a photo whose date gives only the year goes in the year's folder, one
-  with none in `Undated`. **See where everything goes** shows the new layout, how many files move and a few examples,
-  and moves nothing. A photo's own files go with it (its sidecars, Google Takeout's `.json`, a video's 720p copy, a
-  Live Photo's clip); every other file goes to `Other files`, under the path it had, and the emptied folders go. The
-  family's uploads, the Removed folders, ignored folders, a disk mounted inside, and folders with photos the worker
-  hasn't read yet stay as they are. Two more, ticked to begin with: **Take away empty folders** removes every folder
-  with nothing in it, also those that were empty before; **Delete junk** deletes what other programs leave in photo
-  folders that holds nothing of yours (`Thumbs.db`, `desktop.ini`, macOS's `.DS_Store` and `._` files, Dropbox's
+  month (`2016/2016-07`), by the date LineageBox has for it, keeping its name (a second of that name in the same month
+  gets ` (2)`). Ticked, **Folders by kind** puts `Photos`, `Scans` (scanned prints), `Videos` and `Recordings` at the
+  top, each with its years and months; a photo whose date gives only the year goes in the year's folder, one with none
+  in `Undated`. **See where everything goes** shows the new layout, how many files move and a few examples, and moves
+  nothing. A photo's own files go with it (its sidecars, Google Takeout's `.json`, a video's 720p copy, a Live Photo's
+  clip); every other file goes to `Other files`, under the path it had, and the emptied folders go. The family's
+  uploads, historical papers, the Removed folders, ignored folders, a disk mounted inside, and folders with photos the
+  worker hasn't read yet stay as they are. Two more, ticked to begin with: **Take away empty folders** removes every
+  folder with nothing in it, also those that were empty before; **Delete junk** deletes what other programs leave in
+  photo folders that holds nothing of yours (`Thumbs.db`, `desktop.ini`, macOS's `.DS_Store` and `._` files, Dropbox's
   marks, thumbnail caches such as `.thumbnails` and `@eaDir`) rather than keep it in `Other files`, for good. With
-  nothing to move, **Tidy now** does only those. LineageBox moves the files itself, so nothing is read again and nothing is lost:
-  names, tags, dates and captions stay, what the old folder names said (a date, an event, a place, who is in it) and
-  hiding or sharing a folder still go for its photos, and search finds them by those names. It takes minutes; the
-  page shows how far it is, and the worker doesn't look through the folders meanwhile. **Put back** undoes the latest
-  one that moved files, but for files moved or removed since (junk deleted stays deleted). Other programs and backups that know the photos by where they
-  are will find them moved.
+  nothing to move, **Tidy now** does only those. LineageBox moves the files itself, so nothing is read again and nothing
+  is lost: names, tags, dates and captions stay, what the old folder names said (a date, an event, a place, who is in
+  it) and hiding or sharing a folder still go for its photos, and search finds them by those names. It takes minutes;
+  the page shows how far it is, and the worker doesn't look through the folders meanwhile. **Put back** undoes the
+  latest one that moved files, but for files moved or removed since (junk deleted stays deleted). Other programs and
+  backups that know the photos by where they are will find them moved.
 
   ![Reorganize folders: 1 See where everything goes, 2 the new layout, with how many files move and a few examples, 3 Reorganize now](screenshots/reorganize-folders.png)
 
@@ -1309,11 +1373,10 @@ The menu at the side shows one part at a time (on a phone, it is above the setti
 - **Backup:** the nightly copy of the catalog, on unless you turn it off: where it goes (a folder in the data folder
   unless you name another, such as a second disk or a folder Dropbox or Google Drive keeps in sync), how many to keep,
   and **Back up now**. **Download everything** gives one zip of the family's work (the tree, names on faces, dates,
-  tags, captions and comments) that any other program can read ([export](export.md)); restoring a copy is in
-  [installation](install.md#updating-and-backups).
+  tags, captions and comments, the words of documents) that any other program can read ([export](export.md)); restoring
+  a copy is in [installation](install.md#updating-and-backups).
 - **Photo frames:** links for a tablet, a TV or a Home Assistant dashboard that show memories, a tour or an album
-  without
-  anyone signing in, each with **Turn off** ([photo frames](#photo-frames-and-tvs)).
+  without anyone signing in, each with **Turn off** ([photo frames](#photo-frames-and-tvs)).
 - **Family accounts:** **Accounts and sign-in** (with each account's passkeys and passkey links), and **Codes for
   signing in at home**, when accounts are used ([family accounts](family-accounts.md)).
 
@@ -1336,6 +1399,8 @@ The menu at the side shows one part at a time (on a phone, it is above the setti
 - On a long page of photos, Tab reaches the years and months at the side; one picked moves the keyboard to its first
   photo.
 - On the map, Tab reaches each circle; Enter or Space opens it, and `Esc` closes it again.
-- On Upload, Tab reaches **Pick photos** and **Pick a folder**; Space or Enter opens the browser's picker.
+- On Upload, Tab reaches **Pick photos or documents** and **Pick a folder**; Space or Enter opens the browser's picker.
+- After a change made from the keyboard you stay at what you pressed, or go on to what follows it where that is gone,
+  also when the page loads again.
 - On a phone or tablet (a screen with no mouse to point with), the help and the pages leave the keys out: there is no
   keyboard to press them on.

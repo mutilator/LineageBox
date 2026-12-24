@@ -1,7 +1,32 @@
-# Keeps the workflow's pinned actions (.github/workflows/image.yml) current, as pull requests to review.
+# Tells of newer versions of what LineageBox is built from, as pull requests to review: a photo or PDF decoder's
+# security fix comes as a new version of its Python package, and Debian's as a rebuilt base image. Builds keep to the
+# base image named here, and to the ffmpeg and ExifTool installed on it (CI's cache), until its pull request is merged.
+# Not followed, so to look at before a release: whisper.cpp (WHISPER_CPP in whisper_service/Dockerfile) and Ollama
+# (compose.ollama*.yaml and the setup wizard).
 version: 2
 updates:
-  - package-ecosystem: github-actions
+  - package-ecosystem: github-actions   # the workflow's, pinned to commits
     directory: /
     schedule:
       interval: weekly
+  # the versions named in requirements.in. Before merging one, make both requirements.txt again on its branch, as
+  # requirements.in says: Dependabot's own way of making them brings desktop OpenCV back and leaves the whisper image's
+  # as it was, and tests/test_image.py fails until they fit together
+  - package-ecosystem: pip
+    directory: /docker
+    schedule:
+      interval: weekly
+    groups:
+      python-packages:
+        patterns: ["*"]
+  # the base image's digest in both Dockerfiles; another Python version is a change to make by hand
+  - package-ecosystem: docker
+    directories: [/, /whisper_service]
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+    groups:
+      base-image:
+        patterns: ["*"]

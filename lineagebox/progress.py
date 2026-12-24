@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 from lineagebox import chapters, copies, downloads, retry, settings, speech
 from lineagebox import describe, embeddings, headcount, paper_reading
-from lineagebox.catalog import ON_SHARE, VISIBLE
+from lineagebox.catalog import ON_SHARE, UNREAD, VISIBLE
 from lineagebox.config import Config
 from lineagebox.describe import count_pending
 from lineagebox.faces import STAGE_FACES, count_due as faces_due
@@ -20,14 +20,18 @@ STAGES = {"scan": "Looking for new and changed files", "back up the catalog": "B
           "transcribe": "Transcribing videos (Whisper)", "describe": "Describing photos and videos (AI)",
           "slideshow videos": "Saving tours and albums as videos"}
 STAGES.update({"transcribe": "Transcribing videos, recordings and stories (Whisper)",
-               "chapters": "Finding chapters in long videos", "tidy stories": "Tidying recorded stories"})
+               "chapters": "Finding chapters in long videos", "tidy stories": "Tidying recorded stories",
+               "tidy music": "Tidying slideshow music"})
+STAGES["ollama"] = "Asking Ollama about its models"
 STAGES.update({"describe again": "Describing photos again, as asked (AI)",
                "meaning": "Reading descriptions for search by meaning (AI)"})
 STAGES.update({"look again": "Looking for faces again, as asked",
                "look closely at every photo": "Looking closely at every photo for faces",
                "count people": "Counting the people in photos whose faces don't add up (AI)",
-               "how sure": "Working out how sure each recognized face is"})
+               "how sure": "Working out how sure each recognized face is",
+               "who they may be": "Working out who the unnamed faces beside people named may be"})
 SILENT_AFTER = timedelta(minutes=3)  # an idle worker checks in every 15 s
+SILENT_AT_WORK = timedelta(minutes=10)  # in a stage, every minute (worker.beating), unless a long write holds it up
 
 
 def counts(con: sqlite3.Connection, cfg: Config) -> dict:
@@ -38,7 +42,8 @@ def counts(con: sqlite3.Connection, cfg: Config) -> dict:
     left = count_pending(con, cfg.ollama_model)
     visible = one(f"SELECT count(*) FROM image i WHERE {VISIBLE}")
     photos = one(f"SELECT count(*) FROM image i WHERE i.media = 'photo' AND {VISIBLE}")
-    total = one(f"SELECT count(*) FROM image i WHERE (i.dup_group_id IS NULL OR i.dup_group_id = i.id) AND {VISIBLE}")
+    total = one(f"""SELECT count(*) FROM image i WHERE (i.dup_group_id IS NULL OR i.dup_group_id = i.id)
+                    AND i.media != 'audio' AND {VISIBLE}""")  # a sound recording is never described
     files = one("""SELECT count(*) FROM file f JOIN folder d ON d.id = f.folder_id WHERE NOT f.missing
                    AND NOT d.ignored""")
     embedded = one("SELECT count(DISTINCT image_id) FROM embedding WHERE model = ?", cfg.ollama_embed_model)
@@ -52,9 +57,8 @@ def counts(con: sqlite3.Connection, cfg: Config) -> dict:
         "total": total,
         "left": left,
         "waiting": [
-            row("files", "New or changed files to read", one("""SELECT count(*) FROM file f
-                JOIN folder d ON d.id = f.folder_id WHERE f.image_id IS NULL AND NOT f.missing AND NOT d.ignored"""),
-                files),
+            row("files", "New or changed files to read", one(f"""SELECT count(*) FROM file f
+                JOIN folder d ON d.id = f.folder_id WHERE {UNREAD} AND NOT f.missing AND NOT d.ignored"""), files),
             row("folders", "Folder names to read (AI)", one("""SELECT count(*) FROM folder WHERE kind IS NULL
                 AND source = 'auto' AND NOT ignored AND path != ''"""),
                 one("SELECT count(*) FROM folder WHERE source = 'auto' AND NOT ignored AND path != ''")),
@@ -92,7 +96,8 @@ def counts(con: sqlite3.Connection, cfg: Config) -> dict:
 
 
 # How long what is waiting takes, at the pace it has been going. The worker notes what is left of each (record) as
-# each pass starts and ends; the pace is how much less is left now than at the earliest note of the last PACE_OVER,
+# each pass starts and ends; the pace is how much less is left now than at the note of the last PACE_OVER with the most
+# left (the latest such one: since then it has only been worked off, however little was left before new photos came),
 # over the time between, so it counts the hours between passes too: what "some each pass" comes to by the clock.
 HISTORY_KEY = "progress_history"  # settings: [{"at": when, "left": {key: what was left}}], oldest first
 PACE_OVER = timedelta(hours=24)
@@ -110,22 +115,31 @@ def record(con: sqlite3.Connection, cfg: Config, now: datetime | None = None) ->
 
 def pace(notes: list[dict], key: str, left: int, now: datetime) -> tuple[str, float | None]:
     """("going", how many an hour), ("still", None) when no less has been left for PACE_FROM or more, or ("early",
-    None) while the notes span less than that."""
+    None) while the notes span less than that, or say nothing of what has come since the last of them."""
     points = sorted((t, n["left"][key]) for n in notes if key in n.get("left", {})
                     and (t := _time(n.get("at"))) and timedelta(0) <= now - t <= PACE_OVER)
-    if not points or now - points[0][0] < PACE_FROM:
+    most = max((n for _, n in points), default=-1)
+    if left > most or left == most and points[-1][1] < most:  # some came since the last note
         return "early", None
-    when, then = points[0]
-    if then <= left:
+    when = next(t for t, n in reversed(points) if n == most)
+    if left == most:  # since when it has been this many: fewer before that means some were done, and more came
+        for t, n in reversed(points):
+            if n != most:
+                break
+            when = t
+    if now - when < PACE_FROM:
+        return "early", None
+    if left == most:
         return "still", None
-    return "going", (then - left) / ((now - when).total_seconds() / 3600)
+    return "going", (most - left) / ((now - when).total_seconds() / 3600)
 
 
 # Kinds of work the AI (Ollama) does, and Whisper's, both only in the describing hours (settings.may_describe): their
 # rows say what holds them up (held()) rather than "not moving lately". Those that look at pictures need a model that
 # can. The Status page had a panel of its own for descriptions until 2026-11-12, when these rows took its place.
-AI_WORK = {"folders", "describe", "describe again", "meaning", "headcount"}
+AI_WORK = {"folders", "describe", "describe again", "meaning", "headcount", "papers", "paper checks"}
 SEES = {"describe", "describe again", "headcount"}
+READS = {"papers", "paper checks"}  # with the model for reading documents, which may be another one
 SPEECH_WORK = {"transcribe"}
 
 
@@ -133,7 +147,8 @@ def held(key: str, cfg: Config, now: datetime, state: dict, whisper: bool | None
     """What keeps a kind of work (a counts() row's key) from going on just now: {"why": "off" (in Settings), "paused",
     "hours" (with "at": when the describing hours start next, if they do), "ollama" (not answering), "model" (it can't
     look at pictures) or "whisper" (not answering)}. None when nothing does, or it isn't the AI's or Whisper's work.
-    state: the worker's (its "ollama" and "waiting_for"); whisper: whether Whisper answers (None: not asked)."""
+    state: the worker's (its "ollama", "waiting_for" and "reading"); whisper: whether Whisper answers (None: not
+    asked)."""
     if key not in AI_WORK | SPEECH_WORK:
         return None
     if not (cfg.describe_enabled if key in AI_WORK else cfg.transcribe_enabled and cfg.whisper_url):
@@ -144,7 +159,7 @@ def held(key: str, cfg: Config, now: datetime, state: dict, whisper: bool | None
         return {"why": "hours", "at": settings.next_describe_start(cfg, now)}
     if key in AI_WORK and state.get("ollama") is False:
         return {"why": "ollama"}
-    if key in SEES and state.get("waiting_for") == "model":
+    if key in SEES and state.get("waiting_for") == "model" or key in READS and state.get("reading") == "model":
         return {"why": "model"}
     if key in SPEECH_WORK and whisper is False:
         return {"why": "whisper"}
@@ -157,7 +172,8 @@ def snapshot(con: sqlite3.Connection, cfg: Config, kept: dict | None = None, whi
     now = datetime.now()
     one = lambda sql, *a: con.execute(sql, a).fetchone()[0]
     state = settings.get(con, "worker", {})
-    heartbeat = _time(state.get("heartbeat"))
+    beats = (_time(state.get("heartbeat")), _time(settings.get(con, "worker_beat")))
+    heartbeat = max(filter(None, beats), default=None)
 
     numbers = kept or counts(con, cfg)
     total, left = numbers["total"], numbers["left"]
@@ -165,12 +181,14 @@ def snapshot(con: sqlite3.Connection, cfg: Config, kept: dict | None = None, whi
     waiting = _with_pace(con, numbers["waiting"], now)
     for w in waiting:
         w["held"] = held(w["key"], cfg, now, state, whisper) if w["left"] else None
+        if w["key"] == "copies" and 0 < w["left"] <= settings.get(con, copies.CANT_WRITE, 0):
+            w["held"] = {"why": "read-only"}  # only those LineageBox may not write beside are left
 
     return {
         "now": now,
         "stage": STAGES.get(state.get("stage"), state.get("stage")),
         "stage_since": _time(state.get("stage_since")),
-        "silent": heartbeat is None or (now - heartbeat > SILENT_AFTER and not state.get("stage")),
+        "silent": heartbeat is None or now - heartbeat > (SILENT_AT_WORK if state.get("stage") else SILENT_AFTER),
         "heartbeat": heartbeat,
         "pass_finished": _time(state.get("pass_finished")),
         "next_pass": _time(state.get("next_pass")),

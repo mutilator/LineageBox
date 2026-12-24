@@ -143,7 +143,7 @@ EmbeddingGemma and Qwen's embedding models. The size after the colon is kept onl
 |---|---|
 | `retry` | For each kind of work (`describe`, `faces`, `ingest`…), how many items wait to be tried again (a range). |
 | `damaged` | Files found damaged (a range). |
-| `services` | The services with a problem now, as the Status page lists them: `ollama`, `whisper`, `https`, `ffmpeg`, `places`, `faces`, `backup`, `meaning`, `sidecars`, `address`. |
+| `services` | The services with a problem now, as the Status page lists them: `ollama`, `whisper`, `https`, `ffmpeg`, `places`, `faces`, `backup`, `meaning`, `reading`, `folders`, `sidecars`, `address`. |
 | `errors` | The worker's errors since the last report, up to 20 kinds. Each has the `stage` (the kind of work, such as `faces`), the `error` (its kind, such as `ValueError`), `at` (the file and line of LineageBox's code it came from, such as `faces.py:212`) and its `count` (a range). Never what the error said, which can hold a file's path or a name. |
 
 ### Updates (`updates`)
@@ -192,19 +192,22 @@ telemetry.lineagebox.com is run by LineageBox's project. Its code is in the repo
 
 - It keeps only the fields listed above, each only when it is what that field may be; anything else in a report is
   dropped.
-- One report a day from each LineageBox: a second one the same day replaces the first. Each day's report is kept 90
-  days. After that only what the month adds up to is kept: how many LineageBoxes sent a report, and their versions.
+- One report a day from each LineageBox: a second one the same day replaces the first, except for what the first said
+  of errors and updates, which is sent once only. Each day's report is kept 90 days. After that only what the month
+  adds up to is kept: how many LineageBoxes sent a report, and their versions.
 - No address is kept, neither with the reports nor in the web server's log for the site. An address is used only as
-  the report comes in: to limit how often one address may send, held in memory for an hour, and to look up the
-  country when that box is ticked.
+  the report comes in: to limit how often one address (or one home's IPv6 network) may send, held in memory for an
+  hour, and to look up the country when that box is ticked.
 - The public page counts each LineageBox that sent a report in the last 30 days, at its latest report. It never shows
   a LineageBox's number, and counts a country with fewer than 3 LineageBoxes as "other".
 
 ## Turning usage reports off
 
 - On the page: untick every box and press **Save**.
-- In the config: `[telemetry] enabled = false`, or `LINEAGEBOX_TELEMETRY_ENABLED=false` in `.env` or compose. Nothing
-  is sent then, whatever the page says, and the menu doesn't ask.
+- In the config: `[telemetry] enabled = false`, or `LINEAGEBOX_TELEMETRY_ENABLED=false` in `.env` if you set
+  LineageBox up by hand. With the setup wizard's `compose.yaml`, add the line `LINEAGEBOX_TELEMETRY_ENABLED: "false"`
+  under its `environment:`. Then run `docker compose up -d`. Nothing is sent, whatever the page says, and the menu
+  doesn't ask.
 - `[telemetry] send` gives the boxes ticked to begin with, as a list (`["setup", "features"]`, or
   `LINEAGEBOX_TELEMETRY_SEND=setup,features`); what an admin saves on the page wins over it
   ([configuration](configuration.md)).

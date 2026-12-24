@@ -1,17 +1,23 @@
+import os
 import re
+import shutil
+import subprocess
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
-from lineagebox import cleanup, quality, search, settings
+from lineagebox import check, cleanup, dedup, quality, search, settings, video
 from lineagebox.describe import _record
 from lineagebox.folders import FolderIndex
 from lineagebox.ingest import ingest
 from lineagebox.scan import scan
 from lineagebox.web import app as webapp
 from lineagebox.web.routes import cleanup as cleanup_routes
-from tests.conftest import LAN, rel
+from tests.conftest import LAN, rel, write_jpeg
 from tests.test_recognition import FakeOllama
 
 APP = {"X-Requested-With": "lineagebox"}
@@ -64,6 +70,168 @@ def test_duplicate_copies_move_out_and_back(lib, cfg, library):
     assert f["missing"] == 0 and f["removed_at"] is None
 
 
+def spoil(path):
+    """The second half of a file blank, its size and time as they were: what a failing disk does."""
+    st, data = path.stat(), path.read_bytes()
+    path.write_bytes(data[:len(data) // 2] + bytes(len(data) - len(data) // 2))
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
+def two_copies(con, cfg, library):
+    """A photo in lib/A and lib/B, cataloged: its two files, and the ids of their folders."""
+    a = write_jpeg(library / "A" / "IMG_1.jpg", size=(600, 400), color="purple")
+    b = library / "B" / "IMG_1.jpg"
+    b.parent.mkdir()
+    shutil.copy2(a, b)
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    return a, b, folder_id(con, rel("A")), folder_id(con, rel("B"))
+
+
+@pytest.mark.parametrize("how", ["damaged", "deleted", "written over", "to be read again"])
+def test_the_only_good_copy_is_never_removed_as_a_copy(con, cfg, library, how):
+    """What counts as another copy is one that is on the disk now, whole: not a damaged one, nor a row of the catalog
+    whose file was deleted or changed since the last scan."""
+    a, b, in_a, in_b = two_copies(con, cfg, library)
+    if how == "damaged":
+        spoil(b)
+        check.check(con, cfg)
+        assert [r["path"] for r in check.damaged(con)] == [rel("B", "IMG_1.jpg")]
+        page = TestClient(webapp.create_app(cfg), client=LAN).get("/cleanup/copies").text
+        assert "1 of these copies is damaged" in page
+    elif how == "deleted":
+        b.unlink()
+    elif how == "to be read again":  # scan saw it changed: what it holds now isn't known, whatever its size and time
+        con.execute("UPDATE file SET changed = 1 WHERE path = ?", (rel("B", "IMG_1.jpg"),))
+        con.commit()
+    else:
+        write_jpeg(b, size=(610, 400), color="pink")
+    r = cleanup.remove_copies(con, cfg, remove_from=in_a, keep_in=in_b)
+    assert r.moved == 0 and "damaged or no longer there" in r.errors[0]
+    r = cleanup.remove_files(con, cfg, [file_row(con, rel("A", "IMG_1.jpg"))["id"]], "a copy removed on its photo page")
+    assert r.moved == 0
+    cleanup.empty_removed(con, cfg)
+    assert a.is_file()
+    if how == "damaged":  # the other way round is fine: the good one stays
+        assert cleanup.remove_copies(con, cfg, remove_from=in_b, keep_in=in_a).moved == 1 and a.is_file()
+
+
+def test_copies_that_came_damaged_are_copies_all_the_same(con, cfg, library):
+    """A photo cut short before it came here, and copied like any other: one copy of it is as good as the other, so
+    one can go. Empty keeps it too, when it turns out to be all there is."""
+    a = write_jpeg(library / "A" / "IMG_1.jpg", size=(600, 400), color="purple")
+    a.write_bytes(a.read_bytes()[:-400])
+    b = library / "B" / "IMG_1.jpg"
+    b.parent.mkdir()
+    shutil.copy2(a, b)
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    check.check(con, cfg)
+    assert len(check.damaged(con)) == 2
+    in_a, in_b = folder_id(con, rel("A")), folder_id(con, rel("B"))
+    r = cleanup.remove_copies(con, cfg, remove_from=in_a, keep_in=in_b)
+    assert (r.moved, r.errors) == (1, []) and b.is_file()
+    b.unlink()
+    assert cleanup.empty_removed(con, cfg).moved == 0 and removed(cfg, rel("A", "IMG_1.jpg")).is_file()
+    assert cleanup.restore(con, cfg, [file_row(con, rel("A", "IMG_1.jpg"))["id"]]).moved == 1
+    scan(con, cfg)
+    assert cleanup.remove_files(con, cfg, [file_row(con, rel("A", "IMG_1.jpg"))["id"]], "test").moved == 0
+
+
+def test_a_copy_saved_again_since_it_was_read_is_kept(con, cfg, library):
+    """Someone edited one of two copies a moment ago: it is a copy of nothing now, and Empty would delete the only file
+    with their work in it. Once it has been read again, it is a photo of its own."""
+    a, b, in_a, in_b = two_copies(con, cfg, library)
+    write_jpeg(a, size=(600, 400), color="orange")
+    os.utime(a, (1_700_000_000, 1_700_000_000))
+    r = cleanup.remove_copies(con, cfg, in_a, in_b)
+    assert r.moved == 0 and "hasn't been read again yet" in r.errors[0] and a.is_file()
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    assert cleanup.remove_copies(con, cfg, in_a, in_b).moved == 0 and a.is_file() and b.is_file()
+
+
+def test_emptying_keeps_a_damaged_file_that_is_all_there_is(con, cfg, library):
+    """The damaged copy went, the good one stayed, and that was deleted by hand since: half a photo is better than none.
+    A damaged file whose photo has another file there still, damaged too, goes as asked."""
+    a, b, in_a, in_b = two_copies(con, cfg, library)
+    spoil(a)
+    check.check(con, cfg)
+    assert cleanup.remove_copies(con, cfg, in_a, in_b).moved == 1
+    whole = b.read_bytes()
+    b.unlink()
+    assert cleanup.empty_removed(con, cfg).moved == 0 and removed(cfg, rel("A", "IMG_1.jpg")).is_file()
+    b.write_bytes(whole[:300])
+    assert cleanup.empty_removed(con, cfg).moved == 1
+
+
+def test_a_videos_720p_copy_goes_next_to_one_that_is_there(con, cfg, library):
+    """The catalog still lists a copy in a folder renamed since: the 720p copy isn't put in that folder, made anew."""
+    a, b, in_a, in_b = two_copies(con, cfg, library)
+    (library / "Longer").mkdir()
+    shutil.copy2(b, library / "Longer" / "IMG_1.jpg")
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    video.copy_path(a).write_bytes(b"720p")
+    (library / "B").rename(library.parent / "elsewhere")
+    assert cleanup.remove_files(con, cfg, [file_row(con, rel("A", "IMG_1.jpg"))["id"]], "test").moved == 1
+    assert video.copy_path(library / "Longer" / "IMG_1.jpg").is_file() and not (library / "B").exists()
+
+
+def test_extra_copies_in_one_folder_leave_a_good_one(con, cfg, library):
+    first = write_jpeg(library / "A" / "a.jpg", size=(600, 400), color="purple")
+    for name in ("a copy.jpg", "a copy 2.jpg"):
+        shutil.copy2(first, library / "A" / name)
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    spoil(first)  # the shortest name, which would be the one to keep
+    check.check(con, cfg)
+    folder = folder_id(con, rel("A"))
+    r = cleanup.remove_copies(con, cfg, folder, folder)
+    assert (r.moved, r.errors) == (2, [])
+    assert [p.name for p in (library / "A").iterdir()] == ["a copy.jpg"]
+
+
+def test_a_file_listed_under_two_paths_is_no_copy_of_itself(con, cfg, library):
+    """One folder reached by two names (mounted twice, or a link to it) lists each file twice: moved as a copy of
+    itself, the photo's only file would go. A second name of the file itself (a hard link) is one that stays."""
+    write_jpeg(library / "A" / "IMG_1.jpg", size=(600, 400), color="purple")
+    try:
+        os.symlink(library / "A", library / "B", target_is_directory=True)
+    except OSError:
+        pytest.skip("links can't be made here")
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    f = file_row(con, rel("A", "IMG_1.jpg"))
+    folder = con.execute("INSERT INTO folder(path, name) VALUES (?, 'B')", (rel("B"),)).lastrowid
+    twin = con.execute("""INSERT INTO file(path, folder_id, image_id, size, mtime, last_seen)
+                          VALUES (?, ?, ?, ?, ?, '')""",
+                       (rel("B", "IMG_1.jpg"), folder, f["image_id"], f["size"], f["mtime"])).lastrowid
+    con.commit()
+    assert cleanup.remove_files(con, cfg, [twin], "test").moved == 0 and (library / "A" / "IMG_1.jpg").is_file()
+    os.link(library / "A" / "IMG_1.jpg", library / "linked.jpg")
+    con.execute("UPDATE file SET path = ? WHERE id = ?", (rel("linked.jpg"), twin))
+    con.commit()
+    assert cleanup.remove_files(con, cfg, [f["id"]], "test").moved == 1 and (library / "linked.jpg").is_file()
+
+
+def test_empty_keeps_a_photo_whose_other_copy_went_meanwhile(con, cfg, library):
+    """Removed as a copy, with another that stayed: emptying the Removed folder looks for that one once more. A photo
+    removed altogether on purpose is deleted, whatever the catalog remembers of files long gone."""
+    a, b, in_a, in_b = two_copies(con, cfg, library)
+    assert cleanup.remove_copies(con, cfg, in_a, in_b).moved == 1
+    b.unlink()
+    for _ in range(2):  # before the scan has seen that it is gone, and after
+        r = cleanup.empty_removed(con, cfg)
+        assert r.moved == 0 and "restore this one" in r.errors[0] and removed(cfg, rel("A", "IMG_1.jpg")).is_file()
+        scan(con, cfg)
+    batch = file_row(con, rel("A", "IMG_1.jpg"))["removed_batch"]
+    assert cleanup.restore(con, cfg, batch=batch).moved == 1 and a.is_file()
+    cleanup.remove_images(con, cfg, [file_row(con, rel("A", "IMG_1.jpg"))["image_id"]], "blurry")
+    r = cleanup.empty_removed(con, cfg)
+    assert (r.moved, r.errors) == (1, []) and not removed(cfg, rel("A", "IMG_1.jpg")).exists()
+
+
 def test_removed_photos_leave_every_list_until_restored(lib, cfg, library):
     con = lib
     image_id = file_row(con, ZOO_A)["image_id"]
@@ -71,19 +239,25 @@ def test_removed_photos_leave_every_list_until_restored(lib, cfg, library):
     r = client.post("/api/images/remove", json={"image_ids": [image_id], "reason": "test"})
     assert r.status_code == 403  # only from the app's own pages
     r = client.post("/api/images/remove", json={"image_ids": [image_id], "reason": "test"}, headers=APP)
-    assert r.json() == {"moved": 2, "errors": [], "more_errors": 0}
+    assert r.json() == {"moved": 2, "errors": [], "more_errors": 0,  # said at the foot of the page
+                        "message": "Moved 1 photo (2 files) to Removed. Cleanup → Removed puts them back."}
     assert not (cfg.share_root / ZOO_A).exists() and not (cfg.share_root / ZOO_B).exists()
     assert search.query(con, "zoo") == []
     assert f'href="/image/{image_id}' not in client.get(f"/folder/{folder_id(con, rel('2012', 'Zoo'))}").text
     page = client.get(f"/image/{image_id}").text
     assert page.count("in the Removed folder (test)") == 2 and "Restore" in page
+    # said first of all, with Restore, before when it was taken
+    first = page[page.index('class="note put-away"'):page.index('class="photo-summary"')]
+    assert "In the Removed folder" in first and re.search(r'data-api="/api/files/\d+/restore"', first)
 
     removed = client.get("/cleanup/removed").text
     assert "2 files in" in removed and "test" in removed
     batch = file_row(con, ZOO_A)["removed_batch"]
-    assert client.post(f"/api/removed/restore?batch={batch}", headers=APP).json()["moved"] == 2
+    back = client.post(f"/api/removed/restore?batch={batch}", headers=APP).json()
+    assert back["moved"] == 2 and back["message"] == "Put 1 photo (2 files) back where they were."
     assert (cfg.share_root / ZOO_A).is_file() and (cfg.share_root / ZOO_B).is_file()
     assert len(search.query(con, "zoo")) == 1
+    assert "put-away" not in client.get(f"/image/{image_id}").text
 
 
 def test_empty_deletes_for_good(lib, cfg, library):
@@ -136,6 +310,97 @@ def test_files_deleted_in_the_removed_folder_by_hand_are_forgotten(lib, cfg, lib
     assert con.execute("SELECT count(*) FROM file WHERE removed_at IS NOT NULL").fetchone()[0] == 0
     assert cleanup.drop_derivatives(con, cfg) == 1 and not cfg.preview_path(sha).is_file()
     assert cleanup.forget_deleted(con, cfg) == 0
+
+
+def test_a_file_back_in_removed_as_it_is_forgotten_keeps_its_row(lib, cfg, library):
+    """The worker looks for the file first and drops its row after: someone who put it back and removed it again in
+    between would have a file in the Removed folder that the site knows nothing of."""
+    cleanup.remove_images(lib, cfg, [file_row(lib, ZOO_A)["image_id"]], "test")
+    row = file_row(lib, ZOO_A)
+    assert removed(cfg, ZOO_A).is_file() and cleanup._forget(lib, [row["id"]], cfg) == 0
+    assert file_row(lib, ZOO_A)["removed_path"] == row["removed_path"]
+
+
+def test_emptying_forgets_nothing_while_the_disk_is_away(lib, cfg, library):
+    """An unmounted share is an empty folder: what was removed from it stays listed, to put back or delete once it is
+    back; what was removed from a folder that is there goes."""
+    con, root = lib, library.parent
+    write_jpeg(root / "more" / "one.jpg", color="purple")
+    cfg = replace(cfg, folders=("lib", "more"))
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    cleanup.remove_images(con, cfg, [file_row(con, ZOO_A)["image_id"], file_row(con, "more/one.jpg")["image_id"]], "test")
+    write_jpeg(root / "more" / "two.jpg", color="orange")
+    away = root.parent / "away"
+    away.mkdir()
+    shutil.move(root / "lib-Removed", away / "lib-Removed")
+    shutil.move(library, away / "lib")
+    library.mkdir()
+    r = cleanup.empty_removed(con, cfg)
+    assert r.moved == 1 and len(r.errors) == 1 and r.errors[0].startswith("lib: its disk")
+    assert not (root / "more-Removed" / "one.jpg").exists() and file_row(con, ZOO_A)["removed_at"]
+    r = cleanup.empty_removed(con, replace(cfg, folders=("more",)))  # nor when it isn't watched any more
+    assert r.moved == 0 and file_row(con, ZOO_A)["removed_at"]
+    library.rmdir()
+    shutil.move(away / "lib", library)
+    shutil.move(away / "lib-Removed", root / "lib-Removed")
+    assert cleanup.empty_removed(con, cfg).moved == 2 and not removed(cfg, ZOO_A).exists()
+
+
+def test_emptying_when_nothing_is_left_in_the_watched_folder(lib, cfg, library):
+    """Everything in it was moved elsewhere by hand, which looks like a disk that is away for as long as it is
+    watched. What was removed from it can be seen all the same, so it can be deleted."""
+    con = lib
+    cleanup.remove_images(con, cfg, [file_row(con, ZOO_A)["image_id"]], "test")
+    shutil.move(library, library.parent / "elsewhere")
+    library.mkdir()
+    assert scan(con, cfg).errors
+    r = cleanup.empty_removed(con, cfg)
+    assert (r.moved, r.errors) == (2, []) and not removed(cfg, ZOO_A).exists()
+
+
+STOPPED = """
+import os, sys
+from pathlib import Path
+from lineagebox import cleanup, db
+from lineagebox.config import Config
+root, at = Path(sys.argv[1]), int(sys.argv[2])
+cfg = Config(share_root=root, folders=("lib",), data_dir=root / "data", update_repository="", telemetry_url="")
+con, real, moved = db.connect(cfg), cleanup.move_file, []
+def move_file(*args, **kw):
+    real(*args, **kw)
+    moved.append(1)
+    if len(moved) == at:
+        os._exit(9)  # the power goes, or Docker stops the container
+cleanup.move_file = move_file
+cleanup.remove_images(con, cfg, [r[0] for r in con.execute("SELECT id FROM image ORDER BY id")], "blurry")
+"""
+
+
+@pytest.mark.parametrize("first", ["the web app", "the worker"])
+def test_a_removal_cut_short_is_recorded_at_the_next_start(lib, cfg, library, first):
+    """LineageBox stopped while it moved photos to Removed: those it had moved are on the Removed page, with their
+    previews, and can be put back; those it hadn't are in the library as before."""
+    con, root = lib, library.parent
+    (library / "2012" / "Zoo" / "DSC_0001.jpg.xmp").write_text("x")
+    before = sorted(p.relative_to(root).as_posix() for p in library.rglob("*") if p.is_file())
+    done = subprocess.run([sys.executable, "-c", STOPPED, str(root), "2"], cwd=Path(cleanup.__file__).parents[1])
+    assert done.returncode == 9
+    away = {p.relative_to(root).as_posix() for p in (root / "lib-Removed").rglob("*") if p.is_file()}
+    assert len(away) == 2
+    if first == "the web app":
+        webapp.create_app(cfg)
+    s = scan(con, cfg)
+    assert not s.errors
+    cleanup.forget_deleted(con, cfg)
+    assert cleanup.drop_derivatives(con, cfg) == 0
+    rows = con.execute("SELECT * FROM file WHERE removed_path IS NOT NULL").fetchall()
+    assert {r["removed_path"] for r in rows} == away - {r["removed_path"] + ".xmp" for r in rows}
+    assert all(r["missing"] and r["removed_at"] and r["removed_reason"] == "blurry" for r in rows)
+    [batch] = cleanup.removed_batches(con)
+    assert cleanup.restore(con, cfg, batch=batch["batch"]).errors == []
+    assert sorted(p.relative_to(root).as_posix() for p in library.rglob("*") if p.is_file()) == before
+    assert not con.execute("SELECT 1 FROM file WHERE missing OR removed_path IS NOT NULL").fetchone()
 
 
 def test_nothing_is_forgotten_while_a_watched_folder_is_away(lib, cfg, library):
@@ -267,6 +532,38 @@ def test_kept_photos_are_not_suggested_again(lib, cfg):
     assert cleanup.copy_pairs(con)[1] == 1
 
 
+def test_the_copies_card_counts_what_its_page_lists(con, cfg, library):
+    """Folders someone chose to keep both of are no longer work to do, on the page or on the card."""
+    a, b, in_a, in_b = two_copies(con, cfg, library)
+    count = lambda: cleanup.summary(con, 1, {"redundant_copies"})["redundant_copies"]  # noqa: E731
+    assert (cleanup.copy_pairs(con)[1], count()) == (2, 2)  # these two, and the library's Zoo folders
+    cleanup.keep_copies(con, in_a, in_b)
+    assert (cleanup.copy_pairs(con)[1], count()) == (1, 1)
+    for name in ("C", "D"):  # two more copies: one of them can go for the kept pair, and one stay for the other
+        shutil.copytree(library / "A", library / name)
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    in_c, in_d = folder_id(con, rel("C")), folder_id(con, rel("D"))
+    assert count() == 3
+    cleanup.keep_copies(con, in_c, in_a)
+    cleanup.keep_copies(con, in_b, in_c)
+    assert count() == 2  # A, B and C are kept together: D's is one too many, and one of the Zoo's
+    for f in (in_a, in_b, in_c):
+        cleanup.keep_copies(con, f, in_d)
+    assert (cleanup.copy_pairs(con)[1], count()) == (1, 1)
+
+
+def test_a_file_saved_again_is_no_copy_until_it_is_read(con, cfg, library):
+    """The scan saw that another program saved it: it may be another picture now, so it isn't listed or counted."""
+    a, b, in_a, in_b = two_copies(con, cfg, library)
+    count = lambda: cleanup.summary(con, 1, {"redundant_copies"})["redundant_copies"]  # noqa: E731
+    con.execute("UPDATE file SET changed = 1 WHERE path = ?", (rel("B", "IMG_1.jpg"),))
+    con.commit()
+    assert (cleanup.copy_pairs(con)[1], count()) == (1, 1)  # the library's Zoo folders alone
+    cleanup.keep_copies(con, folder_id(con, rel("2012", "Zoo")), in_a)  # a kept pair takes the count another way
+    assert (cleanup.copy_pairs(con)[1], count()) == (1, 1)
+
+
 def test_keep_through_the_pages(lib, cfg):
     con = lib
     client = TestClient(webapp.create_app(cfg), client=LAN)
@@ -325,6 +622,129 @@ def test_similar_shots_by_kind(lib, cfg):
     assert "Move the ticked photos in all" not in client.get("/cleanup/similar?kind=burst").text  # look first
     assert client.get("/cleanup/similar?kind=nope").status_code == 404
     assert client.post("/api/similar/remove-all?kind=burst", headers=APP).status_code == 400
+
+
+def test_the_similar_groups_are_read_once_a_page(lib, cfg, monkeypatch):
+    """Reading every group takes a second or more on a big library: the page's list, its counts and what "Move all"
+    would take share one reading, and the counts are kept while paging."""
+    con = lib
+    for n in range(60):
+        _photo(con, 1000 + 2 * n, 1000 + 2 * n, 2000, 1500, sharp=90, taken=f"2012-06-03T10:{n:02d}:00")
+        _photo(con, 1001 + 2 * n, 1000 + 2 * n, 2000, 1500, taken=f"2012-06-03T10:{n:02d}:00")
+    con.commit()
+    reads, counted, read, count = [], [], cleanup.similar_members, cleanup.similar_counts
+    monkeypatch.setattr(cleanup, "similar_members", lambda *a, **k: reads.append(1) or read(*a, **k))
+    monkeypatch.setattr(cleanup, "similar_counts", lambda *a, **k: counted.append(1) or count(*a, **k))
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    ticked = lambda html: len(re.findall(r'name="image" value="\d+" checked', html))  # noqa: E731
+    page = client.get("/cleanup/similar?kind=same").text
+    assert "all 60 groups (60 photos)" in page and ticked(page) == 25 and len(reads) == 1
+    assert 'value="1001" checked' in page and 'value="1000" checked' not in page
+    assert client.get("/cleanup/similar?kind=smaller").status_code == 200
+    assert ticked(client.get("/cleanup/similar?kind=same&page=2").text) == 25
+    assert len(reads) == 3 and len(counted) == 1
+
+
+def big_and_small(con, cfg, library, cut=0):
+    """The same picture twice, large in a/ and small in b/, in one group: their files and the photos' ids. cut: how
+    many bytes are missing at the end of each."""
+    im = Image.linear_gradient("L").resize((1200, 800)).convert("RGB")
+    im.paste((200, 30, 30), (100, 80, 500, 700))
+    im.paste((30, 30, 200), (650, 300, 1100, 500))
+    big, small = library / "a" / "big.jpg", library / "b" / "small.jpg"
+    for path in (big, small):
+        path.parent.mkdir()
+    im.save(big)
+    im.resize((600, 400)).save(small)
+    if cut:
+        for path in (big, small):
+            path.write_bytes(path.read_bytes()[:-cut])
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    dedup.group(con)
+    ids = [file_row(con, rel(*p))["image_id"] for p in (("a", "big.jpg"), ("b", "small.jpg"))]
+    return big, small, *ids
+
+
+def test_similar_shots_are_kept_when_the_one_to_stay_is_gone(con, cfg, library):
+    """The larger photo was deleted by hand since the last scan: neither "Move all" nor the ticked photos of the page
+    take the smaller one, which is all there is of the picture. A group ticked whole goes, as asked."""
+    big, small, big_id, small_id = big_and_small(con, cfg, library)
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    away = big.rename(library.parent / "big.jpg")
+    assert cleanup.similar_ticked(con, "smaller") == [small_id]  # the catalog doesn't know yet
+    r = client.post("/api/similar/remove-all?kind=smaller", headers=APP).json()
+    assert r["moved"] == 0 and "the photo that would stay instead" in r["errors"][0] and small.is_file()
+    assert 'data-select-api="/api/similar/remove"' in client.get("/cleanup/similar?kind=smaller").text
+    body = {"image_ids": [small_id], "reason": "similar shots: smaller copies"}
+    assert client.post("/api/similar/remove", json=body, headers=APP).json()["moved"] == 0 and small.is_file()
+    away.rename(big)
+    assert client.post("/api/similar/remove", json=body, headers=APP).json()["moved"] == 1 and not small.exists()
+    # and once more as the Removed folder is emptied
+    big.rename(away)
+    for _ in range(2):
+        r = cleanup.empty_removed(con, cfg)
+        assert r.moved == 0 and removed(cfg, rel("b", "small.jpg")).is_file()
+        scan(con, cfg)
+    away.rename(big)
+    scan(con, cfg)
+    assert cleanup.empty_removed(con, cfg).moved == 1
+
+
+def test_similar_shots_of_a_page_open_for_a_while(con, cfg, library):
+    """The smaller one was moved, and then the larger is ticked on the page as it was before (gone back to in the
+    browser): that would leave neither, though the page shows one that stays."""
+    big, small, big_id, small_id = big_and_small(con, cfg, library)
+    move = lambda *ids: cleanup.remove_images(con, cfg, list(ids), "similar shots: all groups", similar=True)  # noqa: E731
+    assert move(small_id).moved == 1
+    r = move(big_id)
+    assert r.moved == 0 and "no longer there" in r.errors[0] and big.is_file()
+    dedup.group(con)  # the worker's next pass: it has no group any more
+    assert move(big_id).moved == 0
+    cleanup.restore(con, cfg, [file_row(con, rel("b", "small.jpg"))["id"]])
+    dedup.group(con)
+    assert move(big_id).moved == 1 and small.is_file()
+
+
+def test_similar_shots_that_are_all_damaged(con, cfg, library):
+    """A damaged photo goes for another of its group that is damaged too, as read; a whole one never does."""
+    _, _, _, small_id = big_and_small(con, cfg, library, cut=200)
+    check.check(con, cfg)
+    assert len(check.damaged(con)) == 2
+    con.execute("UPDATE file SET damage = NULL WHERE image_id = ?", (small_id,))
+    con.commit()
+    assert cleanup.remove_images(con, cfg, [small_id], "similar shots: all groups", similar=True).moved == 0
+    con.execute("UPDATE file SET damage = 'is cut short' WHERE image_id = ?", (small_id,))
+    con.commit()
+    assert cleanup.remove_images(con, cfg, [small_id], "similar shots: all groups", similar=True).moved == 1
+
+
+def test_all_of_a_similar_group_can_go(con, cfg, library):
+    big, small, big_id, small_id = big_and_small(con, cfg, library)
+    r = cleanup.remove_images(con, cfg, [big_id, small_id], "similar shots: all groups", similar=True)
+    assert (r.moved, r.errors) == (2, [])
+    r = cleanup.empty_removed(con, cfg)
+    assert (r.moved, r.errors) == (2, []) and not removed(cfg, rel("b", "small.jpg")).exists()
+
+
+def test_similar_shots_never_leave_only_a_damaged_photo(lib, cfg):
+    """A photo known to be damaged is no reason to clear another: it isn't the suggested keep, and what it would
+    leave alone with it isn't ticked."""
+    con = lib
+    _photo(con, 701, 701, 4000, 3000, sharp=90)                             # damaged, the largest and sharpest
+    _photo(con, 702, 701, 1000, 750)                                        # a smaller copy of it
+    _photo(con, 711, 711, 2000, 1500, sharp=90)                             # damaged...
+    _photo(con, 712, 711, 2000, 1500)                                       # ...and a whole one of the same size
+    _photo(con, 721, 721, 3008, 2000, fmt="nef")                            # a damaged RAW and its JPEG
+    _photo(con, 722, 721, 3008, 2000)
+    con.execute("UPDATE file SET damage = 'cut short' WHERE image_id IN (701, 711, 721)")
+    con.commit()
+    assert cleanup.similar_ticked(con, "smaller") == []
+    assert sorted(cleanup.similar_ticked(con, "same")) == [711, 721]
+    assert cleanup.similar_ticked(con, "raw") == [] and cleanup.similar_ticked(con, "raw", keep_raw=False) == [721]
+    assert sorted(cleanup.similar_ticked(con, "all")) == [701, 711, 721]
+    page = TestClient(webapp.create_app(cfg), client=LAN).get("/cleanup/similar").text
+    assert page.count("damaged file</span>") == 3
 
 
 def test_similar_shots_say_what_only_one_holds(lib, cfg):
@@ -388,6 +808,8 @@ def test_page_sizes(lib, cfg):
     page = client.get("/cleanup/blurry?per=25&page=2").text
     assert tiles(page) == 25 and "26–50 of 60" in page and "page 2 of 3" in page
     assert 'href="?per=50&amp;page=1"' in page  # a bigger page that still starts with photo 26
+    past = client.get("/cleanup/blurry?per=25&page=9").text  # the last page's photos were just moved: what is last now
+    assert tiles(past) == 10 and "Nothing here." not in past
     assert client.cookies.get("per_blurry") == "25"
     page = client.get("/cleanup/blurry").text  # remembered for this list...
     assert tiles(page) == 25

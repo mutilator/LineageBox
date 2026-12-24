@@ -181,6 +181,10 @@ def test_behind_a_reverse_proxy(cfg):
     https = {"x-forwarded-for": "192.168.1.20", "x-forwarded-proto": "https"}
     assert proxy.get("/status", headers=https).status_code == 200
     assert "secure" in proxy.get("/cleanup/faces?per=50", headers=https).headers["set-cookie"].lower()
+    # the same where the site listens on IPv6 too, where the proxies' IPv4 addresses arrive as IPv6 ones
+    both = TestClient(webapp.create_app(behind), client=("::ffff:172.18.0.2", 1), base_url="http://photos.example.com")
+    for visitor, answer in (("8.8.8.8", 403), ("8.8.8.8, ::ffff:172.18.0.3", 403), ("192.168.1.20", 200)):
+        assert both.get("/status", headers={"x-forwarded-for": visitor}).status_code == answer, visitor
     # nobody else's X-Forwarded-For is believed
     direct = TestClient(webapp.create_app(behind), client=("8.8.8.8", 1))
     assert direct.get("/status", headers={"x-forwarded-for": "192.168.1.20"}).status_code == 403
@@ -263,7 +267,7 @@ def test_network_paths_are_set_on_the_settings_page(client, cfg, con):
     assert "on the network" not in client.get("/settings").text  # cleared: back to the folder itself
 
 
-def test_errors_are_said_as_pages_and_as_messages(client):
+def test_errors_are_said_as_pages_and_as_messages(client, con):
     """Someone following a link gets a page that says what is wrong; the site's own scripts get the message."""
     page = client.get("/image/99999")
     assert page.status_code == 404 and page.headers["content-type"].startswith("text/html")
@@ -274,6 +278,16 @@ def test_errors_are_said_as_pages_and_as_messages(client):
     assert bad.status_code == 400 and "Image id should be a number." in bad.text
     api = client.get("/image/99999", headers={"X-Requested-With": "lineagebox"})
     assert api.json() == {"detail": "No such image"}
+    long = "9" * 20  # a mangled link's number, longer than the catalog's go: nothing there, not a fault
+    for url in (f"/image/{long}", f"/person/{long}", f"/news/{long}", f"/album/{long}"):
+        assert client.get(url).status_code == 404, url
+    photo = image_id(con, rel(ZOO, "DSC_0002.jpg"))
+    for url in (*(f"/image/{photo}?ctx={kind}:{long}" for kind in ("person", "folder", "tour", "album")),
+                f"/search?people={long},{'9' * 4400}&from={long}", f"/api/search/suggest?q=e&people={'9' * 4400}",
+                f"/home/family?before=2020-06-20&month=2020-06-{'9' * 4400}",
+                "/home/family?before=2020-06-20&month=2020-06x"):
+        assert client.get(url).status_code == 200, url[:60]
+    assert client.get(f"/settings/tour-types/{'9' * 4400}").status_code == 404
     r = client.post("/api/settings", json={"ingest_threads": 99}, headers=APP)  # a module's Problem, no wrapper
     assert r.status_code == 400 and "Photos read at a time" in r.json()["detail"]
     gone = client.post("/api/people/99999/sex", json={"sex": "male"}, headers=APP)  # merged away since the page

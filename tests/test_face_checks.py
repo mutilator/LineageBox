@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from lineagebox import date_hints, dedup, face_ages, faces, people, scan_dates, settings
+from lineagebox import date_hints, dedup, events, face_ages, faces, people, scan_dates, settings
 from lineagebox.web import app as webapp
 from tests.conftest import LAN, rel, write_jpeg
 
@@ -78,6 +78,67 @@ def test_names_that_dont_fit_an_age(con):
     assert fine not in found and adult not in found and undated not in found
     assert [c["face_id"] for c in face_ages.age_checks(con, {early})] == [child]
     assert face_ages.before_birth_by_camera(con) == {"Cam": 1}
+
+
+@pytest.mark.parametrize("written, taken, could_be", [
+    ("before 1960", "1955-06-01", True), ("about 1950", "1949-06-01", True), ("about 1950", "1939-06-01", False),
+    ("after 1960", "1955-06-01", False), ("between 1950 and 1955", "1949-06-01", False),
+    ("between 1950 and 1955", "1951-06-01", True), ("1960", "1955-06-01", False)])
+def test_a_birth_date_not_known_exactly_rules_out_only_what_it_does(con, written, taken, could_be):
+    """Someone born before 1960 may be in a photo of 1955: they are recognized and suggested there."""
+    ruth, date = people.person_id(con, "Ruth Baker"), events.parse_date(written)
+    con.execute("INSERT INTO event(person_id, tag, date, sort_date) VALUES (?, 'BIRT', ?, ?)",
+                (ruth, date.gedcom, date.sort))
+    for n in range(1, 5):
+        face(con, photo(con, n, f"{taken}T10:00:0{n}"), like(A), ruth, "user")
+    unnamed = face(con, photo(con, 5, f"{taken}T11:00:00"), like(A))
+    con.commit()
+    assert len(face_ages.age_checks(con)) == (0 if could_be else 4)
+    assert (unnamed in people.suggest_for_photo(con, 5)) == could_be
+    assert people.identify(con) == (1 if could_be else 0)
+
+
+def test_a_young_childs_face_of_someone_born_by_or_after_a_year(con):
+    """Grown up by then is what the latest birth the date allows says: nothing, for someone born after 1950."""
+    for n, written in enumerate(("before 1950", "after 1950", "between 1950 and 1965", "about 1950"), 1):
+        pid, date = people.person_id(con, f"Person {n}"), events.parse_date(written)
+        con.execute("INSERT INTO event(person_id, tag, date, sort_date) VALUES (?, 'BIRT', ?, ?)",
+                    (pid, date.gedcom, date.sort))
+        face(con, photo(con, n, f"1980-01-01T10:00:0{n}"), like(A), pid, "user", age=5)
+    settings.put(con, scan_dates.OK_KEY, [1, 2, 3, 4])  # the photos' dates are right
+    assert [c["name"] for c in face_ages.age_checks(con)] == ["Person 1", "Person 4"]
+
+
+@pytest.mark.parametrize("written, child, says", [
+    ("before 1960", False, (None, None, [])), ("before 1960", True, (None, 1972, ["child"])),
+    ("after 1960", True, (1960, None, ["after 1960"])), ("about 1950", True, (1945, 1967, ["about 1950", "child"])),
+    ("between 1950 and 1955", False, (1950, None, ["between 1950 and 1955"])),
+    ("June 1950", True, (1950, 1962, ["in 1950", "child"]))])
+def test_a_probable_date_goes_by_what_a_birth_date_allows(con, written, child, says):
+    ruth, when = people.person_id(con, "Ruth Baker"), events.parse_date(written)
+    con.execute("INSERT INTO event(person_id, tag, date, sort_date) VALUES (?, 'BIRT', ?, ?)",
+                (ruth, when.gedcom, when.sort))
+    face(con, photo(con, 1, "2019-01-01T10:00:00", source="mtime"), A, ruth, "user", age=5 if child else 40)
+    con.commit()
+    lower, upper, why = date_hints.from_people(con, 1)
+    assert (lower, upper) == says[:2] and len(why) == len(says[2])
+    assert all(word in line for word, line in zip(says[2], why))
+
+
+@pytest.mark.parametrize("written, taken, listed, span", [
+    ("before 1960", "1985-06-01", True, None), ("after 1960", "1985-06-01", False, None),
+    ("about 1960", "1981-06-01", False, None), ("about 1960", "1985-06-01", True, "between 1955 and 1977"),
+    ("1960", "1981-06-01", True, "between 1960 and 1972")])
+def test_looks_too_young_only_when_grown_up_by_any_birth_the_date_allows(con, written, taken, listed, span):
+    ruth, when = people.person_id(con, "Ruth Baker"), events.parse_date(written)
+    con.execute("INSERT INTO event(person_id, tag, date, sort_date) VALUES (?, 'BIRT', ?, ?)",
+                (ruth, when.gedcom, when.sort))
+    face(con, photo(con, 1, f"{taken}T10:00:00"), A, ruth, "user", age=5)
+    con.commit()
+    found = scan_dates.young(con)
+    assert (1 in found) == listed
+    said = scan_dates.suggestions(con, {"id": 1, "kind": None, "young": found.get(1)})
+    assert [s["text"] for s in said if (s["text"] or "").startswith("between")] == ([span] if span else [])
 
 
 def test_a_birth_year_from_child_faces(con):
@@ -194,6 +255,21 @@ def test_a_copy_takes_its_groups_camera_date(con):
     assert dated[2] == ("2012-06-03T10:00:00", "copy")
     assert dated[3] == ("1987-07-01T00:00:00", "user")  # a date set by hand stays
     assert dedup.share_dates(con) == 0  # already taken
+
+
+def test_a_copy_takes_the_earliest_camera_date_when_the_best_copy_has_none(con):
+    """The photo that stands for the group has no camera's date: of the others', the earliest is when it was taken (a
+    later one is an edit's)."""
+    base = 0x0F0F0F0F0F0F0F0F
+    for n, taken, source, pixels in ((1, "2020-02-02T12:00:00", "mtime", 400), (2, "2014-08-09T10:00:00", "exif", 100),
+                                     (3, "2012-06-03T10:00:00", "exif", 90), (4, "2013-01-01T10:00:00", "exif", 80)):
+        photo(con, n, taken, source, width=pixels, height=1)
+        con.execute("UPDATE image SET phash = ? WHERE id = ?", (base ^ n, n))
+    con.commit()
+    dedup.group(con)
+    assert con.execute("SELECT DISTINCT dup_group_id FROM image").fetchall()[0][0] == 1
+    assert tuple(con.execute("SELECT taken_at, taken_at_source FROM image WHERE id = 1").fetchone()) == (
+        "2012-06-03T10:00:00", "copy")
 
 
 def test_a_probable_date_for_a_scan(con, cfg):

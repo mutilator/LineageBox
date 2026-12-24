@@ -1,0 +1,8 @@
+# What the speech-to-text service's image installs, at the versions LineageBox's own image has. Made into
+# requirements.txt with uv, from the project's root, after docker/requirements.txt (docker/requirements.in says how):
+#
+#   uv pip compile whisper_service/requirements.in -o whisper_service/requirements.txt --generate-hashes --python-version 3.12 --python-platform linux --only-binary :all:
+-c ../docker/requirements.txt
+fastapi
+uvicorn
+httpx

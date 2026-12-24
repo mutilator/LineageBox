@@ -7,10 +7,11 @@ What it promises (docs/telemetry.md, and the privacy page at https://lineagebox.
   messages, and the service would not keep them if one did.
 - No address is kept: not in the catalog (reports.db), not in nginx's log for this site (it logs none). An address
   is used for two things as the request comes in: the limit on how often one may send (held in memory, as a keyed
-  hash, for an hour), and the country, only for a report whose admin ticked Country, when the table is there
-  (countries.py).
-- One report a day from each LineageBox (a second one that day replaces the first), kept KEEP_DAYS; then what they
-  add up to, month by month (installs, and versions), and nothing else.
+  hash, for an hour; an IPv6 one with the rest of its home's), and the country, only for a report whose admin ticked
+  Country, when the table is there (countries.py).
+- One report a day from each LineageBox (a second one that day takes the first one's place, with what the first said
+  of errors and updates: Store.put), kept KEEP_DAYS; then what they add up to, month by month (installs, and
+  versions), and nothing else.
 - POST /v1/forget with a LineageBox's number deletes all of its reports at once.
 - What the reports add up to is public: GET / (the page) and /v1/stats (the same as JSON). No LineageBox's number is
   ever shown, and a country with fewer than FEW LineageBoxes is counted as "other".
@@ -35,6 +36,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
 from lineagebox import __version__, telemetry
+from lineagebox.names import one_home
 from lineagebox.telemetry_service.countries import Countries
 
 HERE = Path(__file__).resolve().parent  # stats.html and stats.css
@@ -46,6 +48,8 @@ KEEP_DAYS = 90           # a day's report is kept this long, then only the month
 ACTIVE_DAYS = 30         # a LineageBox counts on the page while it has sent a report this recently
 PER_HOUR = 30            # reports and deletions an hour from one address
 FEW = 3                  # a country with fewer LineageBoxes than this is "other" on the page
+MOST_VERSIONS = 15       # versions the page lists: those most run, the rest together as "other"
+FORGET_EVERY = 600       # seconds between looks for addresses not heard from in an hour
 STATS_EVERY = 600        # seconds the page's numbers are kept before they are worked out again
 INSTALL = re.compile(r"[0-9a-f]{32}")
 VERSION = re.compile(r"\d{1,3}\.\d{1,3}\.\d{1,3}([.+-]?[0-9a-z.]{1,20})?")
@@ -112,7 +116,7 @@ def _value(kind: str, v):
         if not isinstance(v, dict):
             return None
         return {k: n for k, n in list(v.items())[:30]
-                if isinstance(k, str) and telemetry.STAGE.fullmatch(k) and n in telemetry.RANGE_LABELS}
+                if isinstance(k, str) and telemetry.STAGE.fullmatch(k) and _value("range", n)}
     if kind == "errors":
         if not isinstance(v, list):
             return None
@@ -123,7 +127,7 @@ def _value(kind: str, v):
             stage, error, at, count = (e.get(k) for k in ("stage", "error", "at", "count"))
             if (isinstance(stage, str) and telemetry.STAGE.fullmatch(stage) and isinstance(error, str)
                     and telemetry.ERROR_NAME.fullmatch(error) and isinstance(at, str)
-                    and (at == "" or telemetry.CODE_LINE.fullmatch(at)) and count in telemetry.RANGE_LABELS):
+                    and (at == "" or telemetry.CODE_LINE.fullmatch(at)) and _value("range", count)):
                 out.append({"stage": stage, "error": error, "at": at, "count": count})
         return out
     return None
@@ -168,8 +172,17 @@ class Store:
             return self.con.execute(sql, args).fetchall()
 
     def put(self, install: str, version: str, sections: dict, country: str | None, day: str | None = None) -> None:
-        self.run("INSERT OR REPLACE INTO report(install, day, version, sections, country) VALUES (?, ?, ?, ?, ?)",
-                 (install, day or today(), version, json.dumps(sections, sort_keys=True), country))
+        """Keep a day's report. A LineageBox sends one every 20 hours or so, so some days get two, and it says what
+        went wrong and how an update went once only: the second takes those over from the first (_with_news)."""
+        day = day or today()
+        with self.lock:
+            before = self.con.execute("SELECT sections FROM report WHERE install = ? AND day = ?",
+                                      (install, day)).fetchone()
+            if before:
+                sections = _with_news(sections, json.loads(before["sections"]))
+            self.con.execute("INSERT OR REPLACE INTO report(install, day, version, sections, country) "
+                             "VALUES (?, ?, ?, ?, ?)",
+                             (install, day, version, json.dumps(sections, sort_keys=True), country))
 
     def sweep(self, on: date | None = None) -> int:
         """Once a day: this month's and last month's sums made again (both still whole in the reports kept), then
@@ -189,6 +202,27 @@ class Store:
             return self.con.execute("DELETE FROM report WHERE day < ?", (cutoff,)).rowcount
 
 
+def _with_news(sections: dict, before: dict) -> dict:
+    """A report's parts with what the one before it that day said of errors and updates, in the parts it has too: one
+    unticked since stays out."""
+    out = dict(sections)
+    if "problems" in out and (first := before.get("problems", {}).get("errors")):
+        again = out["problems"].get("errors", [])
+        seen = {(e["stage"], e["error"], e["at"]) for e in again}
+        out["problems"] = {**out["problems"], "errors": (again + [
+            e for e in first if (e["stage"], e["error"], e["at"]) not in seen])[:telemetry.MOST_ERRORS]}
+    if "updates" in out:
+        out["updates"] = {**before.get("updates", {}), **{k: v for k, v in out["updates"].items() if v}}
+    return out
+
+
+def _most(counts: Counter, most: int) -> list[tuple[str, int]]:
+    """The most common, and the rest together as "other"."""
+    shown = counts.most_common(most)
+    rest = sum(counts.values()) - sum(n for _, n in shown)
+    return shown + ([("other", rest)] if rest else [])
+
+
 def stats(store: Store, on: date | None = None) -> dict:
     """What the reports add up to, for the public page: every LineageBox that sent one in the last ACTIVE_DAYS, at
     its latest report; errors and updates over all reports of those days."""
@@ -197,8 +231,8 @@ def stats(store: Store, on: date | None = None) -> dict:
     rows = store.run("""SELECT install, version, sections, country FROM report r WHERE day >= ?
                         AND day = (SELECT max(day) FROM report WHERE install = r.install)""", (since,))
     latest = [(r["version"], json.loads(r["sections"]), r["country"]) for r in rows]
-    out = {"installs": len(latest), "versions": Counter(v for v, _, _ in latest).most_common(), "sections": {},
-           "as_of": on.isoformat()}
+    out = {"installs": len(latest), "versions": _most(Counter(v for v, _, _ in latest), MOST_VERSIONS),
+           "sections": {}, "as_of": on.isoformat()}
     for name, fields in telemetry.FIELDS.items():
         sending = [s[name] for _, s, _ in latest if name in s]
         part = {"sending": len(sending), "fields": {}}
@@ -252,8 +286,8 @@ def create_app(data: Path, countries: Countries | None = None, trust_proxy: bool
     store = Store(data / "reports.db")
     app.state.store = store
     salt = secrets.token_bytes(32)  # for the limits only, and a new one each start: nothing kept can be matched
-    recent: dict[bytes, deque] = defaultdict(deque)
-    recent_lock = threading.Lock()
+    recent: dict[bytes, deque] = defaultdict(deque)  # an address's hash -> its times, this last hour
+    recent_lock, forgot = threading.Lock(), [time.monotonic()]
     kept = {"at": -1e9, "stats": None}
     pages = jinja2.Environment(loader=jinja2.FileSystemLoader(HERE), autoescape=True)
 
@@ -267,8 +301,17 @@ def create_app(data: Path, countries: Countries | None = None, trust_proxy: bool
             return request.headers.get("x-real-ip", peer).strip()
         return peer
 
+    def forget_callers() -> None:
+        """Those not heard from in the last hour go: by itself (main), and as requests come in."""
+        with recent_lock:
+            forgot[0] = time.monotonic()
+            for key in [k for k, times in recent.items() if forgot[0] - times[-1] > 3600]:
+                del recent[key]
+
     def often(request: Request) -> None:
-        key = hmac.new(salt, caller(request).encode(), hashlib.sha256).digest()
+        if time.monotonic() - forgot[0] > FORGET_EVERY:
+            forget_callers()
+        key = hmac.new(salt, one_home(caller(request)).encode(), hashlib.sha256).digest()
         with recent_lock:
             times = recent[key]
             while times and time.monotonic() - times[0] > 3600:
@@ -276,9 +319,6 @@ def create_app(data: Path, countries: Countries | None = None, trust_proxy: bool
             if len(times) >= PER_HOUR:
                 raise HTTPException(429, "Too many reports from here just now.")
             times.append(time.monotonic())
-            if len(recent) > 100_000:  # forget the quiet ones
-                for k in [k for k, t in recent.items() if not t]:
-                    del recent[k]
 
     async def body(request: Request):
         raw = await request.body()
@@ -294,7 +334,7 @@ def create_app(data: Path, countries: Countries | None = None, trust_proxy: bool
             kept.update(at=time.monotonic(), stats=stats(store))
         return kept["stats"]
 
-    app.state.sweep = store.sweep
+    app.state.sweep, app.state.forget_callers, app.state.recent = store.sweep, forget_callers, recent
     app.state.forget_stats = lambda: kept.update(at=-1e9)
 
     @app.get("/v1/")
@@ -361,7 +401,9 @@ def main(action: str, host: str, port: int, data: str) -> None:
                         print(f"deleted {n} report(s) older than {KEEP_DAYS} days", flush=True)
                 except Exception as e:  # a busy disk: next time
                     print(f"sweep failed: {e}", flush=True)
-                time.sleep(86400)
+                for _ in range(86400 // FORGET_EVERY):
+                    time.sleep(FORGET_EVERY)
+                    app.state.forget_callers()
 
         threading.Thread(target=every_day, daemon=True, name="sweep").start()
         print(f"usage reports on http://{host}:{port}/ ({len(countries) if countries else 'no'} country ranges)",

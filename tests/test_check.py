@@ -1,13 +1,16 @@
-"""Damaged files (check.py): photos a disk spoilt are found by reading them whole, previews that are gone are made
+"""Damaged files (check.py): photos a disk damaged are found by reading them whole, previews that are gone are made
 again, and Cleanup → Damaged files removes or keeps them."""
+import hashlib
+import io
 import os
+import re
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw
 
-from lineagebox import check, cli
+from lineagebox import check, cli, db, settings
 from lineagebox.ingest import STAGE_INGEST, ingest
 from lineagebox.scan import scan
 from lineagebox.web import app as webapp
@@ -66,9 +69,103 @@ def test_damage_is_found(con, cfg, damaged):
     assert check.progress(con)["damaged"] == 3
 
 
+@pytest.mark.parametrize("how", [{"optimize": True}, {"progressive": True}, {}], ids=["optimize", "progressive", "plain"])
+def test_an_even_area_is_not_damage(how):
+    """A scanned letter, a chat's screenshot, a picture on black: saved with tables of its own, as editors and web sites
+    do, its even parts are long runs of zeros, as a lost disk block is."""
+    page = Image.new("RGB", (2550, 3300), "white")
+    draw = ImageDraw.Draw(page)
+    for line in range(20):
+        for word in range(12):
+            draw.rectangle((300 + word * 160, 300 + line * 70, 420 + word * 160, 330 + line * 70), fill="black")
+    out = io.BytesIO()
+    page.save(out, "JPEG", quality=90, **how)
+    assert check._jpeg(out.getvalue()) is None
+    # a block a disk lost in such a file's picture is still told apart: it begins and ends where the disk's blocks do
+    out = io.BytesIO()
+    Image.effect_noise((800, 600), 60).convert("RGB").save(out, "JPEG", quality=90, **how)
+    data = bytearray(out.getvalue())
+    at = len(data) // 2 // 4096 * 4096
+    data[at:at + 8192] = bytes(8192)
+    assert "blank stretch of 8 KB" in check._jpeg(bytes(data))
+
+
+@pytest.mark.parametrize("keeps_time", [False, True], ids=["new-time", "with-its-time"])
+def test_a_good_copy_put_over_a_damaged_file_clears_it(con, cfg, library, keeps_time):
+    """What the Damaged files page advises. Windows Explorer and cp -p give the copy the backup's time, the very one the
+    damaged file has."""
+    path = noisy_jpeg(library / "a.jpg", 1)
+    good, at = path.read_bytes(), path.stat()
+    scan(con, cfg)
+    ingest(con, cfg)
+    path.write_bytes(good[:len(good) // 2] + bytes(len(good) - len(good) // 2))
+    os.utime(path, ns=(at.st_atime_ns, at.st_mtime_ns))
+    check.check(con, cfg)
+    checked_at, = [f["checked_at"] for f in check.damaged(con)]
+    settings.put(con, check.AGAIN_KEY, "2020-01-01")  # the next day: read again, and damaged still, so nothing is new
+    assert check.check(con, cfg) == (0, 0) and [f["checked_at"] for f in check.damaged(con)] == [checked_at]
+    if not keeps_time:
+        check.mark_fine(con, [f["id"] for f in check.damaged(con)])  # said of the old contents, not of the new
+    path.write_bytes(good)
+    os.utime(path, ns=(at.st_atime_ns, at.st_mtime_ns + (0 if keeps_time else 60 * 10**9)))
+    scan(con, cfg)
+    ingest(con, cfg)
+    assert check.check(con, cfg) == (1, 0) and not check.damaged(con)
+    assert settings.get(con, check.OK_KEY, []) == []
+
+
+def test_damaged_files_are_not_read_over_and_over(con, cfg, damaged, monkeypatch):
+    check.check(con, cfg)
+    read, real = [], check.problem
+    monkeypatch.setattr(check, "problem", lambda path, *a: read.append(path.name) or real(path, *a))
+    monkeypatch.setattr(check, "_written_since", lambda st, row: row["path"].endswith("blank.jpg"))
+    check.check(con, cfg)
+    assert read == ["blank.jpg"]  # the disk says it was written to
+    settings.put(con, check.AGAIN_KEY, "2020-01-01")
+    check.check(con, cfg)
+    assert sorted(read) == ["blank.jpg", "blank.jpg", "changed.jpg", "short.jpg"]  # once a day, all of them
+
+
+def test_a_photo_turned_while_files_are_checked_is_not_damaged(con, cfg, damaged):
+    """Turned with a tag it had already, a file keeps its size, and LineageBox keeps its time."""
+    path, version = cfg.share_root / rel("Damaged", "good.jpg"), slice(11, 13)  # a byte of its header
+
+    def meanwhile():  # asked when the list of files has been read, before the first is
+        spoil(path, lambda data: data.__setitem__(version, b"\x01\x02"))
+        web = db.connect(cfg, migrate_schema=False)  # as writeback does: the new contents, in the file and here
+        web.execute("UPDATE image SET sha256 = ? WHERE id = (SELECT image_id FROM file WHERE id = ?)",
+                    (hashlib.sha256(path.read_bytes()).hexdigest(), damaged["good"]))
+        web.commit()
+        web.close()
+        return False
+    check.check(con, cfg, stop=meanwhile)
+    row = con.execute("SELECT checked_at, damage FROM file WHERE id = ?", (damaged["good"],)).fetchone()
+    assert row[:] == (None, None)
+    assert check.check(con, cfg) == (1, 0)  # checked the next time, as it is now
+
+
+def test_good_copies_elsewhere_are_those_on_the_disk(con, cfg, damaged, library):
+    good = library / "Damaged" / "good.jpg"
+    for name in ("a", "b", "c", "d"):
+        (library / "Backup" / f"{name}.jpg").parent.mkdir(exist_ok=True)
+        (library / "Backup" / f"{name}.jpg").write_bytes(good.read_bytes())
+    scan(con, cfg)
+    ingest(con, cfg)
+    spoil(good, lambda data: data.__setitem__(slice(-2000, None), bytes(2000)))
+    check.check(con, cfg)
+    copies = lambda: next(f["good_copies"] for f in check.damaged(con, cfg) if f["path"].endswith("good.jpg"))
+    assert copies() == 4
+    (library / "Backup" / "a.jpg").unlink()  # by hand, since the last scan
+    (library / "Backup" / "b.jpg").write_bytes(b"cut")
+    (library / "Backup" / "c.jpg").write_bytes(good.read_bytes() + b"written into")
+    assert copies() == 1
+    scan(con, cfg)
+    assert copies() == 1  # a changed file is no copy until it is read
+
+
 def test_a_changed_file_is_the_scans(con, cfg, damaged, library):
     path = library / "Damaged" / "good.jpg"
-    path.write_bytes(path.read_bytes() + b"more")  # its size changed: read again as a new photo, not "damaged"
+    path.write_bytes(path.read_bytes() + b"more")  # its size changed: read again, not "damaged"
     check.check(con, cfg)
     assert con.execute("SELECT checked_at, damage FROM file WHERE id = ?", (damaged["good"],)).fetchone()[:] == (None,
                                                                                                                  None)
@@ -88,6 +185,7 @@ def test_the_damaged_files_page(con, cfg, damaged):
     check.check(con, cfg)
     c = TestClient(webapp.create_app(cfg), client=LAN)
     page = c.get("/cleanup/damaged").text
+    assert re.search(r'<input type="checkbox" name="image" value="\d+" aria-label="[^"]*changed\.jpg"', page)
     assert "blank stretch" in page and "the only copy" in page and "Damaged files" in c.get("/cleanup").text
     assert c.post("/api/damaged/ok", json={"image_ids": [damaged["changed"]]}, headers=APP).status_code == 200
     assert "changed.jpg" not in c.get("/cleanup/damaged").text

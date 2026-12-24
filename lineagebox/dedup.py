@@ -52,9 +52,15 @@ def group(con: sqlite3.Connection) -> tuple[int, int]:
             for j in members:
                 rep_of[j] = i
 
+    before = dict(con.execute("SELECT id, dup_group_id FROM image WHERE dup_group_id IS NOT NULL").fetchall())
+    now = {int(ids[i]): int(ids[rep]) for i, rep in rep_of.items()}
     con.execute("UPDATE image SET dup_group_id = NULL WHERE dup_group_id IS NOT NULL")
-    con.executemany("UPDATE image SET dup_group_id = ? WHERE id = ?",
-                    ((int(ids[rep]), int(ids[i])) for i, rep in rep_of.items()))
+    con.executemany("UPDATE image SET dup_group_id = ? WHERE id = ?", ((rep, i) for i, rep in now.items()))
+    # A photo is searched by what was said of any copy in its group: those of a group that changed, again (new photos
+    # aren't in the index yet, and get into it with their group)
+    changed = [i for i in before.keys() | now.keys() if before.get(i) != now.get(i)]
+    con.executemany("INSERT OR IGNORE INTO search_stale(image_id) SELECT rowid FROM search_fts WHERE rowid = ?",
+                    ((g,) for g in {group.get(i, i) for i in changed for group in (before, now)}))
     con.commit()
     share_dates(con)
     return len(set(rep_of.values())), len(rep_of)

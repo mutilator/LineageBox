@@ -2,18 +2,18 @@
 {#- A family book (book.py, routes/book.py): made to be printed, or saved as a PDF from the print window. book.css
     gives it its pages: a cover, the contents of a branch, and a page (or more) for each person. #}
 {% macro portrait(p, size="") %}<span class="portrait {{ size }}"><img src="/p/{{ p.sha }}" alt="" style="width: {{ p.width }}%; left: {{ p.left }}%; top: {{ p.top }}%"></span>{% endmacro %}
-{% set first = book.chapters[0] %}
+{% set first = book.chapters[0] if person_id > 0 else {} %}{# brothers and sisters whose parents aren't entered: no one's portrait #}
 {% block title %}{% if book.branch %}{% trans title=book.title %}The family of {{ title }}: a book{% endtrans %}{% else %}{% trans title=book.title %}{{ title }}: a book{% endtrans %}{% endif %}{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/book.css?v={{ static_version }}">{% endblock %}
-{% block body_class %}{% trans %}book-page{% endtrans %}{% endblock %}
+{% block body_class %}book-page{% endblock %}
 {% block main %}
 <div class="book-tools">
-  <nav class="crumbs"><a href="/person/{{ person_id }}">{{ book.title }}</a><span class="sep">/</span><h1>{{ _("A book of the family") if book.branch else _("A book") }}</h1></nav>
+  <nav class="crumbs"><a href="{{ "/person/%d"|format(person_id) if person_id > 0 else "/family/tree?root=%d"|format(person_id) }}">{{ book.title }}</a><span class="sep">/</span><h1>{{ _("A book of the family") if book.branch else _("A book") }}</h1></nav>
   <p class="actions">
     <button type="button" class="primary" data-print>{% trans %}Print or save as a PDF{% endtrans %}</button>
-    {%- if book.branch %}
+    {%- if book.branch and person_id > 0 %}
     <a class="button quiet" href="/book/person/{{ person_id }}">{% trans title=book.title %}Only {{ title }}{% endtrans %}</a>
-    {%- else %}
+    {%- elif not book.branch %}
     <a class="button quiet" href="/book/branch/{{ person_id }}">{% trans title=book.title %}With everyone descended from {{ title }}{% endtrans %}</a>
     {%- endif %}
   </p>
@@ -40,7 +40,9 @@
       {%- endfor %}
     </ol>
     {%- if book.left_out %}
-    <p class="hint">{% trans count=book.left_out %}{{ count }} more descendant would make the book too long: the book of one of the youngest here has theirs.{% pluralize %}{{ count }} more descendants would make the book too long: the book of one of the youngest here has theirs.{% endtrans %}</p>
+    <p class="hint">{% trans count=book.left_out %}{{ count }} more descendant would make the book too long, and is left out.{% pluralize %}{{ count }} more descendants would make the book too long, and are left out.{% endtrans %}
+      {%- if book.more_in %} {% trans %}The books of these people here have more of them:{% endtrans %}
+      {%- for ch in book.chapters if ch.id in book.more_in %} <a href="/book/branch/{{ ch.id }}">{{ ch.name }}</a>{{ "," if not loop.last else "." }}{% endfor %}{% endif %}</p>
     {%- endif %}
   </section>
   {%- endif %}
@@ -62,7 +64,7 @@
     <h3>{% trans %}Life{% endtrans %}</h3>
     <ul class="book-life">
       {%- for e in ch.life %}
-      <li><b>{{ e.what }}</b>{% if e.with %} {% trans with_=e.with %}with {{ with_ }}{% endtrans %}{% endif %}{% if e.when %}, {{ e.when }}{% endif %}{% if e.where %}, {{ e.where }}{% endif %}
+      <li><b>{{ e.what }}</b>{% if e.when %}, {{ e.when }}{% endif %}{% if e.where %}, {{ e.where }}{% endif %}
         {%- if e.note %}<span class="book-note">{{ e.note }}</span>{% endif %}</li>
       {%- endfor %}
     </ul>

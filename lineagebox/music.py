@@ -13,6 +13,7 @@ import os
 import random
 import re
 import sqlite3
+import time
 from pathlib import Path
 
 from lineagebox import clock, errors, tools, video
@@ -125,6 +126,7 @@ def add(con: sqlite3.Connection, cfg: Config, account_id: int | None, name: str,
         target = folder(cfg) / file
         if target.exists():
             part.unlink()
+            os.utime(target)  # in use again: not one sweep may take for left over
         else:
             os.replace(part, target)
         title = " ".join(Path(name).stem.replace("_", " ").split())[:100] or "Music"
@@ -158,6 +160,26 @@ def remove(con: sqlite3.Connection, cfg: Config, track_id: int) -> None:
     con.commit()
     if not con.execute("SELECT 1 FROM music WHERE file = ?", (row["file"],)).fetchone():
         path_of(cfg, row).unlink(missing_ok=True)
+
+
+def files_of_account(con: sqlite3.Connection, account_id: int) -> set[str]:
+    return {r[0] for r in con.execute("SELECT file FROM music WHERE account_id = ?", (account_id,))}
+
+
+def sweep(con: sqlite3.Connection, cfg: Config, files: set[str] = frozenset()) -> int:
+    """Delete the files no track names any more: these (an account's that was removed), and any left from before or by
+    an upload cut off. One less than a day old may be a track being added right now, so it is left unless it is one
+    of these. Returns how many went."""
+    if not folder(cfg).is_dir():
+        return 0
+    named = {r[0] for r in con.execute("SELECT file FROM music")}
+    gone = 0
+    for path in folder(cfg).iterdir():
+        if path.name not in named and path.is_file() \
+                and (path.name in files or path.stat().st_mtime < time.time() - 24 * 3600):
+            path.unlink(missing_ok=True)
+            gone += 1
+    return gone
 
 
 def shuffled(tracks: list[dict], rng: random.Random | None = None) -> list[dict]:

@@ -28,10 +28,12 @@
     <legend>{% trans %}What may it do?{% endtrans %}</legend>
     <label><input type="radio" name="scope" value="read"{% if wanted == "read" %} checked{% endif %}>
       <span><b>{% trans %}Look only{% endtrans %}</b>
-      <span class="hint">{% trans %}It can read the family tree, the papers and what is known about the photos you see. It changes nothing.{% endtrans %}</span></span></label>
+      <span class="hint">{% trans %}It can read what you see of the family tree, the papers and the names of the photo files. It changes nothing.{% endtrans %}</span></span></label>
     <label><input type="radio" name="scope" value="write"{% if wanted == "write" %} checked{% endif %}>
       <span><b>{% trans %}Look and make changes{% endtrans %}</b>
-      <span class="hint">{% trans %}It can also add and change people, life events, family links and papers, and add files, as you can. Each change shows on Cleanup → Recent changes, where it can be undone.{% endtrans %}</span></span></label>
+      <span class="hint">{% trans %}It can also add and change people, life events, family links and papers, and add files, as you can.{% endtrans %}
+        {%- if not account or account.role == "admin" %} {% trans %}These changes show on Cleanup → Recent changes, where they can be undone; files it adds can't be taken out there. It can also bring in a family tree file, which can't be undone: make a backup first (Settings → Backup).{% endtrans %}
+        {%- else %} {% trans %}An admin can undo these changes later, but not take out files it adds.{% endtrans %}{% endif %}</span></span></label>
   </fieldset>
   <p class="actions">
     <button type="submit" class="primary">{% trans %}Let it in{% endtrans %}</button>

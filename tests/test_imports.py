@@ -206,6 +206,36 @@ def test_takeouts_names_for_its_files():
     assert imports.takeout_json(long, names) == f"{long}.supplemental-metadata"[:46] + ".json"
     assert imports.takeout_json("IMG_4-edited.jpg", names) == "IMG_4.jpg.json"
     assert imports.takeout_json("IMG_5.jpg", names) is None
+    # two photos called IMG_6: the edited copy of the second goes with the second, or with none, never with the first
+    names |= {n.lower(): n for n in ("IMG_6.jpg.json", "IMG_6.jpg(1).json", "IMG_7.jpg.json", "beach.jpg.json",
+                                     "IMG_8.jpg.supplemental-metadata(2).json")}
+    assert imports.takeout_json("IMG_6-edited.jpg", names) == "IMG_6.jpg.json"
+    for edited in ("IMG_6-edited(1).jpg", "IMG_6-bearbeitet(1).jpg", "IMG_6(1)-edited.jpg"):
+        assert imports.takeout_json(edited, names) == "IMG_6.jpg(1).json"
+    assert imports.takeout_json("IMG_8-edited(2).jpg", names) == "IMG_8.jpg.supplemental-metadata(2).json"
+    assert imports.takeout_json("IMG_7-edited(1).jpg", names) is None and imports.takeout_json("IMG_7(1).jpg", names) is None
+    assert imports.takeout_json("beach-2.jpg", names) is None  # another photo, not an edited copy of beach.jpg
+
+
+def test_the_day_a_print_was_scanned_is_not_when_it_was_taken(con, cfg, library):
+    """Photo programs write the day a scan was made as xmp:CreateDate: it doesn't take the place of the date in its
+    folder's or its file's name, which exif:DateTimeOriginal does; on a photo dated only by its file's time, it does."""
+    ns = 'xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreateDate="2012-03-04T10:11:12"'
+    names = ("folder.jpg", "scan_19781225_101112.jpg", "taken.jpg", "bare.jpg")
+    for n, name in enumerate(names):
+        extra = ns + (' exif:DateTimeOriginal="1979-01-01T09:00:00"' if name == "taken.jpg" else "")
+        photo(library / "Prints" / name, size=(410 + n, 300), taken=None, meta=packet(extra=extra))
+    read(con, cfg)
+    images = [image_of(con, "Prints", name) for name in names]
+    con.execute("UPDATE image SET taken_at = '1978-12-25T00:00:00', taken_at_source = 'folder' WHERE id IN (?, ?)",
+                (images[0], images[2]))
+    con.commit()
+    imports.run(con, cfg)
+    dates = [tuple(con.execute("SELECT taken_at, taken_at_source FROM image WHERE id = ?", (i,)).fetchone())
+             for i in images]
+    assert dates == [("1978-12-25T00:00:00", "folder"), ("1978-12-25T10:11:12", "filename"),
+                     ("1979-01-01T09:00:00", "import"), ("2012-03-04T10:11:12", "import")]
+    assert con.execute("SELECT count(*) FROM imported WHERE kind = 'date'").fetchone()[0] == 2
 
 
 def test_iptc_keywords_and_caption(con, cfg, library):
@@ -341,6 +371,33 @@ def test_a_photo_that_cant_be_read_waits_and_the_rest_go_on(con, cfg, library, m
                        (bad,)).fetchone()[0].startswith("ValueError")
     assert {r[0] for r in con.execute("SELECT image_id FROM metadata_read")} >= {good} and \
         bad not in {r[0] for r in con.execute("SELECT image_id FROM metadata_read")}
+
+
+@pytest.mark.parametrize("gone", ["the folder", "what is in it"])
+def test_a_video_is_read_again_when_the_share_was_away(con, cfg, library, gone):
+    """A video isn't opened for what other apps wrote beside it. With the share away nothing is found there, which says
+    nothing: it waits, as a photo does, and what was there comes in once the share is back."""
+    video = photo(library / "Boat" / "sail.jpg", taken=None)
+    (library / "Boat" / "sail.jpg.json").write_text(json.dumps({
+        "description": "Tom's boat", "photoTakenTime": {"timestamp": "1104580800"}}))
+    read(con, cfg)
+    image = image_of(con, "Boat", "sail.jpg")
+    con.execute("UPDATE image SET media = 'video' WHERE id = ?", (image,))
+    con.commit()
+    away = library.parent / "away"
+    video.parent.rename(away)
+    if gone == "what is in it":
+        video.parent.mkdir()
+    imports.run(con, cfg)
+    assert not con.execute("SELECT 1 FROM metadata_read WHERE image_id = ?", (image,)).fetchone()
+    assert con.execute("SELECT error FROM retry WHERE stage = 'metadata' AND item_id = ?", (image,)).fetchone()
+    if gone == "what is in it":
+        video.parent.rmdir()
+    away.rename(video.parent)
+    con.execute("UPDATE retry SET next_at = 0")
+    con.commit()
+    imports.run(con, cfg)
+    assert comments.caption(con, image) == "Tom's boat"
 
 
 def test_a_raw_files_own_xmp_is_found_in_its_first_part(tmp_path):

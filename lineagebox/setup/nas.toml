@@ -23,6 +23,8 @@
 #   model_from        "/path: key": the file and key="value" line naming the model
 #   host_network      run on the machine's own network (routers: Docker's bridge network can't reach DNS there)
 #   rootless          the containers' root is the person who runs Docker (rootless Docker, Podman): user 0 is right
+#   docker_desktop    Docker runs in a small Linux of its own there (Docker Desktop): the setup container sees that
+#                     Linux and not the computer, and only these systems' `detect` is tried on it
 #   windows           paths are Windows' (C:/...)
 #   notes             what trips people up
 #   [[system.users]]  the user and group ids to suggest, most likely first: uid, gid, who; guess = true when the
@@ -1122,9 +1124,14 @@ photos_example = "D:/Photos"
 docker_socket = "/var/run/docker.sock"
 sudo = false
 windows = true
-ids_how = ["Windows has no user ids: folders on its drives can be written by any, so 1000 is fine."]
+docker_desktop = true
+ids_how = [
+  "Windows has no user ids: with Docker Desktop's usual setup, any can write the folders on its drives, so 1000 is fine.",
+  "With virtiofs=true in the .wslconfig file of your user folder (off unless someone turned it on), every file there is root's whoever makes it: pick user 0, group 0.",
+]
 quota = false
 permissions_how = ["Docker Desktop reaches every drive with its usual WSL 2 setup: nothing to change."]
+detect = ["/mnt/host/c", "/host_mnt/c"]
 notes = [
   "Every PC looks like the same address to LineageBox through Docker Desktop, so it can't tell the home network's devices apart: fine at home, but a Linux machine is better for family accounts.",
   "Keep the catalog on the PC's own drive, never a mapped network drive.",
@@ -1133,7 +1140,12 @@ notes = [
 [[system.users]]
 uid = 1000
 gid = 1000
-who = "any user works on Windows' drives"
+who = "any user works on Windows' drives, with Docker Desktop's usual setup"
+
+[[system.users]]
+uid = 0
+gid = 0
+who = "when WSL shares the drives by virtiofs (virtiofs=true in .wslconfig)"
 
 # ---------------------------------------------------------------------------------------------------------------
 [[system]]
@@ -1150,12 +1162,14 @@ install_dir = "~/lineagebox"
 photos_example = "~/Pictures/Family"
 docker_socket = "/var/run/docker.sock"
 sudo = false
+docker_desktop = true
 ids_how = ["Docker Desktop lets any user write the folders it shares, so 1000 is fine."]
 quota = false
 permissions_how = [
   "Docker Desktop → Settings → Resources → File sharing must list the folder (or one it is in).",
   "For folders in Pictures, Documents or an external drive, macOS may ask to let Docker in (System Settings → Privacy & Security).",
 ]
+detect = ["/host_mnt/Users"]
 notes = [
   "Every device looks like the same address to LineageBox through Docker Desktop: fine at home, but a Linux machine is better for family accounts.",
 ]

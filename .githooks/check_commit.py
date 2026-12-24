@@ -26,6 +26,7 @@ through. COMMIT_CHECK_SKIP=large-file,email skips those rules for one commit; `g
 Standard library only (Pillow, when the Python running it has it, reads pictures' GPS), so it runs before any install.
 """
 import bisect
+import codecs
 import fnmatch
 import io
 import os
@@ -55,6 +56,9 @@ class Finding:
 # Folders whose pictures ship with LineageBox: the docs' screenshots and the pages' icons. A photo, video or sound
 # anywhere else is most likely one of the family's, copied in by mistake.
 PICTURE_FOLDERS = ("docs/", "lineagebox/web/static/", "lineagebox/setup/static/", ".github/")
+# how a text file in UTF-16 starts, as Windows PowerShell 5 (command > file.txt) and Notepad's "Unicode" write them:
+# every other byte is a zero, which would have it taken for a program or a picture
+UTF16 = (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
 MEDIA = {"jpg", "jpeg", "jpe", "png", "gif", "webp", "heic", "heif", "avif", "tif", "tiff", "bmp", "ico",
          "nef", "nrw", "cr2", "cr3", "crw", "arw", "srf", "sr2", "dng", "orf", "rw2", "raf", "pef", "srw", "x3f",
          "mp4", "m4v", "mov", "avi", "mkv", "3gp", "mts", "m2ts", "wmv", "mpg", "mpeg", "webm", "vob",
@@ -415,6 +419,8 @@ def check(files: list[tuple[str, bytes | int]], private: Private) -> list[Findin
         if isinstance(data, int):
             found.append(Finding("large-file", path, f"{data / 1048576:.1f} MB, more than {MAX_BYTES // 1048576} MB"))
             continue
+        if data[:2] in UTF16:  # its line endings too: git makes them \n only in what it takes for text
+            data = data.decode("utf-16", "replace").replace("\r\n", "\n").encode("utf-8", "replace")
         if b"\0" in data[:8000]:
             if path.lower().rpartition(".")[2] in MEDIA and has_gps(data):
                 found.append(Finding("gps", path, "the picture says where it was taken (GPS): save it without that"))

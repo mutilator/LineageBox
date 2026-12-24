@@ -150,7 +150,7 @@ def _existing(con: sqlite3.Connection, image_ids: list[int]) -> list[int]:
 
 def _reindex(con: sqlite3.Connection, ids: list[int]) -> None:
     folders = FolderIndex(con)
-    for i in ids:
+    for i in search.with_copies(con, ids):
         search.index_image(con, i, folders)
 
 

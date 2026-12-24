@@ -60,7 +60,7 @@ says what: give its date to the suggested keep, or tick it if it can go anyway.{
     _("the back of the print") if o.back]|select|join("; ") }}
 {%- endmacro %}
 {% include "_pager.html" %}
-<form class="select-form" data-select-api="/api/images/remove" data-reason="similar shots: {{ kinds[kind]|lower }}">
+<form class="select-form" data-select-api="/api/similar/remove" data-reason="similar shots: {{ kinds[kind]|lower }}">
 {% for g in groups %}
 <section class="similar" id="g{{ g.id }}">
   {%- set keeper = g.members|selectattr("keep")|first %}
@@ -79,6 +79,7 @@ says what: give its date to the suggested keep, or tick it if it can go anyway.{
       {%- else %}{{ p.taken_at|date(false) }}{% if date_from[p.taken_at_source] %} · {{ date_from[p.taken_at_source] }}{% endif %}
       {%- endif %}</span>
       <span class="where" title="{{ p.path }}">{{ folder.split("/")[-2:]|join("/") }}</span>
+      {%- if p.damaged %}<span class="why">{% trans %}damaged file{% endtrans %}</span>{% endif %}
       {%- if p.keep %}<b class="keep-note">{% trans %}suggested keep{% endtrans %}</b>{% elif p.why %}<span class="why">{{ p.why }}</span>{% endif %}
       {%- if p.only %}
       <span class="only">{% trans %}Left unticked, as only this one has:{% endtrans %} {{ held(p) }}.</span>

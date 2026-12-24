@@ -30,11 +30,12 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from lineagebox import access, db, demo, errors, i18n
+from lineagebox import access, cleanup, db, demo, errors, i18n, settings, tours
 from lineagebox.config import Config
 from lineagebox.web import frames, routes
 from lineagebox.web.common import (ADMIN, HERE, PUBLIC, LiveProxyHeaders, address_allowed, api_path, body_fits,
-                                   content_policy, host_allowed, is_page, plain_error, public_path, small_body)
+                                   catalog_trouble, content_policy, host_allowed, is_page, plain_error, public_path,
+                                   small_body)
 from lineagebox.web.deps import answer, viewer
 from lineagebox.web.site import Site
 
@@ -78,9 +79,22 @@ def route_gate(request: Request, v: access.Viewer = Depends(viewer)) -> None:
         raise HTTPException(403, "You are seeing the site as someone else: changes are off until you stop.")
 
 
+def _start(cfg: Config) -> None:
+    """Once, as the web app starts: apply the migrations, add the built-in tour types to a new catalog, and record what
+    a removal cut short by the last stop moved (cleanup.settle)."""
+    con = db.connect(cfg)
+    try:
+        tours.add_types(con)
+        cleanup.settle(con, settings.current(con, cfg))
+    except (OSError, sqlite3.OperationalError):  # the catalog busy, or a disk away: the worker does it after its scan
+        con.rollback()
+    finally:
+        con.close()
+
+
 def create_app(cfg: Config, google_http: httpx.Client | None = None) -> FastAPI:
     """The web app. google_http: how Google is reached for signing in (the tests answer for Google)."""
-    db.connect(cfg).close()  # apply migrations once at startup
+    _start(cfg)
     s = Site(cfg, google_http)
     app = FastAPI(title="LineageBox", docs_url=None, redoc_url=None, openapi_url=None,
                   dependencies=[Depends(route_gate)])
@@ -119,7 +133,10 @@ def create_app(cfg: Config, google_http: httpx.Client | None = None) -> FastAPI:
         elif now.accounts_enabled:
             request.state.account = await run_in_threadpool(s.signed_in, request, now)
             if request.state.account is None and not public_path(request.url.path):
-                if request.method == "GET" and is_page(request.url.path):
+                # a part of a page, asked for by the site's script (app.js request()), would have the whole sign-in page
+                # put into the page it is for: the script is told, and says so
+                opened = request.method == "GET" and not request.headers.get("x-requested-with")
+                if opened and is_page(request.url.path):
                     where = request.url.path + (f"?{request.url.query}" if request.url.query else "")
                     return RedirectResponse("/signin?" + urlencode({"next": where}), 303)
                 return JSONResponse({"detail": "Sign in first."}, status_code=401)
@@ -179,19 +196,19 @@ def create_app(cfg: Config, google_http: httpx.Client | None = None) -> FastAPI:
         FastAPI's list of what was wrong."""
         return answer(request, 400, plain_error(exc.errors()))
 
+    @app.exception_handler(OverflowError)
+    async def no_such_number(request: Request, exc: OverflowError):
+        """An address with a number longer than the catalog's go (a mangled link): there is nothing of that number.
+        Another too large number is a real error."""
+        if "SQLite" not in str(exc):
+            raise exc
+        return answer(request, 404, "No such page")
+
     @app.exception_handler(sqlite3.OperationalError)
     async def busy(request: Request, exc: sqlite3.OperationalError):
-        """The database stayed locked past the busy timeout, the disk did not answer, or the catalog belongs to another
-        user than the one LineageBox runs as: say so, instead of a bare "Internal Server Error". Anything else is a
-        real error."""
-        if "locked" in str(exc):
-            message = "The catalog is busy saving other changes. Try again in a moment."
-        elif "disk I/O" in str(exc):
-            message = "The photo disk did not answer (it may be busy with a big copy). Try again in a moment."
-        elif "readonly" in str(exc):
-            message = ("The catalog can't be saved: its folder belongs to another user than the one LineageBox runs "
-                       "as. See Users and permissions in docs/install.md.")
-        else:
+        """Say what is the matter with the catalog (common.catalog_trouble), instead of a bare "Internal Server Error".
+        Anything else is a real error."""
+        if (message := catalog_trouble(exc)) is None:
             raise exc
         if request.url.path.startswith("/api/"):
             return JSONResponse({"detail": message}, status_code=503)

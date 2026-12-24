@@ -84,6 +84,35 @@ def test_one_report_a_day_and_deleting_them(app):
     assert client.post("/v1/forget", json={"install": "x"}).status_code == 400
 
 
+def test_a_second_report_that_day_keeps_the_firsts_news(app):
+    """Reports come every 20 hours or so, and LineageBox says what went wrong, and how an update went, once."""
+    client = TestClient(app)
+
+    def error(at, count="1-9"):
+        return {"stage": "faces", "error": "ValueError", "at": at, "count": count}
+    client.post("/v1/report", json=report(
+        problems={"damaged": "1-9", "errors": [error("faces.py:1"), error("faces.py:2")]},
+        updates={"from": "1.15.5", "updater": "failed"}, setup={"docker": True}))
+    client.post("/v1/report", json=report(problems={"damaged": "0", "errors": [error("faces.py:2", "10-99")]},
+                                          updates={}))
+    (row,) = app.state.store.run("SELECT sections FROM report")
+    assert json.loads(row["sections"]) == {  # all else is the second's
+        "problems": {"damaged": "0", "errors": [error("faces.py:2", "10-99"), error("faces.py:1")]},
+        "updates": {"from": "1.15.5", "updater": "failed"}}
+    client.post("/v1/report", json=report(updates={"updater": "done"}))  # problems unticked since: not kept for it
+    (row,) = app.state.store.run("SELECT sections FROM report")
+    assert json.loads(row["sections"]) == {"updates": {"from": "1.15.5", "updater": "done"}}
+
+
+def test_a_list_where_a_range_belongs_is_dropped(app):
+    client = TestClient(app)
+    body = report(problems={"retry": {"faces": [], "describe": "1-9"}, "damaged": "0", "errors": [
+        {"stage": "faces", "error": "ValueError", "at": "", "count": {}}]})
+    assert client.post("/v1/report", json=body).status_code == 204
+    (row,) = app.state.store.run("SELECT sections FROM report")
+    assert json.loads(row["sections"])["problems"] == {"retry": {"describe": "1-9"}, "damaged": "0", "errors": []}
+
+
 def test_the_country_only_when_asked_and_never_the_address(app, tmp_path):
     client = TestClient(app)
     from_address(client, report(), "8.8.8.8")
@@ -146,6 +175,40 @@ def test_too_many_from_one_address(app):
         assert from_address(client, report(f"{n:032x}"), "8.8.8.8").status_code == 204
     assert from_address(client, report(), "8.8.8.8").status_code == 429
     assert from_address(client, report(), "8.8.8.9").status_code == 204
+
+
+def test_a_homes_ipv6_network_is_one_address(app):
+    client = TestClient(app)
+    codes = [from_address(client, report(f"{n:032x}"), f"2001:db8:5:5::{n:x}").status_code
+             for n in range(1, server.PER_HOUR + 2)]
+    assert codes == [204] * server.PER_HOUR + [429]
+    assert from_address(client, report(), "2001:db8:5:6::1").status_code == 204
+
+
+def test_addresses_are_forgotten_after_an_hour(app, monkeypatch):
+    client = TestClient(app)
+    clock = [server.time.monotonic()]
+    monkeypatch.setattr(server.time, "monotonic", lambda: clock[0])
+    for n in range(20):
+        from_address(client, report(f"{n:032x}"), f"8.8.8.{n}")
+    clock[0] += 1800
+    from_address(client, report(), "8.8.9.1")
+    assert len(app.state.recent) == 21
+    clock[0] += 1801  # half an hour later: those of the first half hour go with the next request, whoever's it is
+    from_address(client, report(), "8.8.9.2")
+    assert len(app.state.recent) == 2
+    clock[0] += 3601
+    app.state.forget_callers()  # and with none, by itself
+    assert not app.state.recent
+
+
+def test_the_page_lists_the_versions_most_run(app):
+    store = app.state.store
+    for n in range(server.MOST_VERSIONS + 3):
+        store.put(f"{n:032x}", f"1.{n}.0", {}, None)
+    store.put(ONE, "1.0.0", {}, None)
+    versions = server.stats(store)["versions"]
+    assert versions[0] == ("1.0.0", 2) and versions[-1] == ("other", 3) and len(versions) == server.MOST_VERSIONS + 1
 
 
 def test_a_stopped_service_says_gone(tmp_path):

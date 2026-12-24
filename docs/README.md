@@ -1,7 +1,7 @@
 # LineageBox documentation
 
 LineageBox is a private family archive: the family tree, with its people's life events and documents, linked to the
-photos and home videos they appear in, and shared with relatives who sign in with Google.
+photos and home videos they appear in, and shared with relatives who sign in with Google or a passkey.
 
 ## Getting started
 
@@ -21,8 +21,8 @@ photos and home videos they appear in, and shared with relatives who sign in wit
 - [Transcripts with Whisper](whisper.md): what is said in videos, sound recordings and recorded stories; on a PC
   with a graphics card or in Docker.
 - [Reaching it by name, HTTPS and from outside](remote-access.md), and putting it on phones' home screens.
-- [Family accounts](family-accounts.md): relatives signing in with Google, who sees what, uploads, New for you, and
-  photo frames' device links.
+- [Family accounts](family-accounts.md): relatives signing in with Google or a passkey, who sees what, uploads,
+  New for you, and photo frames' device links.
 - [A public demo](demo.md): a made-up family's photos for anyone to try, signed in with one click and put back as
   they were every day.
 - [Usage reports (telemetry)](telemetry.md): what LineageBox may tell its project once a day, part by part, what is

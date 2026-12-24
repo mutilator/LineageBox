@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from starlette.background import BackgroundTask
 
 from lineagebox import address, backup, db, export, https, llm, passkeys, serving, settings, speech, tours
-from lineagebox import faces, imports, sidecars, writeback
+from lineagebox import faces, imports, scan, sidecars, writeback
 from lineagebox.llm import Ollama
 from lineagebox.storage import fmt_size
 from lineagebox.web.common import (ADMIN, PRIVATE, AddressBody, FolderBody, attachment, cert_name, from_app,
@@ -38,6 +38,7 @@ ACCESS = {
     "/api/address/change": ADMIN,
     "/api/folders/watch": ADMIN,
     "/api/folders/unwatch": ADMIN,
+    "/api/folders/emptied": ADMIN,
     "/api/ollama/check": ADMIN,
     "/api/ollama/pull": ADMIN,
     "/api/whisper/check": ADMIN,
@@ -57,8 +58,11 @@ def settings_page(request: Request, browse: str = "", c=Depends(con), s: Site = 
     host = request.headers.get("host", "")
     return page(request, "settings.html", nav="settings", cfg=now, counts=photos_per_watched(c, now.folders),
                 browse=browse, crumbs=browse.split("/") if browse else [],
-                subfolders=settings.subfolders(now, browse), data_dir=s.cfg.data_dir, tour_types=tours.types(c),
+                subfolders=(inside := settings.subfolders(now, browse)),
+                browse_unread=None if inside else scan.why_unread(now.share_root / browse),
+                data_dir=s.cfg.data_dir, tour_types=tours.types(c),
                 sources=settings.sources(s.cfg), problems=settings.problems(c),
+                look_empty=settings.get(c, scan.EMPTY_KEY, {}),
                 net_folders=net_folders(now, settings.sources(s.cfg)), net_paths=dict(now.network_paths),
                 cert=cert, host=host, cert_covers=cert is not None and https.covers(cert.names, host),
                 cert_name=cert_name(cert, now.allowed_hosts, host), proxied="x-forwarded-for" in request.headers,
@@ -250,11 +254,28 @@ def renew_free_address(request: Request, c=Depends(con), s: Site = Depends(site)
 
 
 @router.post("/api/address/release", dependencies=[Depends(from_app)])
-def release_free_address(c=Depends(con), s: Site = Depends(site)):
+def release_free_address(request: Request, c=Depends(con), s: Site = Depends(site)):
+    """The name goes, with every setting that was about it. The page follows to an address that still works: the web
+    server starts again on plain HTTP if it served the name's certificate, and the name itself is refused."""
     gone = address.release(c, s.live(c))
     s.shared["at"] = -1e9
-    return {"message": f"{gone['host']} is given up: it no longer leads here, and nobody else will get it.",
-            "reload": True}
+    said = f"{gone['host']} is given up: it no longer leads here, and nobody else will get it."
+    if gone["served"]:
+        serving.saved.set()
+    host = request.headers.get("host", "")
+    if host.split(":")[0].lower() != gone["host"]:
+        if not gone["served"]:
+            return {"message": said, "reload": True}
+        there = host if host.rpartition(":")[2].isdigit() else f"{host}:443"  # the same port: https's own is left out
+        return {"message": f"{said} HTTPS is off with it. Moving to the plain http:// address…",
+                "go": f"http://{there}/settings#address", "wait": 5}
+    if main := s.live(c).public_url:
+        return {"message": f"{said} Moving to {main}…", "go": f"{main}/settings#address", "wait": 5}
+    if gone["mode"] == "home" and gone["served"]:
+        return {"message": f"{said} Moving to this server's address at home…", "wait": 5,
+                "go": f"http://{gone['address']}:{gone.get('port') or 443}/settings#address"}
+    return {"message": f"{said} Open LineageBox at home from now on, by this machine's address, like "
+                       "http://192.168.1.20:8000."}
 
 
 @router.post("/api/folders/watch", dependencies=[Depends(from_app)])
@@ -269,6 +290,13 @@ def unwatch_folder(body: FolderBody, c=Depends(con), s: Site = Depends(site)):
     return {}
 
 
+@router.post("/api/folders/emptied", dependencies=[Depends(from_app)])
+def emptied_folder(body: FolderBody, c=Depends(con), s: Site = Depends(site)):
+    """A watched folder that looks as if its disk were away was emptied on purpose."""
+    settings.emptied(c, s.cfg, body.path)
+    return {}
+
+
 @router.post("/api/ollama/check", dependencies=[Depends(from_app)])
 def check_ollama(c=Depends(con), s: Site = Depends(site)):
     return {"message": Ollama(s.live(c)).check()}
@@ -276,23 +304,22 @@ def check_ollama(c=Depends(con), s: Site = Depends(site)):
 
 @router.post("/api/ollama/pull", dependencies=[Depends(from_app)])
 def pull_model(model: str = "", c=Depends(con), s: Site = Depends(site)):
-    """Have Ollama download the chosen model (model=meaning: the one for search by meaning); the Status page shows
-    how far it is."""
+    """Have Ollama download the chosen model (model=meaning: the one for search by meaning; model=reading: the one for
+    reading documents); the Status page shows how far it is."""
     now = s.live(c)
-    meaning = model == "meaning" and now.ollama_embed_model
+    other = {"meaning": now.ollama_embed_model, "reading": now.ollama_read_model}.get(model)
     if not s.pulling.acquire(blocking=False):
         return {"message": "Ollama is already downloading a model for LineageBox: see the Status page."}
 
     def run():
         try:
             con = db.connect(s.cfg, migrate_schema=False, check_same_thread=False)
-            llm.pull(now, con, now.ollama_embed_model) if meaning else llm.pull(now, con)
+            llm.pull(now, con, other) if other else llm.pull(now, con)
         finally:
             s.pulling.release()
 
     threading.Thread(target=run, daemon=True, name="ollama pull").start()
-    return {"message": f"Ollama is downloading {now.ollama_embed_model if meaning else now.ollama_model}. The Status "
-                       f"page shows how far it is."}
+    return {"message": f"Ollama is downloading {other or now.ollama_model}. The Status page shows how far it is."}
 
 
 @router.post("/api/whisper/check", dependencies=[Depends(from_app)])

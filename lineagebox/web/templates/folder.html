@@ -20,7 +20,7 @@
   · <a href="/folders" title="{{ _('Everything family members and admins share') }}">{% trans %}What is shared{% endtrans %}</a>{% endif %}
   {%- if viewer.admin and folder.path %} · <a href="/map?place=folder:{{ folder.id }}" title="{{ _('Where its photos were taken, for those without a place of their own (and those in the folders in it)') }}">{% trans %}Put it on the map{% endtrans %}</a>{% endif %}
 </p>
-{% if from_whom %}<p class="note">{% trans %}{{ from_whom }} shared this folder with you.{% endtrans %}</p>{% endif %}
+{% if from_whom %}<p class="note">{% trans from_whom=(from_whom[:1]|upper) ~ from_whom[1:] %}{{ from_whom }} shared this folder with you.{% endtrans %}</p>{% endif %}
 {% if folder_hidden %}<p class="note">{% trans %}Hidden from family members: they don't see the photos in this folder or below it.{% endtrans %}</p>{% endif %}
 {% if folder.ignored %}
 <p class="note">{% trans %}This folder is ignored by the scan settings (it holds thumbnail or preview copies), so its files are not shown.{% endtrans %}</p>
@@ -85,5 +85,6 @@
 {{ pc.pieced(photos) }}
 {% endif %}
 {% endif %}
-{% if not images and not subfolders and own %}<p class="note">{% trans %}Nothing in this folder any more.{% endtrans %}</p>{% endif %}
+{% if unread %}<p class="note problem">{{ unread.message }}</p>
+{% elif not images and not subfolders and own %}<p class="note">{% trans %}Nothing in this folder any more.{% endtrans %}</p>{% endif %}
 {% endblock %}

@@ -1,7 +1,11 @@
 """Cleanup → Turned photos: photos on their side, found by their faces, and turned in their files too."""
+import contextlib
 import hashlib
 import io
+import os
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -9,8 +13,9 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from lineagebox import orientation, settings, writeback
+from lineagebox import check, db, orientation, settings, writeback
 from lineagebox.ingest import ingest
+from lineagebox.llm import OllamaError
 from lineagebox.scan import scan
 from lineagebox.web import app as webapp
 from tests.conftest import LAN, rel, write_jpeg
@@ -95,6 +100,57 @@ def test_the_ai_is_asked_once_with_the_photo_both_ways(con, cfg, turned):
     assert orientation.check_with_ai(con, cfg, FakeAI(), "sure") == 0 and FakeAI.asked == 2
 
 
+@pytest.mark.parametrize("answer", ["both", "neither"])
+def test_a_photo_the_ai_cant_decide_on_is_asked_about_once(con, cfg, turned, answer):
+    class Unsure:
+        asked = 0
+
+        def chat_json(self, system, user, schema, images):
+            Unsure.asked += 1
+            return {"upright": answer}, None
+
+    before = [orientation.suggestions(con, level) for level in ("sure", "more")]
+    assert [orientation.check_with_ai(con, cfg, Unsure(), "sure") for _ in range(3)] == [2, 0, 0]
+    assert Unsure.asked == 2 and [orientation.suggestions(con, level) for level in ("sure", "more")] == before
+
+
+@pytest.mark.parametrize("problem", [ValueError("not JSON"), OllamaError("out of memory")])
+def test_a_photo_the_ai_cant_answer_about_keeps_no_other_waiting(con, cfg, turned, problem):
+    class OddFirst:
+        asked = 0
+
+        def chat_json(self, system, user, schema, images):
+            OddFirst.asked += 1
+            if OddFirst.asked == 1:
+                raise problem
+            return {"upright": "first"}, None
+
+    assert orientation.check_with_ai(con, cfg, OddFirst(), "sure") == 1
+    assert orientation.check_with_ai(con, cfg, OddFirst(), "sure") == 0 and OddFirst.asked == 2  # it waits a while
+    con.execute("UPDATE retry SET next_at = 0")
+    con.commit()
+    assert orientation.check_with_ai(con, cfg, OddFirst(), "sure") == 1
+    assert not con.execute("SELECT 1 FROM retry").fetchone()
+
+
+def test_the_first_photos_the_ai_cant_answer_about_dont_come_first_every_time(con, cfg, turned, monkeypatch):
+    """It gives up when it can't do the first few; the next pass asks about the others."""
+    monkeypatch.setattr(orientation, "GIVE_UP", 1)
+
+    class OddFirst:
+        asked = 0
+
+        def chat_json(self, system, user, schema, images):
+            OddFirst.asked += 1
+            if OddFirst.asked == 1:
+                raise ValueError("not JSON")
+            return {"upright": "second"}, None
+
+    with pytest.raises(ValueError):
+        orientation.check_with_ai(con, cfg, OddFirst(), "sure")
+    assert orientation.check_with_ai(con, cfg, OddFirst(), "sure") == 1
+
+
 def test_one_face_is_sure_when_the_ai_agrees(con, turned):
     alone = turned["alone"]
     assert alone not in {s["id"] for s in orientation.suggestions(con, "sure")}  # one face alone: only "more"
@@ -152,7 +208,7 @@ def test_turning_is_all_or_nothing(con, cfg, library, turned, monkeypatch):
 
     def broken(*args):
         raise OSError(28, "No space left on device")
-    monkeypatch.setattr(writeback, "_turn_faces", broken)
+    monkeypatch.setattr(writeback, "turn_faces", broken)
     with pytest.raises(writeback.Problem, match="No space left"):
         orientation.turn(con, cfg, image_id, 90)
     assert path.read_bytes() == before
@@ -198,7 +254,7 @@ def test_a_copy_that_cant_be_swapped_leaves_every_copy_as_it_was(con, cfg, libra
     swap = writeback.os.replace
 
     def refused(src, dst):
-        if "Turned again" in str(dst) and ".lineagebox-original" in str(dst):
+        if "Turned again" in str(dst) and ".lineagebox-new" in str(src):
             raise OSError(13, "Permission denied")
         return swap(src, dst)
     monkeypatch.setattr(writeback.os, "replace", refused)
@@ -208,6 +264,167 @@ def test_a_copy_that_cant_be_swapped_leaves_every_copy_as_it_was(con, cfg, libra
     assert [p.read_bytes() for p in paths] == before
     assert con.execute("SELECT sha256 FROM image WHERE id = ?", (image_id,)).fetchone()[0] == sha
     assert not [f for p in paths for f in p.parent.glob(".lineagebox-*")]
+
+
+def meanwhile(monkeypatch, cfg, do, times=1):
+    """do(a connection of its own) while ExifTool writes the changed file, before it takes the original's place."""
+    real, left = writeback._changed, [times]
+
+    def changed(path, tags):
+        data = real(path, tags)
+        if left[0]:
+            left[0] -= 1
+            monkeypatch.setattr(writeback, "_changed", real)
+            other = db.connect(cfg, migrate_schema=False)
+            do(other)
+            other.close()
+            monkeypatch.setattr(writeback, "_changed", changed)
+        return data
+    monkeypatch.setattr(writeback, "_changed", changed)
+
+
+def test_two_people_turning_a_photo_at_once_both_turn_it(con, cfg, library, turned, monkeypatch):
+    """The second's change was made from the file as it was before the first's: it is made again from the file as it is
+    now, and the faces go with the picture."""
+    fake_exiftool(monkeypatch)
+    path, image_id = library / "Turned" / "sideways.jpg", turned["sideways"]
+    faces = con.execute("SELECT id, x1, x2, y1, y2 FROM face WHERE image_id = ? ORDER BY id", (image_id,)).fetchall()
+    meanwhile(monkeypatch, cfg, lambda other: orientation.turn(other, cfg, image_id, 90))
+    orientation.turn(con, cfg, image_id, 90)
+    with Image.open(path) as im:
+        assert im.getexif()[0x0112] == 3  # both turns: upside down
+    now = con.execute("SELECT id, x1, x2, y1, y2 FROM face WHERE image_id = ? ORDER BY id", (image_id,)).fetchall()
+    for was, f in zip(faces, now):
+        assert (f["x1"], f["y1"]) == pytest.approx((1 - was["x2"], 1 - was["y2"]))
+    row = con.execute("SELECT sha256 FROM image WHERE id = ?", (image_id,)).fetchone()
+    assert row[0] == hashlib.sha256(path.read_bytes()).hexdigest() and scan(con, cfg).changed == 0
+
+
+def test_a_photo_that_keeps_changing_is_left_alone(con, cfg, library, turned, monkeypatch):
+    fake_exiftool(monkeypatch)
+    path, image_id = library / "Turned" / "sideways.jpg", turned["sideways"]
+
+    def another_program(_):
+        path.write_bytes(path.read_bytes() + b"x")
+    meanwhile(monkeypatch, cfg, another_program, times=9)
+    r = TestClient(webapp.create_app(cfg), client=LAN).post(f"/api/images/{image_id}/turn", json={"degrees": 90},
+                                                            headers=APP)
+    assert r.status_code == 409 and "changed" in r.json()["detail"]
+    with Image.open(path) as im:
+        assert 0x0112 not in im.getexif()
+    assert not list(path.parent.glob(".lineagebox-*")) and not list((cfg.data_dir / "tmp").glob("writing-*"))
+
+
+def test_a_photo_is_never_written_into_a_copy_a_disk_spoilt(con, cfg, library, monkeypatch):
+    """The photo, with its names, goes on as its whole copies, whichever was cataloged first. One that is damaged stays
+    listed as that, and one that comes back on the share as it was before the turn is read again."""
+    fake_exiftool(monkeypatch)
+    paths, photo = {name: library / name / "a.jpg" for name in ("Bad", "Good", "Known", "Away")}, io.BytesIO()
+    Image.effect_noise((300, 200), 50).convert("RGB").save(photo, "JPEG")
+    for path in paths.values():
+        path.parent.mkdir()
+        path.write_bytes(photo.getvalue())
+    scan(con, cfg)
+    ingest(con, cfg)
+    image_id = con.execute("SELECT image_id FROM file WHERE path = ?", (rel("Bad", "a.jpg"),)).fetchone()[0]
+    away = paths["Away"].read_bytes(), paths["Away"].stat().st_mtime_ns
+    paths["Away"].unlink()
+    scan(con, cfg)
+
+    def spoil(path):
+        st, data = path.stat(), path.read_bytes()
+        path.write_bytes(data[:len(data) // 2] + bytes(len(data) - len(data) // 2))
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    spoil(paths["Known"])
+    check.check(con, cfg)
+    spoil(paths["Bad"])  # since it was last checked
+    orientation.turn(con, cfg, image_id, 90)
+    with Image.open(paths["Good"]) as im:
+        assert im.getexif()[0x0112] == 6
+    sha = con.execute("SELECT sha256 FROM image WHERE id = ?", (image_id,)).fetchone()[0]
+    assert sha == hashlib.sha256(paths["Good"].read_bytes()).hexdigest()
+    check.check(con, cfg)
+    assert [(f["path"], f["image_id"], f["good_copies"]) for f in check.damaged(con, cfg)] == [
+        (rel("Bad", "a.jpg"), image_id, 1), (rel("Known", "a.jpg"), image_id, 1)]
+    paths["Away"].write_bytes(away[0])
+    os.utime(paths["Away"], ns=(away[1], away[1]))
+    scan(con, cfg)
+    assert ingest(con, cfg).pending == 1  # its contents aren't the photo's any more
+
+
+def test_a_file_another_program_changed_waits_until_it_is_read_again(con, cfg, library, turned, monkeypatch):
+    fake_exiftool(monkeypatch)
+    path, image_id = library / "Turned" / "sideways.jpg", turned["sideways"]
+    path.write_bytes(path.read_bytes() + b"written by another program")
+    with pytest.raises(writeback.Problem, match="hasn't been read again yet"):
+        orientation.turn(con, cfg, image_id, 90)
+    scan(con, cfg)
+    ingest(con, cfg)
+    orientation.turn(con, cfg, image_id, 90)
+    with Image.open(path) as im:
+        assert im.getexif()[0x0112] == 6
+
+
+STOPPED = """
+import io, os, sys
+from pathlib import Path
+from PIL import Image
+from lineagebox import db, orientation, writeback
+from lineagebox.config import Config
+root, when, image = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+cfg = Config(share_root=root, folders=("lib",), data_dir=root / "data", preview_size=48, thumb_size=16,
+             update_repository="", telemetry_url="")
+def changed(path, tags):
+    with Image.open(path) as im:
+        exif, out = im.getexif(), io.BytesIO()
+        exif[0x0112] = 6
+        im.save(out, "JPEG", exif=exif)
+    return out.getvalue()
+def ending(real):
+    def fn(src, dst):
+        real(src, dst)
+        if ".lineagebox-new-" in str(src):
+            os._exit(9)  # the power goes, or Docker's kill
+    return fn
+writeback.exiftool, writeback._changed = lambda: "exiftool", changed
+if when == "no links":
+    def refused(*args):
+        raise OSError(1, "Operation not permitted")
+    os.link = refused
+if when == "committed":
+    unlink = Path.unlink
+    def before_the_original_goes(self, *args, **kwargs):
+        if con.execute("SELECT sha256 FROM image WHERE id = ?", (image,)).fetchone()[0] != was:
+            os._exit(9)
+        unlink(self, *args, **kwargs)
+    Path.unlink = before_the_original_goes
+else:
+    os.replace = ending(os.replace)
+con = db.connect(cfg)
+was = con.execute("SELECT sha256 FROM image WHERE id = ?", (image,)).fetchone()[0]
+orientation.turn(con, cfg, image, 90)
+"""
+
+
+@pytest.mark.parametrize("when", ["swapped", "no links", "committed"])
+def test_a_photo_being_written_when_the_power_goes_is_put_right(con, cfg, library, turned, when):
+    """Stopped once the changed file has the photo's name but the catalog doesn't know it, the original is put back when
+    LineageBox starts again; stopped after that, what it kept beside it goes."""
+    path, image_id = library / "Turned" / "sideways.jpg", turned["sideways"]
+    before, sha = path.read_bytes(), con.execute("SELECT sha256 FROM image WHERE id = ?", (image_id,)).fetchone()[0]
+    done = subprocess.run([sys.executable, "-c", STOPPED, str(cfg.share_root), when, str(image_id)],
+                          cwd=Path(writeback.__file__).parent.parent)
+    assert done.returncode == 9 and path.read_bytes() != before
+    with contextlib.closing(sqlite3.connect(cfg.db_path)) as busy:  # someone else writes for longer than it waits
+        busy.execute("BEGIN IMMEDIATE")
+        con.execute("PRAGMA busy_timeout = 50")
+        assert writeback.settle(con, cfg) == 0
+    assert writeback.settle(con, cfg) == 1 and writeback.settle(con, cfg) == 0
+    now = con.execute("SELECT sha256 FROM image WHERE id = ?", (image_id,)).fetchone()[0]
+    assert (now != sha) == (when == "committed") and now == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert (path.read_bytes() == before) == (when != "committed")
+    assert not list(path.parent.glob(".lineagebox-*")) and not list((cfg.data_dir / "tmp").glob("writing-*"))
+    assert cfg.preview_path(now).exists() and scan(con, cfg).changed == 0
 
 
 def test_a_turned_file_stays_its_owners(con, cfg, library, turned, monkeypatch):

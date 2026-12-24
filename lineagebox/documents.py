@@ -88,6 +88,8 @@ def get(con: sqlite3.Connection, image_id: int) -> sqlite3.Row | None:
 
 
 def save(con: sqlite3.Connection, image_id: int, kind: str, title: str) -> None:
+    """Make a scan or photo a document, or change what one is. A new one has a page, the scan itself, to be shown and
+    read (historical.py). Doesn't commit."""
     kind, title = " ".join(kind.split())[:60], " ".join(title.split())[:200]
     if not kind:
         raise Problem("Say what kind of document it is.")
@@ -95,6 +97,8 @@ def save(con: sqlite3.Connection, image_id: int, kind: str, title: str) -> None:
     con.execute("""INSERT INTO document(image_id, kind, title, created_at) VALUES (?, ?, ?, ?)
                    ON CONFLICT(image_id) DO UPDATE SET kind = excluded.kind, title = excluded.title""",
                 (image_id, kind, title or kind, now))
+    con.execute("""INSERT INTO paper_page(paper_id, n, image_id) SELECT ?, 1, ?
+                   WHERE NOT EXISTS (SELECT 1 FROM paper_page WHERE paper_id = ?)""", (image_id, image_id, image_id))
     con.execute("UPDATE image SET kept_at = coalesce(kept_at, ?) WHERE id = ?", (now, image_id))
 
 

@@ -8,8 +8,10 @@
   {%- if d.month %}
   <h{{ level }} class="month">{{ d.month }}</h{{ level }}>
   {%- endif %}
-  <section class="day">
+  <section class="day"{% if not d.label %} style="flex-basis: 100%"{% endif %}>  {#- the rest of the day above: not beside another #}
+    {%- if d.label %}
     <h{{ level + 1 }}>{{ d.label }}</h{{ level + 1 }}>
+    {%- endif %}
     <div class="day-tiles">
       {%- for im in d.photos %}
       <a class="tile" href="/image/{{ im.id }}?ctx={{ ('year:' ~ im.taken_at[:4])|urlencode }}" style="--r: {{ im.ratio }}" title="{{ im.taken_at|date }}">
@@ -25,14 +27,13 @@
 {% endmacro %}
 
 {#- the button for a member's family's older photos, or one person's (person: their id, label: the button's words):
-    what it loads takes its place #}
-{% macro older_button(days, person=none, label=_("Show older photos of your family")) %}
-{%- set last = days[-1].day %}
-<p class="more-part"><button type="button" data-append="/home/family?before={{ last.isoformat() }}&amp;month={{ last.strftime('%Y-%m') }}
+    what it loads takes its place. older: where they go on from (home.latest) #}
+{% macro older_button(days, older, person=none, label=_("Show older photos of your family")) %}
+<p class="more-part"><button type="button" data-append="/home/family?{{ older }}&amp;month={{ days[-1].day.strftime('%Y-%m') }}
   {%- if person %}&amp;person={{ person }}{% endif %}" data-busy="{{ _('Looking…') }}">{{ label }}</button></p>
 {% endmacro %}
 
 {%- if part %}
 {{ by_day(days, 3) }}
-{%- if older %}{{ older_button(days, person, _("Show older photos") if person else _("Show older photos of your family")) }}{% else %}<p class="hint more-part">{% trans %}That's all of them.{% endtrans %}</p>{% endif %}
+{%- if older %}{{ older_button(days, older, person, _("Show older photos") if person else _("Show older photos of your family")) }}{% else %}<p class="hint more-part">{% trans %}That's all of them.{% endtrans %}</p>{% endif %}
 {%- endif %}

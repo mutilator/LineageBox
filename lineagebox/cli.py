@@ -16,9 +16,13 @@ def cmd_scan(con, cfg, args):
     s = scan(con, cfg)
     print(f"folders {s.folders}  image files {s.files}  new {s.new}  changed {s.changed}  newly missing {s.missing}")
     if s.errors:
-        print(f"{len(s.errors)} errors (files were not marked missing because of them):")
+        print(f"{len(s.errors)} errors (what is there was not marked missing because of them):")
         for e in s.errors[:20]:
             print("  ", e)
+    if s.unnamed:
+        print(f"{len(s.unnamed)} left out: their names have characters that can't be read; rename them:")
+        for name in s.unnamed[:20]:
+            print("  ", name)
 
 
 def cmd_ingest(con, cfg, args):
@@ -150,22 +154,25 @@ def _stop_on_sigterm() -> None:
 def cmd_worker(con, cfg, args):
     from lineagebox import worker
 
-    if args.once:
-        worker.run_once(con, cfg)
-    else:
-        worker.run_forever(con, cfg)  # reads the Settings page's changes before every pass
+    with worker.beating(cfg):
+        if args.once:
+            worker.run_once(con, cfg)
+        else:
+            worker.run_forever(con, cfg)  # reads the Settings page's changes before every pass
 
 
 def cmd_serve(con, cfg, args):
     import uvicorn
 
-    from lineagebox import serving
+    from lineagebox import serving, writeback
     from lineagebox.web.app import create_app
 
+    writeback.settle(con, cfg)  # a photo's file it was writing into when it was stopped
     con.close()
     app = create_app(cfg)
     from lineagebox import address
     address.start(cfg)  # a free address: kept pointed at the house, its certificate renewed (address.py)
+    serving.tidy(cfg)
     while True:
         tls, problem = serving.tls(cfg)  # None: plain HTTP (HTTPS off, or its certificate can't be loaded)
         print(f"LineageBox on {'https' if tls else 'http'}://{args.host}:{args.port}"
@@ -290,7 +297,7 @@ def cmd_export(con, cfg, args):
 
 def cmd_accounts(con, cfg, args):
     """Family accounts from the command line: the first admin, and getting in when the web page can't be used."""
-    from lineagebox import accounts, passkeys
+    from lineagebox import accounts, music, passkeys
 
     def account():
         row = accounts.by_email(con, args.email or "")
@@ -322,8 +329,11 @@ def cmd_accounts(con, cfg, args):
             con.commit()
             print(f"{args.email} is {'switched off' if args.action == 'disable' else 'switched back on'}.")
         elif args.action == "remove":
-            accounts.remove(con, account()["id"])
+            account_id = account()["id"]
+            tracks = music.files_of_account(con, account_id)
+            accounts.remove(con, account_id)
             con.commit()
+            music.sweep(con, cfg, tracks)
             print(f"Removed {args.email}.")
         elif args.action == "sign-out":
             print(f"Signed {args.email} out of {accounts.end_sessions(con, account()['id'])} browsers.")

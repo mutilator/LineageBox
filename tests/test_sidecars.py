@@ -301,7 +301,7 @@ def test_a_changed_file_is_on_the_disk_before_it_takes_the_originals_place(con, 
     monkeypatch.setattr(writeback.os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
     monkeypatch.setattr(writeback.os, "replace", lambda a, b: (events.append(Path(a).name), real_replace(a, b))[1])
     writeback.write_family(con, cfg, named["image"])
-    assert "fsync" in events and events.index("fsync") < events.index("IMG_0001.jpg")  # before the original moves
+    assert "fsync" in events and events.index("fsync") < events.index(".lineagebox-new-IMG_0001.jpg.part")
 
 
 def test_xml_that_strict_readers_take(con, cfg):
@@ -490,8 +490,7 @@ def test_a_date_set_by_hand_goes_into_the_files_exif(con, cfg, named):
 
 
 def test_a_changed_file_that_cant_take_the_originals_place_puts_the_original_back(con, cfg, named, monkeypatch):
-    """The original has made way, and the changed file then can't be renamed into its place: the original goes back,
-    and nothing is left beside it."""
+    """The changed file can't be renamed into the original's place: that is as it was, and nothing is left beside it."""
     if writeback.exiftool() is None:
         pytest.skip("needs ExifTool")
     before = named["path"].read_bytes()

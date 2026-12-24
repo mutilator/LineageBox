@@ -103,7 +103,8 @@ def clips_beside(con: sqlite3.Connection, file_id: int, removed: bool = False) -
     if f is None or f["image_id"] is None:
         return []
     where = "c.removed_at IS NOT NULL AND c.removed_batch IS ?" if removed else "NOT c.missing"
-    rows = con.execute(f"""SELECT c.id, c.path FROM file c JOIN image i ON i.id = c.image_id
+    # from the still's clips (CROSS JOIN): from the folder's files, a big folder was read whole for each photo removed
+    rows = con.execute(f"""SELECT c.id, c.path FROM image i CROSS JOIN file c ON c.image_id = i.id
                            WHERE i.live_of = ? AND c.folder_id = ? AND {where}""",
                        (f["image_id"], f["folder_id"], *((f["removed_batch"],) if removed else ()))).fetchall()
     return [r["id"] for r in rows if stem(r["path"]) == stem(f["path"])]

@@ -19,7 +19,8 @@ import sqlite3
 from datetime import datetime
 
 from lineagebox.catalog import ORIGIN, VISIBLE
-from lineagebox.face_ages import CHILD_AT_MOST, CHILD_LOOKS, SURE, births
+from lineagebox.events import show_date
+from lineagebox.face_ages import CHILD_AT_MOST, CHILD_LOOKS, SURE, birth_spans
 from lineagebox.faces import usable_faces_sql
 
 NEEDS = ("mtime", "folder")  # photos dated only by these get a suggestion
@@ -56,8 +57,9 @@ def suggest(con: sqlite3.Connection, image_id: int) -> dict | None:
     if img is None or img["taken_at_source"] not in NEEDS:
         return None
     why, text, label = [], None, None
-    found = from_neighbors(con, image_id)
-    lower, upper, people_why = from_people(con, image_id)
+    known = Known(con)
+    found = from_neighbors(con, image_id, known)
+    lower, upper, people_why = from_people(con, image_id, known)
     if found:
         text, last_year, reason = found
         if lower is not None and last_year < lower:  # the folder says before someone in it was born: not that
@@ -79,27 +81,64 @@ def suggest(con: sqlite3.Connection, image_id: int) -> dict | None:
     return {"text": text, "label": label, "why": why}
 
 
-def from_neighbors(con: sqlite3.Connection, image_id: int) -> tuple[str, int, str] | None:
-    """(the date to suggest, the last year it allows, why) from the dated photos in its folders, or None."""
-    rows = con.execute(f"""
-        WITH came(id) AS (SELECT {ORIGIN} FROM file f WHERE f.image_id = ? AND NOT f.missing)
-        SELECT {ORIGIN} AS folder_id, f.path, f.image_id, i.taken_at, i.taken_at_source
-        FROM file f JOIN image i ON i.id = f.image_id
-        WHERE (f.from_folder_id IN came OR (f.from_folder_id IS NULL AND f.folder_id IN came)) AND NOT f.missing
-          AND {VISIBLE}""", (image_id,)).fetchall()
-    # the folders its files came from (catalog.ORIGIN), by file name: as they were before a reorganization, if one
-    # moved them into year and month folders, which their own dates chose
-    rows.sort(key=lambda r: (r["folder_id"], r["path"].rpartition("/")[2], r["path"]))
-    dated = {r["image_id"]: _when(r["taken_at"]) for r in rows
-             if r["image_id"] != image_id and r["taken_at_source"] in SURE and r["taken_at"]}
+class Known:
+    """What dating many photos at once (Suggested dates: thousands of scans) looks at again for each: everyone's
+    birth and death, and the files of the folders they are in. Read once, and used for one request or pass."""
+
+    def __init__(self, con: sqlite3.Connection):
+        self.con = con
+        self.born = birth_spans(con)  # the earliest and the latest each allows
+        self.died = dict(con.execute("""SELECT person_id, sort_date FROM event
+                                        WHERE tag = 'DEAT' AND sort_date IS NOT NULL"""))
+        self._folders: dict[int, list[sqlite3.Row]] = {}
+        self._dated: dict[tuple[int, ...], tuple[dict[int, datetime], list[datetime]]] = {}
+        self._places: dict[int, dict[int, int]] = {}
+
+    def files(self, folder_id: int) -> list[sqlite3.Row]:
+        """The files that came from a folder (catalog.ORIGIN: as they were before a reorganization, if one moved them
+        into year and month folders, which their own dates chose), by file name."""
+        if folder_id not in self._folders:
+            rows = self.con.execute(f"""
+                SELECT f.id, f.path, f.image_id, i.taken_at, i.taken_at_source, i.date_text, i.date_from, i.date_to
+                FROM file f JOIN image i ON i.id = f.image_id
+                WHERE (f.from_folder_id = :folder OR (f.from_folder_id IS NULL AND f.folder_id = :folder))
+                  AND NOT f.missing AND {VISIBLE}""", {"folder": folder_id}).fetchall()
+            self._folders[folder_id] = sorted(rows, key=lambda r: (r["path"].rpartition("/")[2], r["id"]))
+        return self._folders[folder_id]
+
+    def place(self, folder_id: int, image_id: int) -> int | None:
+        """Where a photo is among the folder's files (its first file there), or None."""
+        if folder_id not in self._places:
+            places = self._places[folder_id] = {}
+            for n, r in enumerate(self.files(folder_id)):
+                places.setdefault(r["image_id"], n)
+        return self._places[folder_id].get(image_id)
+
+    def dated(self, folder_ids: tuple[int, ...]) -> tuple[dict[int, datetime], list[datetime]]:
+        """The photos in the folders whose own date is sure, with it; and those dates, in order."""
+        if folder_ids not in self._dated:
+            found = {r["image_id"]: _when(r["taken_at"]) for folder_id in folder_ids for r in self.files(folder_id)
+                     if r["taken_at_source"] in SURE and r["taken_at"]}
+            self._dated[folder_ids] = found, sorted(found.values())
+        return self._dated[folder_ids]
+
+
+def from_neighbors(con: sqlite3.Connection, image_id: int, known: Known | None = None) -> tuple[str, int, str] | None:
+    """(the date to suggest, the last year it allows, why) from the dated photos in its folders, or None. For a photo
+    whose own date isn't sure (NEEDS): it is none of them."""
+    known = known or Known(con)
+    folders = tuple(r[0] for r in con.execute(f"""SELECT DISTINCT {ORIGIN} FROM file f
+                                                  WHERE f.image_id = ? AND NOT f.missing ORDER BY 1""", (image_id,)))
+    dated, times = known.dated(folders)
+    if not dated:
+        return None
     # the dated photos just before and after it by file name, in the first folder it is in
-    folder = min(r["folder_id"] for r in rows if r["image_id"] == image_id)
-    own = [r for r in rows if r["folder_id"] == folder]
-    at = next(n for n, r in enumerate(own) if r["image_id"] == image_id)
-    before = next((dated[r["image_id"]] for r in reversed(own[:at]) if r["image_id"] in dated), None)
-    after = next((dated[r["image_id"]] for r in own[at + 1:] if r["image_id"] in dated), None)
+    own, at = known.files(folders[0]), known.place(folders[0], image_id)
+    if at is None:
+        return None
+    before = next((dated[own[n]["image_id"]] for n in range(at - 1, -1, -1) if own[n]["image_id"] in dated), None)
+    after = next((dated[own[n]["image_id"]] for n in range(at + 1, len(own)) if own[n]["image_id"] in dated), None)
     beside = abs((after - before).days) if before and after else None
-    times = sorted(dated.values())
     spread = (_quantile(times, 0.9) - _quantile(times, 0.1)).days if len(times) >= NEIGHBORS else None
     if beside is not None and beside <= SAME_MONTH:
         mid = _middle(before, after)
@@ -124,12 +163,12 @@ def _years(a: datetime, b: datetime) -> str:
     return str(a.year) if a.year == b.year else f"{a.year} and {b.year}"
 
 
-def from_people(con: sqlite3.Connection, image_id: int) -> tuple[int | None, int | None, list[str]]:
+def from_people(con: sqlite3.Connection, image_id: int,
+                known: Known | None = None) -> tuple[int | None, int | None, list[str]]:
     """(the first year it can be from, the last, why) by who is in it: not before anyone in it was born, nor after
     anyone in it died, nor more than CHILD_AT_MOST years after the birth of someone whose face looks like a young
-    child's in it (CHILD_LOOKS)."""
-    born = births(con)
-    deaths = dict(con.execute("SELECT person_id, sort_date FROM event WHERE tag = 'DEAT' AND sort_date IS NOT NULL"))
+    child's in it (CHILD_LOOKS). A birth before, after or about a year says as much as it does (birth_spans)."""
+    known = known or Known(con)
     rows = con.execute(f"""
         SELECT p.id, p.name, f.est_age, ({usable_faces_sql()}) AS usable FROM face f JOIN person p ON p.id = f.person_id
         JOIN image i ON i.id = f.image_id WHERE f.image_id = :i AND f.assigned_by IN ('user', 'auto')
@@ -138,19 +177,25 @@ def from_people(con: sqlite3.Connection, image_id: int) -> tuple[int | None, int
     lower = upper = None
     why_lower = why_upper = None
     for r in rows:
-        if (b := born.get(r["id"])) is not None:
-            year = int(b[:4])
-            if lower is None or year > lower:
-                lower, why_lower = year, f"{r['name']}, in it, was born in {year}."
-            if r["usable"] and r["est_age"] is not None and r["est_age"] < CHILD_LOOKS:
-                if upper is None or year + CHILD_AT_MOST < upper:
-                    upper, why_upper = year + CHILD_AT_MOST, f"{r['name']} looks like a young child in it."
+        first, last = (int(day[:4]) if day else None for day in known.born.get(r["id"], (None, None)))
+        if first is not None and (lower is None or first > lower):
+            when = f"in {first}" if first == last else _birth_said(con, r["id"])
+            lower, why_lower = first, f"{r['name']}, in it, was born {when}."
+        if last is not None and r["usable"] and r["est_age"] is not None and r["est_age"] < CHILD_LOOKS:
+            if upper is None or last + CHILD_AT_MOST < upper:
+                upper, why_upper = last + CHILD_AT_MOST, f"{r['name']} looks like a young child in it."
         # a death bounds it whether or not the birth is known (often not, for the oldest relatives in old photos)
-        if (d := deaths.get(r["id"])) and (upper is None or int(d[:4]) < upper):
+        if (d := known.died.get(r["id"])) and (upper is None or int(d[:4]) < upper):
             upper, why_upper = int(d[:4]), f"{r['name']}, in it, died in {d[:4]}."
     if lower is not None and upper is not None and upper < lower:  # a wrong name or date: say nothing of it
         return None, None, []
     return lower, upper, [w for w in (why_lower, why_upper) if w]
+
+
+def _birth_said(con: sqlite3.Connection, person_id: int) -> str:
+    """A birth not known exactly, in words: "about 1950"."""
+    return show_date(con.execute("SELECT date FROM event WHERE person_id = ? AND tag = 'BIRT' AND sort_date IS NOT NULL",
+                                 (person_id,)).fetchone()[0])
 
 
 def _season(con: sqlite3.Connection, image_id: int) -> str | None:

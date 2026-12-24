@@ -74,7 +74,7 @@ def test_a_photos_story_is_kept_played_heard_found_and_taken_away(cfg, con, phot
     assert record(home, f"/api/stories?image={photo}&person=1").status_code == 400
 
     # Whisper writes it down, and search finds the photo by it
-    monkeypatch.setattr(speech.video, "audio_wav", lambda path: wav())
+    monkeypatch.setattr(speech.video, "audio_wav", lambda *a: wav())
     monkeypatch.setattr(speech.Whisper, "transcribe", heard("We fed the elephants peanuts"))
     assert speech.count_pending(con) == 1
     s = speech.transcribe(con, cfg)

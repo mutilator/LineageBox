@@ -1,13 +1,18 @@
 """Checking a family tree before it comes in (gedcom_checks): a doubtful match isn't made by itself and, made anyway,
 waits to be confirmed; people the names miss are found through their families; and each clash is settled the way the
 person chose on the import page."""
+import re
+
+import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from lineagebox import events, family, gedcom_checks, gedcom_import
+from lineagebox import db, events, family, gedcom_checks, gedcom_import, llm
+from lineagebox.ingest import ingest
+from lineagebox.scan import scan
 from lineagebox.web import app as webapp
-from tests.conftest import LAN
+from tests.conftest import LAN, write_jpeg
 
 APP = {"X-Requested-With": "lineagebox"}
 
@@ -139,6 +144,39 @@ def test_ages_and_photos_that_cannot_be(con):
     assert matches["@C@"]["choice"] is None and "in photos from 2015" in matches["@C@"]["why"]
 
 
+def test_a_man_and_a_woman_of_one_name_are_two_people(con):
+    his = person(con, "Marion Hale", "male")
+    _, matches = start(con, gedcom(indi("A", "Marion /Hale/", "F")))
+    assert matches["@A@"]["choice"] is None and not matches["@A@"]["candidates"]
+    _, matches = start(con, gedcom(indi("A", "Marion /Hale/", "M")))
+    assert matches["@A@"]["choice"] == his
+
+
+def test_a_place_put_on_the_map_by_hand_stays_there(con):
+    """A file brings where its places are; that moves one OpenStreetMap found, not one a person placed or checked."""
+    con.executemany("""INSERT INTO place(name, lat, lon, source, looked_up, confirmed_at)
+                       VALUES (?, 1, 2, ?, '2026-01-01', ?)""",
+                    [("Millbrook", "user", "2026-01-01"), ("Bakerton", "osm", "2026-01-01"), ("Oakfield", "osm", None)])
+    where = "\n3 MAP\n4 LATI N41.7\n4 LONG W88.6"
+    iid, _ = start(con, gedcom(indi("A", "Ann /Hale/", born=f"1900\n2 PLAC Millbrook{where}",
+                                    died=f"1980\n2 PLAC Oakfield{where}"),
+                               indi("B", "Ben /Hale/", born=f"1901\n2 PLAC Bakerton{where}")))
+    gedcom_import.apply(con, iid)
+    assert {r["name"]: (r["lat"], r["lon"]) for r in con.execute("SELECT name, lat, lon FROM place")} == {
+        "Millbrook": (1, 2), "Bakerton": (1, 2), "Oakfield": (41.7, -88.6)}
+
+
+def test_a_cameras_file_name_is_found_only_with_its_folder(con, cfg, library):
+    """IMG_1234.jpg in a family tree file could be anyone's IMG_1234.jpg; a name someone gave a photo is enough."""
+    write_jpeg(library / "Trip" / "IMG_1234.jpg", color="navy")
+    write_jpeg(library / "Trip" / "Ann at the lake.jpg", color="teal")
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    find = gedcom_import._Library(con).find
+    assert find(r"C:\Photos\Other\IMG_1234.jpg") is None
+    assert find(r"C:\Photos\Trip\IMG_1234.jpg") and find("Ann at the lake.jpg")
+
+
 def test_someone_who_would_be_their_own_ancestor(con):
     paul, hugh = person(con, "Paul Hale", "male"), person(con, "Hugh Hale", "male")
     parents(con, paul, hugh)  # here Hugh is Paul's father; the file has it the other way round
@@ -231,6 +269,107 @@ def test_a_life_event_from_the_file_when_chosen(con):
     assert report["replaced"] and not report["conflicts"]
 
 
+class _Ollama:
+    """A stand-in that finds everyone the same person; `meanwhile` is what someone does while it thinks."""
+    meanwhile = None
+    asked = []
+
+    def __init__(self, cfg):
+        pass
+
+    def chat_json(self, system, prompt, *args, **kwargs):
+        _Ollama.asked.append(prompt)
+        if _Ollama.meanwhile:
+            _Ollama.meanwhile()
+        return {"same": True, "confidence": 0.9, "reason": "alike"}, None
+
+
+@pytest.fixture
+def unsure(con, cfg, monkeypatch):
+    """An import with Theodore and Edward, who both fit the Ted here, and Rose, who is matched; and the app."""
+    monkeypatch.setattr(llm, "Ollama", _Ollama)
+    monkeypatch.setattr(_Ollama, "meanwhile", None)
+    monkeypatch.setattr(_Ollama, "asked", [])
+    ted = person(con, "Ted Miller", "male")
+    person(con, "Rose Kerr", "female")
+    iid, matches = start(con, gedcom(indi("I1", "Theodore /Miller/", "M"), indi("I2", "Edward /Miller/", "M"),
+                                     indi("I3", "Rose /Kerr/", "F")))
+    assert [matches[x]["how"] for x in ("@I1@", "@I2@", "@I3@")] == ["unsure", "unsure", "sure"]
+    return iid, ted, TestClient(webapp.create_app(cfg), client=LAN)
+
+
+def test_the_ai_isnt_asked_about_someone_they_were_said_not_to_be(con, unsure):
+    iid, ted, client = unsure
+    url = f"/api/family/import/{iid}"
+    assert client.post(f"{url}/choices", json={"not:@I1@": ted, "not:@I2@": ted}, headers=APP).status_code == 200
+    assert client.post(f"{url}/ai", headers=APP).status_code == 200
+    matches = gedcom_import.load(con, iid)[2]
+    assert [matches[x]["choice"] for x in ("@I1@", "@I2@")] == [None, None]
+    assert not any("Name: Ted Miller" in p for p in _Ollama.asked)
+
+
+def test_what_is_chosen_while_the_ai_answers_stays(con, cfg, unsure, monkeypatch):
+    iid, ted, client = unsure
+
+    def chosen():  # in another tab: Rose is someone new, and so is the one the AI is being asked about
+        mine = db.connect(cfg)
+        gedcom_import.set_choices(mine, iid, {"@I3@": "new", "@I1@": "new"})
+        mine.close()
+
+    monkeypatch.setattr(_Ollama, "meanwhile", chosen)
+    assert "looked at 2" in client.post(f"/api/family/import/{iid}/ai", headers=APP).json()["message"]
+    matches = gedcom_import.load(con, iid)[2]
+    assert (matches["@I3@"]["choice"], matches["@I3@"]["how"]) == (None, "new")
+    assert (matches["@I1@"]["choice"], matches["@I1@"]["how"]) == (None, "new") and matches["@I1@"]["ai"]["same"]
+    assert (matches["@I2@"]["choice"], matches["@I2@"]["how"]) == (ted, "ai")
+    # asked again, nobody is asked about twice
+    client.post(f"/api/family/import/{iid}/ai", headers=APP)
+    assert len(_Ollama.asked) == 2
+
+
+def test_the_ai_is_asked_again_after_ollama_was_away(con, unsure, monkeypatch):
+    iid, ted, client = unsure
+
+    def away():
+        raise httpx.ConnectError("no answer")
+
+    monkeypatch.setattr(_Ollama, "meanwhile", away)
+    assert "looked at 0" in client.post(f"/api/family/import/{iid}/ai", headers=APP).json()["message"]
+    monkeypatch.setattr(_Ollama, "meanwhile", None)
+    assert "looked at 2" in client.post(f"/api/family/import/{iid}/ai", headers=APP).json()["message"]
+
+
+def test_checking_an_import_takes_time_with_its_size_not_its_square(con, monkeypatch):
+    """The page checks the whole import each time it opens and after every answer: the names in the file and those
+    here are looked up, not compared each with each."""
+    calls = {"norm": 0, "names": 0}
+
+    def counted(name, real):
+        def call(*args):
+            calls[name] += 1
+            return real(*args)
+        return call
+
+    monkeypatch.setattr(gedcom_import, "norm", counted("norm", gedcom_import.norm))
+    monkeypatch.setattr(gedcom_import, "_names_alike", counted("names", gedcom_import._names_alike))
+
+    def work(n):
+        con.execute("DELETE FROM person")
+        parts = [a + b for a in "bcdfghjklmnpqrst" for b in "aeiou"]
+        names = [(f"{parts[k % 80]}{parts[-k % 79]}n".title(), f"{parts[k // 7]}{parts[k % 77]}ler".title()) for k in range(n)]
+        for given, surname in names:
+            person(con, f"{given} {surname}", given=given, surname=surname)
+        iid, matches = start(con, gedcom(*(indi(f"I{k}", f"{g} /{s}/") for k, (g, s) in enumerate(names))))
+        assert sum(m["choice"] is not None for m in matches.values()) > n / 2
+        calls["norm"] = 0
+        items(con, iid)
+        return calls["norm"]
+
+    small, big = work(40), work(160)
+    assert big < 6 * small, (small, big)
+    assert calls["names"] < 160 * 160 / 4  # of the 25,600 pairs, those whose first names are anything alike
+
+
 def test_the_import_page_lists_what_to_check_and_its_buttons_work(con, cfg):
     walter, edna = person(con, "Walter Baker", "male"), person(con, "Edna Baker", "female")
     couple(con, walter, edna)
@@ -240,6 +379,8 @@ def test_the_import_page_lists_what_to_check_and_its_buttons_work(con, cfg):
     c = TestClient(webapp.create_app(cfg), client=LAN)
     page = c.get(f"/family/import/{iid}").text
     assert "To check" in page and "⚠ Edna" in page and "The same person" in page and "disabled" in page
+    # choosing someone else in the list settles it too: saved, the page comes again with Bring it in to press
+    assert re.search(r'<form[^>]*id="who-is-who"[^>]* data-reload>', page)
     assert 'name="resolve:@O@:event:BIRT"' in page and "Use the file&#39;s: 2012" in page
     url = f"/api/family/import/{iid}/choices"
     assert c.post(f"/api/family/import/{iid}/apply", headers=APP).status_code == 400

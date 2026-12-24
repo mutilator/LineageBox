@@ -1,10 +1,11 @@
 """Status → Work in progress: each kind of work with a bar of how far it is, and the time left at the pace the
 worker's notes show (progress.counts, record, pace)."""
+import time
 from datetime import datetime, timedelta
 
 from fastapi.testclient import TestClient
 
-from lineagebox import progress, settings
+from lineagebox import describe, progress, settings, worker
 from lineagebox.ingest import ingest
 from lineagebox.scan import scan
 from lineagebox.web import app as webapp
@@ -21,9 +22,44 @@ def test_the_pace_of_each_kind_of_work():
     notes = [note(30, closely=900), note(10, closely=600), note(4, closely=400), note(0.1, closely=310)]
     # from the earliest note of the last day: 300 fewer in 10 hours, the hours between passes too
     assert progress.pace(notes, "closely", 300, NOW) == ("going", 30.0)
-    assert progress.pace(notes, "closely", 600, NOW) == ("still", None)  # no fewer than then: waiting its turn
+    assert progress.pace(notes[:2], "closely", 600, NOW) == ("still", None)  # no fewer than then: waiting its turn
     assert progress.pace([note(0.2, closely=10)], "closely", 5, NOW) == ("early", None)  # too soon to tell
     assert progress.pace(notes, "faces", 5, NOW) == ("early", None)  # nothing noted of it
+
+
+def test_the_pace_after_an_import():
+    """Measured from when the most was left, not from before the photos came, when nothing was."""
+    notes = [note(9, faces=0), note(4, faces=0), note(3.9, faces=5000), note(3, faces=4000), note(1, faces=2000)]
+    assert progress.pace(notes, "faces", 1100, NOW) == ("going", 1000.0)
+    assert progress.pace([note(20, faces=5000), *notes], "faces", 1100, NOW) == ("going", 1000.0)  # the latest peak
+    # just added: the notes say nothing of them yet, and it isn't stuck
+    assert progress.pace(notes[:2], "faces", 5000, NOW) == ("early", None)
+    assert progress.pace([*notes[:2], note(0.1, faces=5000)], "faces", 5000, NOW) == ("early", None)
+    assert progress.pace(notes[:3], "faces", 5000, NOW) == ("still", None)  # none of them done in four hours
+    # as many as this morning, but some were done and others came: that isn't standing still
+    again = [note(6, faces=5000), note(3, faces=1000), note(0.1, faces=5000)]
+    assert progress.pace(again, "faces", 5000, NOW) == progress.pace(again[:2], "faces", 5000, NOW) == ("early", None)
+    assert progress.pace([*again[:2], note(1, faces=5000)], "faces", 5000, NOW) == ("still", None)
+
+
+def test_a_worker_that_died_at_work_isnt_shown_as_busy(con, cfg):
+    """Its heartbeat comes from a thread of its own, so that a long stage without a word isn't taken for a dead one."""
+    ago = lambda **t: (datetime.now() - timedelta(**t)).isoformat(timespec="seconds")
+    web = TestClient(webapp.create_app(cfg), client=LAN)
+    settings.put(con, "worker", {"stage": "faces", "stage_since": ago(hours=2), "heartbeat": ago(hours=2)})
+    page = web.get("/status/live").text
+    assert "Not responding" in page and "docker compose logs worker" in page
+    with worker.beating(cfg):
+        for _ in range(500):
+            if settings.get(con, "worker_beat"):
+                break
+            time.sleep(0.01)
+        page = web.get("/status/live").text
+        assert "Not responding" not in page and "Finding faces" in page
+    settings.put(con, "worker_beat", ago(minutes=5))
+    assert not progress.snapshot(con, cfg)["silent"]  # a long write may have held it up
+    settings.put(con, "worker", {"stage": None, "heartbeat": ago(minutes=5)})
+    assert progress.snapshot(con, cfg)["silent"]  # an idle one checks in every 15 seconds
 
 
 def test_the_worker_notes_what_is_left(con, cfg):
@@ -79,6 +115,22 @@ def test_what_holds_up_the_ai_and_whisper(cfg):
     assert held("folders", any_time, at, {"ollama": True, "waiting_for": "model"}) is None  # reads words only
     assert held("transcribe", any_time, at, {}, whisper=False) == {"why": "whisper"}
     assert held("describe", any_time, at, {"ollama": True}) is None and held("transcribe", any_time, at, {}) is None
+
+
+def test_only_what_is_described_counts_for_the_descriptions(con, cfg):
+    """A paper's later pages are described by nobody, as they are shown through its first; nor is a recording."""
+    def described() -> tuple[int, int]:
+        row = next(r for r in progress.counts(con, cfg)["waiting"] if r["key"] == "describe")
+        return row["left"], row["total"]
+
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    first, second, third = [r["id"] for r in describe.pending(con, cfg.ollama_model)]
+    assert described() == (3, 3)
+    con.execute("UPDATE image SET page_of = ? WHERE id = ?", (first, second))
+    assert described() == (2, 2)
+    con.execute("UPDATE image SET media = 'audio' WHERE id = ?", (third,))
+    assert described() == (1, 1)
 
 
 def test_the_descriptions_are_a_row_like_the_others(con, cfg):

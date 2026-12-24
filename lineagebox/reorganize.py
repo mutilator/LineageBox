@@ -153,24 +153,24 @@ def plan(con: sqlite3.Connection, cfg: Config, by_type: bool, remove_junk: bool 
         if _has_table(con, "share") else []
     moved_from_shared: set[str] = set()
     alive = _alive(con, read=True) if remove_junk else set()  # a junk folder with photos the worker read is kept
+    spelled: dict[str, str] = {}
+
+    def make(folder: str, kind: str) -> str:
+        """A folder of the new layout, to be made if it isn't there, as the disk spells it."""
+        folder = _on_disk(cfg, folder, spelled)
+        out.made.setdefault(folder, kind)
+        return folder
 
     def target_folder(watched: str, image_id: int) -> str:
         img = images[image_id]
         if img["live_of"] is not None and img["live_of"] in images:  # a Live Photo's clip: where its still goes
             return target_folder(watched, img["live_of"])
         kind = "scan" if img["id"] in scans else img["media"] if img["media"] in KINDS else "photo"
-        parts = [watched, KINDS[kind]] if by_type else [watched]
-        if by_type:
-            out.made.setdefault("/".join(parts), "top")
+        folder = make(f"{watched}/{KINDS[kind]}", "top") if by_type else watched
         if not img["taken_at"]:
-            parts.append(UNDATED)
-        else:
-            parts.append(img["taken_at"][:4])
-            if image_id not in year_only:
-                out.made.setdefault("/".join(parts), "date")
-                parts.append(img["taken_at"][:7])
-        out.made.setdefault("/".join(parts), "date")
-        return "/".join(parts)
+            return make(f"{folder}/{UNDATED}", "date")
+        folder = make(f"{folder}/{img['taken_at'][:4]}", "date")
+        return folder if image_id in year_only else make(f"{folder}/{img['taken_at'][:7]}", "date")
 
     def free(folder: str, names: list[str]) -> bool:
         """Whether none of these names is taken in folder: on the disk, in the catalog, or by a move planned."""
@@ -298,19 +298,39 @@ def plan(con: sqlite3.Connection, cfg: Config, by_type: bool, remove_junk: bool 
                     moved_from_shared.update(p for p in shared if old.startswith(p + "/") or not p)
             # the rest: under Other files, at the path it had
             for name, row in others.values():
-                to = f"{watched}/{OTHER}{rel[len(watched):]}"
+                to = watched
+                for part in f"{OTHER}{rel[len(watched):]}".split("/"):
+                    to = make(f"{to}/{part}", "other")
                 new = name
                 while not free(to, [new]):
                     new = _numbered(name, new)
                 take(to, [new])
-                parts = to.split("/")
-                for depth in range(len(watched.split("/")) + 1, len(parts) + 1):
-                    out.made.setdefault("/".join(parts[:depth]), "other")
                 out.moves.append(Move(f"{rel}/{name}", f"{to}/{new}", row["id"] if row is not None else None))
         if remove_junk:  # Other files is left as it is, but for junk an earlier reorganization put there
-            _junk_in(cfg, f"{watched}/{OTHER}", out, alive, files, images, beat)
+            _junk_in(cfg, _on_disk(cfg, f"{watched}/{OTHER}"), out, alive, files, images, beat)
     out.shared_folders = len(moved_from_shared)
     return out
+
+
+def _on_disk(cfg: Config, folder: str, known: dict[str, str] | None = None) -> str:
+    """folder as the disk spells it. On one that ignores case (Windows, macOS, most network shares) Photos is the
+    photos folder already there: the scan lists it by that name, so the catalog must have it by that name too, or
+    every file moved into it looks new, and the one it was looks deleted. known: those worked out already."""
+    known = {} if known is None else known
+    if folder in cfg.folders or not folder:
+        return folder
+    if folder not in known:
+        parent, _, name = folder.rpartition("/")
+        parent = _on_disk(cfg, parent, known)
+        try:
+            if (cfg.share_root / parent / name).is_dir():
+                there = os.listdir(cfg.share_root / parent)
+                if name not in there:
+                    name = next((n for n in there if n.lower() == name.lower()), name)
+        except OSError:
+            pass
+        known[folder] = f"{parent}/{name}".lstrip("/")
+    return known[folder]
 
 
 def _junk_in(cfg: Config, top: str, out: Plan, alive: set[str], files: dict, images: dict, beat) -> None:
@@ -436,7 +456,7 @@ def _year_only(con: sqlite3.Connection, images: dict) -> set[int]:
 def _left_alone(con: sqlite3.Connection, cfg: Config) -> set[str]:
     """Folders a reorganization never goes into: the family's uploads, Other files, LineageBox's own, those set to be
     ignored by hand."""
-    out = {f"{w}/{OTHER}" for w in cfg.folders}
+    out = {_on_disk(cfg, f"{w}/{OTHER}") for w in cfg.folders}
     into = cfg.uploads_into or (cfg.folders[0] if cfg.folders else "")
     out.add(f"{into}/{cfg.uploads_folder}".strip("/"))
     if _has_table(con, "account"):
@@ -709,13 +729,14 @@ def _delete_junk(cfg: Config, p: Plan, problems: list[str], emptied: set[str], b
 
 def put_back(con: sqlite3.Connection, cfg: Config, run_id: int) -> None:
     """Move what a reorganization moved back where it was, last first. A file that changed since (moved or removed
-    again) stays where it is now."""
+    again) stays where it is now. When none of them could be put back it isn't done with: it can be tried again."""
     from lineagebox import cleanup  # moves files as it does to the Removed folders (the scan imports this module)
 
     try:
         moves = con.execute("SELECT * FROM reorganize_move WHERE run_id = ? ORDER BY seq DESC", (run_id,)).fetchall()
         folder_ids = {r["path"]: r["id"] for r in con.execute("SELECT id, path FROM folder")}
-        problems, done, emptied = [], 0, set()
+        problems, done, back, emptied = [], 0, False, set()  # back: some went back in a try before this one
+        again = _found_again(con, cfg, moves)
         for start_at in range(0, len(moves), CHUNK):
             if _stop.is_set():
                 break
@@ -724,6 +745,7 @@ def put_back(con: sqlite3.Connection, cfg: Config, run_id: int) -> None:
                 for m in moves[start_at:start_at + CHUNK]:
                     if _stop.is_set():
                         break
+                    m = again.get(m["seq"], m)
                     problem = None
                     src, dst = cfg.share_root / m["new_path"], cfg.share_root / m["old_path"]
                     like = cfg.share_root / cleanup.watched_folder(cfg, m["old_path"])
@@ -732,6 +754,7 @@ def put_back(con: sqlite3.Connection, cfg: Config, run_id: int) -> None:
                         if row is not None and row["path"] == m["old_path"]:
                             # back already (an undo stopped half way, then started again), or never written down as
                             # moved (the run was cut short between moving it and that): then only the file goes back
+                            back = back or not src.exists()
                             if src.exists() and not dst.exists():
                                 try:
                                     cleanup.move_file(src, dst, like=like)
@@ -747,7 +770,8 @@ def put_back(con: sqlite3.Connection, cfg: Config, run_id: int) -> None:
                                          (m["old_path"], m["file_id"])).fetchone():
                             problem = "the catalog has another file at its old path"
                     elif not src.exists() and dst.exists():
-                        continue  # back already
+                        back = True
+                        continue
                     if problem is None:
                         try:
                             cleanup.move_file(src, dst, like=like)
@@ -768,7 +792,7 @@ def put_back(con: sqlite3.Connection, cfg: Config, run_id: int) -> None:
             finally:
                 con.commit()
         _take_away_empty(cfg, emptied, keep=set())
-        stopped = _stop.is_set()
+        stopped = _stop.is_set() or bool(problems and not done and not back)
         con.execute("UPDATE reorganize_run SET state = ?, undone_at = ?, beat_at = ? WHERE id = ?",
                     ("stopped" if stopped else "undone", None if stopped else clock.now(), clock.now(), run_id))
         con.commit()
@@ -777,6 +801,27 @@ def put_back(con: sqlite3.Connection, cfg: Config, run_id: int) -> None:
         con.rollback()
         _failed(con, run_id, e)
         raise
+
+
+def _found_again(con: sqlite3.Connection, cfg: Config, moves: list) -> dict[int, dict]:
+    """The moves whose file the scan has since listed by another spelling of its path (seq -> the move, with the file
+    and path it has now): on a disk that ignores case, one recorded as moved to Photos/2016 is in photos/2016."""
+    lost = [m for m in moves if m["file_id"] is not None]
+    if not lost:
+        return {}
+    rows = {r["id"]: r for r in con.execute("SELECT id, path, missing FROM file")}
+    there = {r["path"].lower(): r for r in rows.values() if not r["missing"]}
+    out = {}
+    for m in lost:
+        row, now = rows.get(m["file_id"]), there.get(m["new_path"].lower())
+        if now is None or now["path"] == m["new_path"] or (row is not None and not row["missing"]):
+            continue
+        try:
+            if os.path.samefile(cfg.share_root / m["new_path"], cfg.share_root / now["path"]):
+                out[m["seq"]] = {**dict(m), "file_id": now["id"], "new_path": now["path"]}
+        except OSError:
+            continue
+    return out
 
 
 def _failed(con: sqlite3.Connection, run_id: int, e: BaseException) -> None:
@@ -845,7 +890,7 @@ def take_away_empty(con: sqlite3.Connection, cfg: Config, beat=None) -> int:
     moves to Removed, or by hand), but for those a reorganization leaves alone (plan()) and one the catalog still has
     a file in (a disk mounted there and away just now looks empty too). Returns how many. beat: as for plan()."""
     alive = _alive(con)
-    leave = _left_alone(con, cfg) - {f"{w}/{OTHER}" for w in cfg.folders}  # its folders left empty go too
+    leave = _left_alone(con, cfg) - {_on_disk(cfg, f"{w}/{OTHER}") for w in cfg.folders}  # its empty folders go too
     gone = 0
 
     def visit(folder: str, rel: str, device: int) -> bool:

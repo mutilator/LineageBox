@@ -1,14 +1,17 @@
 """GEDCOM: carrying the family over (migration 009), dates, events and names, and the export (7.0, 5.5.1, GEDZIP)."""
+import html
 import io
+import re
 import sqlite3
 import zipfile
+from datetime import datetime
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from lineagebox import db, events, gedcom, gedcom_import, people
+from lineagebox import db, documents, events, family, gedcom, gedcom_import, people
 from lineagebox.web import app as webapp
 from tests.conftest import LAN
 
@@ -100,7 +103,12 @@ def test_the_family_is_carried_over(fam):
     ("Jun 1984", "JUN 1984", "1984-06"), ("1984-06", "JUN 1984", "1984-06"), ("1984", "1984", "1984"),
     ("about 1950", "ABT 1950", "1950"), ("ABT 1950", "ABT 1950", "1950"), ("before June 1960", "BEF JUN 1960", "1960-06"),
     ("between 1950 and 1955", "BET 1950 AND 1955", "1950"), ("1950-1955", "BET 1950 AND 1955", "1950"),
-    ("from 1990 to 1995", "FROM 1990 TO 1995", "1990")])
+    ("from 1990 to 1995", "FROM 1990 TO 1995", "1990"), ("from 1950", "FROM 1950", "1950"),
+    ("since June 1950", "FROM JUN 1950", "1950-06"), ("until 1960", "TO 1960", "1960"),
+    ("Sept 12, 1984", "12 SEP 1984", "1984-09-12"), ("June 12th, 1984", "12 JUN 1984", "1984-06-12"),
+    ("the 1st of May 1984", "1 MAY 1984", "1984-05-01"), ("6-12-1984", "12 JUN 1984", "1984-06-12"),
+    ("6.12.1984", "12 JUN 1984", "1984-06-12"), ("12-Jun-1984", "12 JUN 1984", "1984-06-12"),
+    ("c.1950", "ABT 1950", "1950"), ("~1950", "ABT 1950", "1950")])
 def test_dates_as_people_type_them(typed, gedcom, sort):
     d = events.parse_date(typed)
     assert (d.gedcom, d.sort) == (gedcom, sort)
@@ -110,7 +118,9 @@ def test_dates_as_people_type_them(typed, gedcom, sort):
 def test_dates_for_people():
     assert events.show_date("12 JUN 1984") == "June 12, 1984"
     assert events.show_date("ABT 1950") == "about 1950" and events.show_date("BET 1950 AND 1955") == "between 1950 and 1955"
-    for bad in ("1984-02-30", "soon", "13/45/2000"):
+    assert events.show_date("FROM JUN 1950") == "from June 1950" and events.show_date("TO 1960") == "to 1960"
+    assert events.parse_date("6-12-1984", day_first=True).sort == "1984-12-06"
+    for bad in ("1984-02-30", "soon", "13/45/2000", "12th", "from", "6-12/1984"):
         with pytest.raises(events.Problem):
             events.parse_date(bad)
 
@@ -173,6 +183,8 @@ def test_a_couple_going_out_together_is_marked_in_the_export(fam, cfg):
     import_id = gedcom_import.start(con, "back.ged", data)
     _, parsed, _matches = gedcom_import.load(con, import_id)
     assert [f["bond"] for f in parsed["families"].values() if f["bond"]] == ["dating"]
+    # it is living people's business: not in an export with their details left out
+    assert "_BOND" not in "".join(gedcom.export(con, cfg, private_living=True)[0].decode().split("0 @I")[1:])
 
 
 @pytest.mark.parametrize("version", ["7.0", "5.5.1"])
@@ -257,6 +269,137 @@ def test_a_private_export_leaves_out_the_photos_of_living_people(fam, cfg):
     assert "A letter of Walter Baker" in text and "Daniel" not in text and "ab" * 32 not in text
 
 
+def test_a_private_export_shows_the_first_of_an_old_line(con, cfg):
+    """Their names are often all that is known of them: the dates of their children and grandchildren, and their own
+    wedding, say they are long gone. Anyone who may be alive stays out."""
+    this_year = datetime.now().year
+    old = {}
+    for name, birth in (("Ephraim", None), ("Hosea", None), ("Ruth", "1851"), ("Wed Early", None), ("Wed Early Too", None),
+                        ("Some Day", "AFT 1850"), ("Any Time", f"BET 1850 AND {this_year - 60}"), ("Alma", None),
+                        ("Ben", str(this_year - 80)), ("Step", None), ("Mistyped", str(this_year - 90)),
+                        ("Child of 1870", str(this_year - 60))):
+        old[name] = con.execute("INSERT INTO person(name, uid, given_name, surname) VALUES (?, ?, ?, 'Miller')",
+                                (f"{name} Miller", name, name)).lastrowid
+        if birth:
+            con.execute("INSERT INTO event(person_id, tag, date, sort_date) VALUES (?, 'BIRT', ?, ?)",
+                        (old[name], birth, birth.split()[-3 if "AND" in birth else -1]))
+    for child, parent, how in (("Hosea", "Ephraim", "birth"), ("Ruth", "Hosea", "birth"), ("Ben", "Alma", "birth"),
+                               ("Ruth", "Step", "foster"), ("Child of 1870", "Mistyped", "birth")):
+        family.add_parent(con, old[child], old[parent], pedi=how)
+    family.add_partner(con, old["Wed Early"], old["Wed Early Too"], True, "married")
+    events.save(con, None, tag="MARR", couple=(old["Wed Early"], old["Wed Early Too"]), date_text="1890")
+    events.save(con, None, tag="RESI", person_id=old["Child of 1870"], date_text="1870", place="Salem")  # for 1970
+    con.commit()
+    _, _, indi = _records(gedcom.export(con, cfg, private_living=True)[0])
+    assert {name.split(" /")[0] for name in indi} == {"Ephraim", "Hosea", "Ruth", "Wed Early", "Wed Early Too", "Living"}
+
+
+def _paper(con, cfg, sha, title, **cites):
+    """A photo marked as a document, with a preview, cited by a person or an event."""
+    path = cfg.preview_path(sha)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (400, 300), "white").save(path, "JPEG")
+    image = con.execute("INSERT INTO image(sha256, format, width, height, stage) VALUES (?, 'jpeg', 4, 3, 1)",
+                        (sha,)).lastrowid
+    con.execute("INSERT INTO document(image_id, kind, title, created_at) VALUES (?, 'Letter', ?, '2026')", (image, title))
+    for column, value in cites.items():
+        con.execute(f"INSERT INTO citation(image_id, {column}) VALUES (?, ?)", (image, value))
+    return image
+
+
+@pytest.mark.parametrize("version", ["7.0", "5.5.1"])
+def test_an_export_has_only_the_papers_the_tree_is_borne_out_by(fam, cfg, version):
+    """The library's other papers (the Historical page finds every one) say nothing about the tree, and what only
+    admins see isn't for whoever gets the file, cited or not."""
+    con, ids = fam
+    daniel = ids["Daniel Miller"]
+    born = events.save(con, None, tag="BIRT", person_id=daniel, date_text="1980")
+    _paper(con, cfg, "c1" * 32, "Birth certificate", event_id=born)
+    _paper(con, cfg, "c2" * 32, "A tax return")  # of nobody in the tree
+    con.execute("UPDATE image SET hidden = 1 WHERE id = ?",
+                (_paper(con, cfg, "c3" * 32, "A medical letter", person_id=daniel),))
+    con.execute("INSERT INTO folder(path, name, hidden) VALUES ('lib/Private', 'Private', 1)")
+    in_folder = _paper(con, cfg, "c4" * 32, "A will", person_id=daniel)
+    con.execute("INSERT INTO file(path, folder_id, image_id, size, mtime, last_seen) VALUES ('lib/Private/will.jpg', "
+                "(SELECT id FROM folder WHERE path = 'lib/Private'), ?, 1, 1, '')", (in_folder,))
+    con.commit()
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    with zipfile.ZipFile(io.BytesIO(client.get(f"/family/export?photos=true&version={version}").content)) as z:
+        text, names = z.read("gedcom.ged").decode("utf-8-sig"), z.namelist()
+    recs, by_xref, indi = _records(text)
+    assert [r.value("TITL") for r in recs if r.tag == "SOUR"] == ["Birth certificate"]
+    assert not any(t in text for t in ("tax return", "medical letter", "A will"))
+    assert f"media/{'c1' * 32}.jpg" in names and not {f"media/{s * 32}.jpg" for s in ("c2", "c3", "c4")} & set(names)
+    pointers = [n.payload for n in _every(recs) if gedcom.is_pointer(n.payload)]
+    assert pointers and all(p in by_xref for p in pointers)  # none to a record left out
+    # the whole export (Settings → Backup), the family's own copy, has the cited ones only admins see
+    whole = gedcom.export_parts(con, cfg, version, with_hidden=True)[0].decode()
+    assert "A medical letter" in whole and "A will" in whole and "tax return" not in whole
+
+
+def _every(nodes):
+    for n in nodes:
+        yield n
+        yield from _every(n.children)
+
+
+def test_a_portrait_is_never_a_photo_only_admins_see(fam, cfg):
+    """The zip has the photo whole, not only the face: someone's clearest one that anyone may see is taken instead."""
+    con, ids = fam
+    other = _paper(con, cfg, "d1" * 32, "At the lake")
+    con.execute("""INSERT INTO face(image_id, x1, y1, x2, y2, embedding, person_id, assigned_by, quality)
+                   VALUES (?, 0.4, 0.3, 0.6, 0.6, ?, ?, 'user', 5)""",
+                (other, np.zeros(512, np.float32).tobytes(), ids["Daniel Miller"]))
+    con.execute("UPDATE image SET hidden = 1 WHERE sha256 = ?", ("ab" * 32,))
+    path = cfg.preview_path("ab" * 32)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (400, 300), "white").save(path, "JPEG")
+    con.commit()
+    with zipfile.ZipFile(io.BytesIO(gedcom.export(con, cfg, photos=True)[0])) as z:
+        assert sorted(z.namelist()) == ["gedcom.ged", f"media/{'d1' * 32}.jpg"]
+
+
+def test_a_private_export_has_no_photo_a_living_person_is_named_in(fam, cfg):
+    """Walter's portrait goes with him, but the zip has the photo whole: not one with his living family beside him,
+    however clear he is in it, but his clearest of the others, or none."""
+    con, ids = fam
+    alone, with_daniel, with_rosa = (_paper(con, cfg, sha * 32, "x") for sha in ("d1", "d2", "d3"))
+    con.executemany("""INSERT INTO face(image_id, x1, y1, x2, y2, embedding, person_id, assigned_by, quality)
+                       VALUES (?, 0.4, 0.3, 0.6, 0.6, ?, ?, ?, ?)""",
+                    [(image, np.zeros(512, np.float32).tobytes(), ids[who], by, quality) for image, who, by, quality in (
+                        (alone, "Walter Baker", "user", 5), (with_daniel, "Walter Baker", "user", 50),
+                        (with_daniel, "Daniel Miller", "auto", 5), (with_rosa, "Walter Baker", "user", 40))])
+    con.execute("INSERT INTO image_person(image_id, person_id, added_at) VALUES (?, ?, '')", (with_rosa, ids["Rosa Baker"]))
+    con.commit()
+
+    def pictures(private):
+        with zipfile.ZipFile(io.BytesIO(gedcom.export(con, cfg, photos=True, private_living=private)[0])) as z:
+            return {n[6:8] for n in z.namelist() if n.startswith("media/")}
+    assert pictures(True) == {"d1"} and "d2" in pictures(False)
+    con.execute("DELETE FROM face WHERE image_id = ?", (alone,))
+    con.commit()
+    assert pictures(True) == set()
+
+
+@pytest.mark.parametrize("version", ["7.0", "5.5.1"])
+def test_a_private_export_leaves_out_the_sources_of_living_people(fam, cfg, version):
+    """A source written down (its title often says whose birth it is, and when), and its files, go with the person."""
+    con, ids = fam
+    birth = events.save(con, None, tag="BIRT", person_id=ids["Daniel Miller"], date_text="12 May 1980")
+    for title, target in (("Birth register, Daniel Miller, 12 May 1980", f"e:{birth}"),
+                          ("Obituary of Walter", f"p:{ids['Walter Baker']}"), ("Of nobody", None)):
+        sid = documents.save_source(con, None, title, note=f"Note of {title}")
+        con.execute("INSERT INTO tree_media(source_id, file) VALUES (?, ?)", (sid, f"https://example.com/{sid}.jpg"))
+        if target:
+            documents.cite_source(con, sid, target)
+    con.commit()
+    text = gedcom.export(con, cfg, version, private_living=True)[0].decode()
+    recs, _, _ = _records(text)
+    assert [r.value("TITL") for r in recs if r.tag == "SOUR"] == ["Obituary of Walter"]
+    assert "Daniel" not in text and len([r for r in recs if r.tag == "OBJE"]) == 1
+    assert "Birth register" in gedcom.export(con, cfg, version)[0].decode()
+
+
 def test_events_and_names_on_the_pages(fam, cfg):
     con, ids = fam
     daniel, katherine = ids["Daniel Miller"], ids["Katherine Miller"]
@@ -290,6 +433,84 @@ def test_events_and_names_on_the_pages(fam, cfg):
     assert ch.all("NAME")[1].value("TYPE") == "BIRTH"
 
 
+def _event_form(page, event_id):
+    """What the form of an event on a person's page sends when nothing in it is touched."""
+    form = page.split(f'id="ev{event_id}"')[1].split("</form>")[0]
+    sent = {k: html.unescape(v) for k, v in re.findall(r'<input[^>]* name="(\w+)" value="([^"]*)"', form)}
+    note = re.search(r'<textarea name="note"[^>]*>(.*?)</textarea>', form, re.S)[1]
+    return sent | {"note": html.unescape(note).replace("\n", "\r\n")}  # as a browser sends the lines of a box
+
+
+def test_saving_one_thing_leaves_the_rest_of_an_event(fam, cfg):
+    """The boxes of an event sent back as they were change nothing, whatever an import wrote there: a wedding's type
+    has no box, a note is longer than one typed here."""
+    con, ids = fam
+    daniel, katherine = ids["Daniel Miller"], ids["Katherine Miller"]
+    c = TestClient(webapp.create_app(cfg), client=LAN)
+    post = lambda path, body: c.post(f"/api/people/{daniel}/{path}", json=body, headers=APP)
+    note = "From the family Bible.\n\n" + "Dr. Hale came over the pass in the snow. " * 600
+    wed = con.execute("""INSERT INTO event(couple_a, couple_b, tag, type, date, sort_date, note)
+                         VALUES (?, ?, 'MARR', 'Church wedding', '1950', '1950', ?)""",
+                      (min(daniel, katherine), max(daniel, katherine), note.strip())).lastrowid
+    born = events.save(con, None, tag="BIRT", person_id=daniel, date_text="June 1, 1920", note="In the old house.")
+    con.commit()
+    row = lambda e: tuple(con.execute("SELECT type, date, place, note FROM event WHERE id = ?", (e,)).fetchone())
+    sent = _event_form(c.get(f"/person/{daniel}").text, wed)
+    assert post("events", sent | {"place": "Boise"}).status_code == 200
+    assert row(wed) == ("Church wedding", "1950", "Boise", note.strip())
+    assert post("events", sent | {"place": "Boise", "note": note + "!"}).status_code == 400  # a changed one is measured
+    # the birth date's own form, and "passed away" beside it
+    assert post("details", {"birth_date": "June 1, 1920", "deceased": ["yes"]}).status_code == 200
+    assert post("details", {"birth_date": "June 2, 1920", "deceased": ["yes"]}).status_code == 200
+    assert row(born) == (None, "2 JUN 1920", None, "In the old house.")
+    # Born again, with the Add form: only what it says is changed
+    assert post("events", {"tag": "BIRT", "date": "", "place": "Salem", "type": "", "note": ""}).status_code == 200
+    assert row(born) == (None, "2 JUN 1920", "Salem", "In the old house.")
+    assert post("details", {"birth_date": "", "deceased": ["yes"]}).status_code == 200  # the date alone is taken off
+    assert row(born) == (None, None, "Salem", "In the old house.")
+
+
+@pytest.mark.parametrize("stored, sort", [("FROM 1950", "1950"), ("TO 1960", "1960"), ("11 FEB 1699/00", "1699-02-11"),
+                                          ("(the winter after the war)", None)])
+def test_an_events_place_is_added_whatever_its_date_says(fam, cfg, stored, sort):
+    """Dates an import kept in their own words are left as they are when only something else is changed."""
+    con, ids = fam
+    daniel = ids["Daniel Miller"]
+    c = TestClient(webapp.create_app(cfg), client=LAN)
+    home, born = (con.execute("INSERT INTO event(person_id, tag, date, sort_date) VALUES (?, ?, ?, ?)",
+                              (daniel, tag, stored, sort)).lastrowid for tag in ("RESI", "BIRT"))
+    con.commit()
+    page = c.get(f"/person/{daniel}").text
+    sent = _event_form(page, home) | {"place": "Salem"}
+    assert c.post(f"/api/people/{daniel}/events", json=sent, headers=APP).status_code == 200
+    birth = html.unescape(re.search(r'name="birth_date" value="([^"]*)"', page)[1])
+    assert c.post(f"/api/people/{daniel}/details", json={"birth_date": birth, "deceased": ["yes"]},
+                  headers=APP).status_code == 200
+    assert [tuple(r) for r in con.execute("SELECT date, sort_date, place FROM event WHERE id IN (?, ?) ORDER BY id",
+                                          (home, born))] == [(stored, sort, "Salem"), (stored, sort, None)]
+    assert con.execute("SELECT 1 FROM event WHERE person_id = ? AND tag = 'DEAT'", (daniel,)).fetchone()
+
+
+def test_the_partner_of_a_wedding_is_there_to_pick(fam, cfg):
+    """Every kind of a couple's event asks who with: the only partner is picked already. An "other event" may be the
+    person's alone, and is unless it is said to be theirs together."""
+    con, ids = fam
+    daniel, katherine = ids["Daniel Miller"], ids["Katherine Miller"]
+    c = TestClient(webapp.create_app(cfg), client=LAN)
+    form = c.get(f"/person/{daniel}").text.split('id="add-event"')[1].split("</form>")[0]
+    shown, options = re.search(r'data-show-if="tag=([^"]*)">[^<]*<select name="partner"[^>]*>(.*?)</select>', form,
+                               re.S).groups()
+    assert set(shown.split(",")) == {t.lower() for t in events.COUPLE_EVENTS if t != "EVEN"}
+    assert re.findall(r'value="(\d*)"', options) == [str(katherine)]
+    add = lambda **said: c.post(f"/api/people/{daniel}/events", json={"partner": str(katherine), "together": ""} | said,
+                                headers=APP).status_code
+    assert add(tag="MARL", date="1999") == 200
+    assert add(tag="EVEN", type="moved to Oregon") == 200
+    assert add(tag="EVEN", type="opened the shop", together=str(katherine)) == 200
+    whose = dict(con.execute("SELECT coalesce(type, tag), person_id FROM event WHERE tag IN ('MARL', 'EVEN')").fetchall())
+    assert whose == {"MARL": None, "moved to Oregon": daniel, "opened the shop": None}
+
+
 def test_a_birth_name_of_one_word_is_asked_about(fam, cfg):
     """A birth or married name of one word is most likely a surname alone: the page is asked to offer it with their
     first names, to check, and it is saved only as it comes back (whole, changed, or kept alone). A nickname, a name
@@ -316,7 +537,53 @@ def test_a_birth_name_of_one_word_is_asked_about(fam, cfg):
     events.set_name_parts(con, katherine, "Katherine Ann", "Miller", "married")  # the first names as split, if they are
     con.commit()
     assert events.whole_name(con, katherine, "Baker", "birth") == "Katherine Ann Baker"
-    assert c.post(f"/api/people/{rex}/names", json={"name": "Baker", "type": "birth"}, headers=APP).json() == {}
+    assert "choose" not in c.post(f"/api/people/{rex}/names", json={"name": "Baker", "type": "birth"}, headers=APP).json()
+
+
+def test_nobody_has_two_birth_names(con, cfg):
+    """The name someone goes by counts as a birth name until another is entered: hers is her married name then, his
+    one he is also known as. A kind chosen by hand stays."""
+    c = TestClient(webapp.create_app(cfg), client=LAN)
+    kind = lambda pid: con.execute("SELECT name_type FROM person WHERE id = ?", (pid,)).fetchone()[0]  # noqa: E731
+
+    def born(name: str, birth_name: str, sex=None, checked=0) -> tuple[int, dict]:
+        pid = people.person_id(con, name)
+        con.execute("UPDATE person SET sex = ?, names_checked = ? WHERE id = ?", (sex, checked, pid))
+        con.commit()
+        r = c.post(f"/api/people/{pid}/names", json={"name": birth_name, "type": "birth", "checked": True}, headers=APP)
+        return pid, r.json()
+
+    carol, said = born("Carol Miller", "Carol Baker", "female")
+    assert kind(carol) == "married" and "Carol Miller counts as their married name" in said["message"]
+    exported = gedcom.export(con, cfg, "7.0")[0].decode()
+    assert exported.count("2 TYPE BIRTH") == 1 and exported.count("2 TYPE MARRIED") == 1
+    assert c.post(f"/api/changes/{said['undo']}/undo", headers=APP).status_code == 200
+    assert kind(carol) == "birth" and events.other_names(con, carol) == []
+    assert kind(born("Ruth Porter", "Klein")[0]) == "married"      # a surname alone
+    assert kind(born("Paul Porter", "Paul Klein", "male")[0]) == "aka"
+    assert kind(born("Peggy Hale", "Margaret Hale", "female")[0]) == "aka"
+    ann, said = born("Ann Reyes", "Ann Reyes", "female")  # the name she goes by
+    assert kind(ann) == "birth" and said == {}
+    joan, said = born("Joan Reyes", "Joan Kerr", "female", checked=1)
+    assert kind(joan) == "birth" and "Joan Reyes is entered as a birth name too" in said["message"]
+
+
+def test_what_follows_a_surname_isnt_the_surname(con):
+    for name, parts in (("Tom Miller III", ("Tom", "Miller")), ("Bob Hill, Sr.", ("Bob", "Hill")),
+                        ("Peter van Dyke jr", ("Peter", "van Dyke")), ("Tom Jr.", ("Tom Jr.", None)),
+                        ("Mary Ann Senior", ("Mary Ann", "Senior")), ("Ivy", ("Ivy", None)), ("Jr", ("Jr", None))):
+        assert events.split_name(name) == parts
+    tom = people.person_id(con, "Tom Miller III")
+    row = con.execute("SELECT name, given_name, surname FROM person WHERE id = ?", (tom,)).fetchone()
+    assert tuple(row) == ("Tom Miller III", "Tom", "Miller")
+    assert events.whole_name(con, tom, "Baker", "birth") == "Tom Baker"
+
+
+def test_a_comma_before_what_follows_a_surname(con, cfg):
+    people.person_id(con, "Bob Hill, Sr.")
+    con.commit()
+    out = gedcom.export(con, cfg, "7.0")[0].decode()
+    assert "1 NAME Bob /Hill/ Sr." in out and "2 NSFX Sr." in out and out.count("1 NAME") == 1
 
 
 def test_merging_carries_events_over(fam):
@@ -332,6 +599,52 @@ def test_merging_carries_events_over(fam):
     assert born[0] == "1950"
     trip = con.execute("SELECT couple_a, couple_b FROM event WHERE type = 'fishing trip'").fetchone()
     assert sorted(trip) == sorted((ids["Mike Baker"], ids["Walter Baker"]))
+
+
+@pytest.mark.parametrize("tag", ["DEAT", "BIRT"])
+def test_merging_fills_in_what_the_kept_event_lacks(con, tag):
+    """The one kept may hold no more than "passed away": the date, the place and the note of the other entry's event,
+    and what is cited for it, are kept. What both say stays as the kept one says it."""
+    twice, kept = people.person_id(con, "Tom M"), people.person_id(con, "Tom Miller")
+    old = events.save(con, None, tag=tag, person_id=twice, date_text="March 3, 1910", place="Boise", note="In winter.")
+    bible = con.execute("INSERT INTO source(title, created_at) VALUES ('The family Bible', '2026-01-01')").lastrowid
+    con.execute("INSERT INTO source_citation(source_id, event_id) VALUES (?, ?)", (bible, old))
+    if tag == "DEAT":
+        events.set_deceased(con, kept, True)
+    else:
+        events.save(con, None, tag=tag, person_id=kept, place="Boise, Idaho", note="At home.")
+    people.merge(con, twice, kept)
+    e = con.execute("SELECT * FROM event WHERE person_id = ?", (kept,)).fetchall()
+    assert [(r["tag"], r["date"], r["sort_date"]) for r in e] == [(tag, "3 MAR 1910", "1910-03-03")]
+    assert (e[0]["place"], e[0]["note"]) == (("Boise", "In winter.") if tag == "DEAT" else
+                                             ("Boise, Idaho", "At home.\n\nIn winter."))
+    assert con.execute("SELECT event_id FROM source_citation").fetchall()[0][0] == e[0]["id"]
+
+
+@pytest.mark.parametrize("kept, other, now", [
+    ("1910", "March 3, 1910", "3 MAR 1910"), ("about 1910", "March 1910", "MAR 1910"),  # the same, known better
+    ("March 3, 1910", "1910", "3 MAR 1910"), ("1911", "March 3, 1910", "1911"),
+    ("before 1910", "March 3, 1910", "BEF 1910"), ("1910", "after 1910", "1910")])
+def test_of_two_births_merged_the_day_is_kept(con, kept, other, now):
+    """What the entry kept says stands, but where it has only the year of the other's date, that one's day is known."""
+    tom, twice = people.person_id(con, "Tom Miller"), people.person_id(con, "Tom M")
+    events.save(con, None, tag="BIRT", person_id=tom, date_text=kept)
+    events.save(con, None, tag="BIRT", person_id=twice, date_text=other)
+    people.merge(con, twice, tom)
+    assert [r[0] for r in con.execute("SELECT date FROM event WHERE person_id = ?", (tom,))] == [now]
+
+
+def test_merging_both_of_a_couple_leaves_one_wedding(con):
+    """The same couple came in twice, wedding and all. Another wedding of theirs, on another day, stays."""
+    ed, flo, ed2, flo2 = (people.person_id(con, n) for n in ("Ed Miller", "Flo Miller", "Ed M", "Flo M"))
+    for a, b, when, place in ((ed, flo, "1950", ""), (ed2, flo2, "May 5, 1950", "Boise")):
+        family.link(con, a, "wife", b)
+        events.save(con, None, tag="MARR", couple=(a, b), date_text=when, place=place)
+    events.save(con, None, tag="MARR", couple=(ed2, flo2), date_text="May 5, 1975", kind="Vows again")
+    people.merge(con, ed2, ed)
+    people.merge(con, flo2, flo)
+    assert [tuple(r) for r in con.execute("SELECT date, place, type FROM event ORDER BY sort_date")] == [
+        ("5 MAY 1950", "Boise", None), ("5 MAY 1975", None, "Vows again")]
 
 
 def test_an_event_keeps_both_what_it_was_and_its_type():

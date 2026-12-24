@@ -8,15 +8,20 @@ A pass runs every stage, and each stage only does what is new, so an idle pass t
   that runs it was asleep or off).
 
 Transcribing videos (the Whisper service) keeps to the describing hours too, as it usually runs on the same machine as
-Ollama; it stops after one interval like describing. The 720p copies of videos are made by a service of their own
-(copies.py).
+Ollama; a backlog of it takes up to half an interval of each pass, and describing goes on after it. The 720p copies of
+videos are made by a service of their own (copies.py).
 
-Describing a backlog takes many hours, so it stops after one interval (and when its window closes, a setting changes
-or "Check now" is pressed). The next pass then starts at once: it picks up new photos first and carries on describing.
+Describing a backlog takes many hours, so it stops once the pass has gone on for an interval (and when its window
+closes, a setting changes or "Check now" is pressed). The next pass then starts at once: it picks up new photos first
+and carries on describing. The stages before it can use up a short interval by themselves, so describing always gets
+DESCRIBE_LEAST minutes of a pass, and the AI's other stages AI_LEAST.
 
 What the worker is doing goes into the settings table ("worker") and the activity table, for the Status page.
 """
+import contextlib
+import math
 import sqlite3
+import threading
 import time
 import traceback
 from dataclasses import dataclass
@@ -25,8 +30,8 @@ from datetime import datetime, timedelta
 
 from lineagebox import (accounts, backup, check, cleanup, dedup, faces, orientation, people, places, quality, search,
                         settings, slideshow, speech, storage, updates, video)
-from lineagebox import clock, imports, sidecars
-from lineagebox import chapters, stories
+from lineagebox import clock, db, imports, sidecars
+from lineagebox import chapters, music, stories
 from lineagebox import changes, outbox
 from lineagebox import scan_dates  # the dates written on scanned documents, read by the AI
 from lineagebox import headcount  # the AI's careful count of the people in a photo, for the lists of faces missed
@@ -35,18 +40,20 @@ from lineagebox import paper_cards  # what each historical paper is and whom it 
 from lineagebox import photo_backs  # the backs of prints scanned front and back: their dates, read by the AI
 from lineagebox import progress  # what is left of each kind of work, noted for the Status page's time left
 from lineagebox import telemetry  # usage reports, once a day, with the parts an admin ticked
-from lineagebox.activity import log, note_problem
+from lineagebox.activity import forget_problem, log, note_problem
 from lineagebox.config import Config
-from lineagebox.describe import describe
+from lineagebox.describe import FAILING, describe, failing as describe_failing
 from lineagebox.faces import detect
 from lineagebox.folders import date_from_folders, parse_folders
-from lineagebox.ingest import ingest
-from lineagebox.llm import Ollama
-from lineagebox.scan import scan
+from lineagebox.ingest import ingest, recolor
+from lineagebox.llm import ModelProblem, Ollama
+from lineagebox.scan import scan, why_unread
 
 IN_DOCKER = Path("/.dockerenv").exists()  # the worker only reads the photo folders there (compose.yaml)
 TICK = 15            # seconds between looks at the clock, "Check now" and the settings
+BEAT = 60            # seconds between heartbeats, whatever it is doing (beating)
 OLLAMA_RETRY = 300   # seconds between checks whether an unreachable Ollama is back
+UNNAMED_KEY = "scan_unnamed"  # settings: files and folders the scan left out for their names, as last told
 
 
 @dataclass
@@ -62,11 +69,41 @@ def set_state(con: sqlite3.Connection, **changes) -> None:
     settings.put(con, "worker", state)
 
 
+@contextlib.contextmanager
+def beating(base: Config):
+    """While the worker works, its heartbeat from a thread of its own, every BEAT seconds: a stage can go on for an
+    hour without a word (a long video, a slow disk), and one that died in the middle of a stage would otherwise look
+    busy with it for ever."""
+    over = threading.Event()
+
+    def beat():
+        con = None
+        while True:
+            try:
+                con = con or db.connect(base, migrate_schema=False)
+                settings.put(con, "worker_beat", clock.now())
+            except Exception:  # the catalog busy for long, or full, or out of reach a moment: again in a minute
+                if con is not None:
+                    con.rollback()
+            if over.wait(BEAT):
+                break
+        if con is not None:
+            con.close()
+
+    thread = threading.Thread(target=beat, daemon=True, name="heartbeat")
+    thread.start()
+    try:
+        yield
+    finally:
+        over.set()
+        thread.join(5)
+
+
 class Stopper:
     """Asked by the long stages, as they go, whether to stop; looks at the database at most every TICK seconds.
 
     Reading new photos stops when Check now is pressed or a setting is saved (the next pass starts at once, with the
-    new settings). Describing also stops when its hours are over, and after one interval.
+    new settings). Describing also stops when its hours are over, and once the pass has gone on for an interval.
     """
 
     def __init__(self, con: sqlite3.Connection, base: Config, budget_seconds: float):
@@ -74,31 +111,47 @@ class Stopper:
         self.started, self.started_at = time.monotonic(), clock.now()
         self.budget = budget_seconds
         self.looked = 0.0
-        self.reason: str | None = None
+        self.told: str | None = None  # someone wants a new pass: every stage stops, and the pass with it
+        self.hours_over = False
+        self.reason: str | None = None  # why a stage was last told to stop
 
-    def __call__(self, describing: bool = True) -> bool:
+    def __call__(self, describing: bool = True, not_before: float = 0.0) -> bool:
+        """not_before: when (time.monotonic) the end of the interval counts for the stage asking (at_least)."""
         now = time.monotonic()
-        if self.reason or now - self.looked < TICK:
-            return self.reason is not None
-        self.looked = now
-        try:
-            set_state(self.con)  # heartbeat
-            if (settings.get(self.con, "run_requested") or "") > self.started_at:
-                self.reason = "Check now was pressed"
-            elif (settings.get(self.con, slideshow.WAKE) or "") > self.started_at:
-                self.reason = "someone asked for a slideshow video"
-            elif (settings.get(self.con, "saved_at") or "") > self.started_at:
-                self.reason = "the settings changed"
-            elif describing and not settings.may_describe(settings.current(self.con, self.base), datetime.now()):
-                self.reason = "the describing hours are over"
-            elif describing and now - self.started >= self.budget:
-                self.reason = "time to look for new photos"
-        except sqlite3.OperationalError:  # the web app held the database a long time: look again next time
-            pass
-        return self.reason is not None
+        if not self.told and now - self.looked >= TICK:
+            self.looked = now
+            try:
+                self._look()
+            except sqlite3.OperationalError:  # the web app held the database a long time: look again next time
+                pass
+        if self.told:
+            self.reason = self.told
+        elif describing and self.hours_over:
+            self.reason = "the describing hours are over"
+        elif describing and now >= max(self.started + self.budget, not_before):
+            self.reason = "time to look for new photos"
+        else:
+            return False
+        return True
+
+    def _look(self) -> None:
+        set_state(self.con)  # heartbeat
+        if (settings.get(self.con, "run_requested") or "") > self.started_at:
+            self.told = "Check now was pressed"
+        elif (settings.get(self.con, slideshow.WAKE) or "") > self.started_at:
+            self.told = "someone asked for a slideshow video"
+        elif (settings.get(self.con, "saved_at") or "") > self.started_at:
+            self.told = "the settings changed"
+        self.hours_over = not settings.may_describe(settings.current(self.con, self.base), datetime.now())
 
     def reading(self) -> bool:
         return self(describing=False)
+
+    def at_least(self, minutes: float):
+        """A stop() for a stage of the AI's that starts now: it gets this long, however much of the interval the
+        stages before it used."""
+        not_before = time.monotonic() + minutes * 60
+        return lambda: self(not_before=not_before)
 
 
 CHECK_MINUTES = 20  # files checked for damage per pass, at most: the first passes work through the whole library
@@ -113,16 +166,29 @@ ROUND_MINUTES = 30
 # the words of historical papers read per pass at most (paper_reading.py): a box of letters is hundreds of pages, each
 # half a minute to a minute on a graphics card, so the other stages go on meanwhile
 PAPER_MINUTES = 30
+# What the AI's stages get of a pass whose interval the stages before them have used up. The closer look and the check
+# for damage alone take 50 minutes, for a day or more on a big library, and a backlog of videos keeps Whisper busy as
+# long: with a look for new photos every half hour, today's photos would not be described until all that was done
+AI_LEAST = 5
+DESCRIBE_LEAST = 20
 
 
 def _for_minutes(minutes: float, stop: Stopper | None, describing: bool = False):
     """A stop() for a stage that gets this long, or less when the pass is told to stop (describing: or when the
-    describing hours are over)."""
+    describing hours or, after AI_LEAST, the pass's interval are over)."""
     until = time.monotonic() + minutes * 60
-    return lambda: time.monotonic() > until or (stop is not None and (stop() if describing else stop.reading()))
+    told = None if stop is None else stop.at_least(AI_LEAST) if describing else stop.reading
+    return lambda: time.monotonic() > until or (told is not None and told())
 
 
 def run_once(con: sqlite3.Connection, cfg: Config, stop: Stopper | None = None) -> PassResult:
+    # what was wrong with a service that is switched off is nobody's problem any more, and only using it would say so
+    for service, on in (("ollama", cfg.describe_enabled), ("reading", cfg.describe_enabled and cfg.ollama_read_model),
+                        ("meaning", cfg.describe_enabled and cfg.ollama_embed_model),
+                        ("whisper", cfg.transcribe_enabled and cfg.whisper_url), ("faces", cfg.faces_enabled),
+                        ("places", cfg.places_lookup), ("sidecars", cfg.sidecars_enabled), ("folders", cfg.folders)):
+        if not on:
+            forget_problem(con, service)
     if not cfg.folders:  # a new catalog: nothing to do until a folder is picked on the Settings page (which starts a pass)
         set_state(con, stage=None, stage_since=None)
         return PassResult(waiting_for="folders")
@@ -142,20 +208,26 @@ def run_once(con: sqlite3.Connection, cfg: Config, stop: Stopper | None = None) 
                 con.rollback()
             return None
 
-    if s := stage("scan", lambda: scan(con, cfg)):
+    # People → Find more photos of these people: first of all, as someone is waiting for it (asking starts a pass)
+    if people.finding_more(con) and (found := stage("recognize", lambda: people.find_more(con))):
+        log(con, f"people: recognized {found[0]} faces, {found[1]} unnamed groups")
+    s = stage("scan", lambda: scan(con, cfg))
+    if s and not s.left_alone:  # photo folders that can't be read look like empty ones: said on the Status page
+        note_problem(con, "folders", s.trouble)
+    elif not s and (why := why_unread(cfg.share_root)):
+        note_problem(con, "folders", why)
+    if s:
         if s.new or s.changed or s.missing or s.errors:
             log(con, f"scan: {s.new} new, {s.changed} changed, {s.missing} newly missing, {len(s.errors)} errors"
                 + (f" ({'; '.join(s.errors[:3])})" if s.errors else ""))
+        if s.unnamed != settings.get(con, UNNAMED_KEY, []):  # said once, and again when others come
+            if s.unnamed:
+                log(con, f"scan: left out {len(s.unnamed)} files or folders whose names have characters that can't be "
+                         f"read; rename them: {', '.join(s.unnamed[:5])}" + (", ..." if len(s.unnamed) > 5 else ""))
+            settings.put(con, UNNAMED_KEY, s.unnamed)
         if s.missing:  # deleted, or in a folder no longer watched: out of the similar-shot and face groups
             stage("dedup", lambda: dedup.group(con))
             stage("group faces", lambda: people.cluster(con))
-        # only after a scan that could list every folder: files deleted by hand in the Removed folders (which the
-        # scan never walks) are forgotten, and then previews and the like of photos that are gone for good
-        if not s.errors:
-            if n := stage("forget deleted", lambda: cleanup.forget_deleted(con, cfg)):
-                log(con, f"Removed folders: {n} files that were deleted there by hand are forgotten")
-            if n := stage("tidy previews", lambda: cleanup.drop_derivatives(con, cfg)):
-                log(con, f"previews: deleted those of {n} photos whose files are gone")
     # once a day, on the first pass of the day: a copy of the catalog, checked, kept for weeks (backup.py); after the
     # scan, which only notes what is on the share, and before the long stages, so that a backlog doesn't hold it up
     if backup.due(con, cfg):
@@ -175,6 +247,7 @@ def run_once(con: sqlite3.Connection, cfg: Config, stop: Stopper | None = None) 
         # and recorded stories taken away a month ago, and sound files no story refers to, deleted (stories.py)
         if n := stage("tidy stories", lambda: stories.purge(con, cfg)):
             log(con, f"stories: deleted {n} recordings taken away or no longer used")
+        stage("tidy music", lambda: music.sweep(con, cfg))  # slideshow music nobody has any more (music.py)
     if cfg.update_check:  # GitHub's newest release, once a day, for the Status page (updates.py)
         stage("check for updates", lambda: updates.check(con, cfg))
     if telemetry.due(con, cfg):  # the usage report, once a day, if an admin let it (telemetry.py)
@@ -192,18 +265,35 @@ def run_once(con: sqlite3.Connection, cfg: Config, stop: Stopper | None = None) 
     i = stage("ingest", lambda: ingest(con, cfg, show_progress=False, stop=stop.reading if stop else None))
     if i and i.rebuilt:
         log(con, f"ingest: previews made again for {i.rebuilt} photos back in the photo folders")
+    if i and i.renamed:
+        log(con, f"ingest: {i.renamed} folders renamed or moved on the share keep what was set for them")
     if i is not None and (i.no_ffmpeg or video.available()):  # the copies service may say so too
         note_problem(con, "ffmpeg", video.MISSING if i.no_ffmpeg else None)
     if i and i.pending:
         log(con, f"ingest: {i.new_images} new images, {i.duplicates} duplicates, {i.decode_errors} undecodable, "
                  f"{cfg.ingest_threads} at a time"
+            + (f"; {i.kept} saved again by another program, their names and dates kept" if i.kept else "")
             + (f"; {i.pending - i.processed} left (stopped: {stop.reason})" if i.stopped and stop else ""))
-        if i.new_images:
+        if i.replaced:  # what people gave the photos these files were is still with those, which have no file now
+            log(con, f"ingest: {len(i.replaced)} files hold another picture than before, without the names, dates and "
+                     "albums of the old one; put that back in the photo folders, and it has them again: "
+                     f"{', '.join(i.replaced[:5])}" + (", ..." if len(i.replaced) > 5 else ""))
+        if i.new_images or i.kept:
             stage("dedup", lambda: dedup.group(con))
             stage("uploads", lambda: accounts.claim_uploads(con))  # members' photos stay theirs if moved
         if i.stopped:  # start again straight away, with the new settings
             set_state(con, stage=None, stage_since=None)
             return PassResult(run_again=True)
+    if n := stage("preview colors", lambda: recolor(con, cfg, stop=stop.reading if stop else None)):
+        log(con, f"previews: made {n} again in their photos' own colors")
+    # Only after a scan that could reach every watched folder, files deleted by hand in the Removed folders (which it
+    # never walks) are forgotten, and then what was made from photos that are gone for good is deleted: once the new
+    # files are read, as a folder renamed on the share is gone from its old path until its photos are found at the new
+    if s and not s.away and i is not None:
+        if n := stage("forget deleted", lambda: cleanup.forget_deleted(con, cfg)):
+            log(con, f"Removed folders: {n} files that were deleted there by hand are forgotten")
+        if n := stage("tidy previews", lambda: cleanup.drop_derivatives(con, cfg)):
+            log(con, f"previews: deleted those of {n} photos whose files are gone")
     # long videos' chapters, and the frames they lack (chapters.py): before the faces stage, so that a tape read just
     # now has its faces found on those frames too
     if video.available() and chapters.count_pending(con):
@@ -217,17 +307,22 @@ def run_once(con: sqlite3.Connection, cfg: Config, stop: Stopper | None = None) 
     online, problem, ai_now = None, None, False
     if cfg.describe_enabled:
         ollama = Ollama(cfg)
-        online = ollama.reachable()
+        online, problem, reads = stage("ollama", lambda: _look_at(cfg, ollama)) or (False, None, None)
         was_online = settings.get(con, "worker", {}).get("ollama")
-        set_state(con, ollama=online, ollama_checked=clock.now())
+        set_state(con, ollama=online, ollama_checked=clock.now(), reading="model" if reads else None)
         if not online and was_online is not False:
             log(con, f"Ollama at {cfg.ollama_url} is not answering; descriptions wait for a later pass")
         if online:
-            problem = ollama.model_problem()
-            note_problem(con, "ollama", problem.message if problem else None)
+            # a model that is there and can see clears its own problem; "Describing failed" is cleared by a description
+            if problem or not describe_failing(con):
+                note_problem(con, "ollama", problem.message if problem else None)
+            note_problem(con, "reading", reads.message if reads and reads is not problem else None)
         ai_now = online and settings.may_describe(cfg, datetime.now())
         if ai_now and (problem is None or problem.text_ok):
-            if (parsed := stage("folders", lambda: parse_folders(con, ollama, about=cfg.library_about))) and parsed[0]:
+            # however long they take: photos are dated by them. But Check now and the end of the describing hours stop it
+            if (parsed := stage("folders", lambda: parse_folders(
+                    con, ollama, about=cfg.library_about,
+                    stop=stop.at_least(math.inf) if stop else None))) and parsed[0]:
                 log(con, f"folders: read {parsed[0]} new folder names")
             stage("folder dates", lambda: date_from_folders(con))
         if ai_now:  # what people asked for and their search: before the backlog, which can take the whole interval
@@ -236,7 +331,7 @@ def run_once(con: sqlite3.Connection, cfg: Config, stop: Stopper | None = None) 
     if cfg.faces_enabled:
         def find_faces():
             try:
-                found = detect(con, cfg, show_progress=False)
+                found = detect(con, cfg, show_progress=False, **({"stop": stop.reading} if stop else {}))
             except faces.Unavailable as e:  # shown on the Status page, rather than failing on every pass
                 note_problem(con, "faces", str(e))
                 return None
@@ -246,11 +341,16 @@ def run_once(con: sqlite3.Connection, cfg: Config, stop: Stopper | None = None) 
         f = stage("faces", find_faces)
         if f and f.pending:
             log(con, f"faces: {f.faces} faces in {f.images} photos ({f.seconds / max(f.images, 1):.1f} s/photo)"
-                + (f"; {f.unreadable} previews couldn't be opened and are made again" if f.unreadable else ""))
+                + (f"; {f.unreadable} previews couldn't be opened and are made again" if f.unreadable else "")
+                + (f"; {f.pending - f.images - f.unreadable} photos left (stopped: {stop.reason})"
+                   if f.stopped else ""))
             if f.faces:
                 recognized = stage("recognize", lambda: people.identify(con))
                 groups = stage("group faces", lambda: people.cluster(con))
                 log(con, f"people: recognized {recognized} faces, {groups[0] if groups else '?'} unnamed groups")
+            if f.stopped:  # Check now, a saved setting, an upload: hours of faces may be left, so the next pass first
+                set_state(con, stage=None, stage_since=None)
+                return PassResult(run_again=True)
         # photos ticked on Cleanup → No faces found to be looked at again, more closely: ASKED_MINUTES a pass at most
         if (again := stage("look again", lambda: faces.look_again_waiting(con, cfg, stop=_for_minutes(
                 ASKED_MINUTES, stop)))) and again[0]:
@@ -272,6 +372,8 @@ def run_once(con: sqlite3.Connection, cfg: Config, stop: Stopper | None = None) 
             log(con, f"people: named {n} faces in videos after the same person on other frames")
         # how sure each recognized face is, after the faces named by hand changed (People → Name faces shows it)
         stage("how sure", lambda: people.measure_recognized(con))
+        # and who the faces beside people named most likely are, ready for whoever opens Name faces or Confirm faces
+        stage("who they may be", lambda: people.keep_beside(con))
     # names, tags and dates other apps left in the photos (imports.py), once their faces are found; then the XMP
     # sidecars of what changed (sidecars.py), each a few minutes a pass at most
     if (m := stage("other apps' names", lambda: imports.run(con, cfg, stop=stop.reading if stop else None))) \
@@ -290,7 +392,8 @@ def run_once(con: sqlite3.Connection, cfg: Config, stop: Stopper | None = None) 
     if cfg.places_lookup and (n := stage("places", lambda: places.find_new(con, cfg,
                                                                            stop=stop.reading if stop else None))):
         log(con, f"places: found {n} more place names on the map")
-    if n := stage("sharpness", lambda: quality.measure(con, cfg, show_progress=False)):
+    if n := stage("sharpness", lambda: quality.measure(con, cfg, show_progress=False,
+                                                             stop=stop.reading if stop else None)):
         log(con, f"sharpness: measured {n} photos")
     # every file read whole once, for damage a disk did (Cleanup → Damaged files): CHECK_MINUTES a pass at most
     if (c := stage("check files", lambda: check.check(con, cfg, stop=_for_minutes(CHECK_MINUTES, stop),
@@ -303,24 +406,32 @@ def run_once(con: sqlite3.Connection, cfg: Config, stop: Stopper | None = None) 
     if n := stage("news", lambda: outbox.after_pass(con, cfg)):
         log(con, f"news: {n} new on New for you")
 
+    # before describing, as what is said in a video goes with its frames; for ASKED_MINUTES or half the interval, so
+    # that a day of videos to hear doesn't hold up every photo's description
+    unheard = False  # videos wait to be heard: they are described on a later pass, with their words
+    if speech.none_left(con):  # the last one it failed on is settled: nothing would say that it works
+        forget_problem(con, "whisper")
     if (cfg.transcribe_enabled and settings.may_describe(cfg, datetime.now()) and video.available()
             and speech.Whisper(cfg).reachable() and speech.count_pending(con)):
-        if (t := stage("transcribe", lambda: speech.transcribe(con, cfg, stop=stop))) and t.pending:
+        share = _for_minutes(max(ASKED_MINUTES, stop.budget / 60 / 2), stop, describing=True) if stop else None
+        if (t := stage("transcribe", lambda: speech.transcribe(con, cfg, stop=share))) and t.pending:
             log(con, f"transcribe: {t.done - t.stories} videos and recordings, {t.stories} stories "
                      f"({t.audio_seconds / 60:.0f} min of sound) in "
                      f"{t.seconds / 60:.0f} min, {t.failed} failed, {t.pending - t.done - t.failed} left"
                 + (" (Whisper stopped answering)" if t.gave_up else "")
-                + (f" (stopped: {stop.reason})" if t.stopped and stop and stop.reason else ""))
-            result.run_again = result.run_again or t.stopped and t.done + t.failed < t.pending
+                + (f" (stopped: {stop.told})" if t.stopped and stop and stop.told else ""))
+            unheard = t.stopped and t.done + t.failed < t.pending
+            result.run_again = result.run_again or unheard
             if t.done or t.last_error:  # it works again, or every video failed
                 note_problem(con, "whisper", None if t.done else f"Transcribing failed: {t.last_error}")
-        if stop is not None and stop.reason:  # its time is used up: describing waits for the next pass
+        if stop is not None and stop.told:  # the next pass starts at once
             set_state(con, stage=None, stage_since=None)
             return result
 
     # the AI's second opinion on the photos their faces say are turned: a few dozen, each asked about once
     if ai_now and problem is None and cfg.faces_enabled and cfg.turn_suggest != "off":
-        if n := stage("turned photos", lambda: orientation.check_with_ai(con, cfg, ollama, cfg.turn_suggest, stop)):
+        if n := stage("turned photos", lambda: orientation.check_with_ai(
+                con, cfg, ollama, cfg.turn_suggest, _for_minutes(ASKED_MINUTES, stop, describing=True))):
             log(con, f"turned photos: the AI looked at {n} that their faces say are turned")
     # the dates written on scanned documents (Cleanup → Suggested dates): each read once, for ASKED_MINUTES at most
     if ai_now and problem is None and cfg.describe_enabled:
@@ -367,7 +478,9 @@ def run_once(con: sqlite3.Connection, cfg: Config, stop: Stopper | None = None) 
         result.waiting_for = "model"
     elif not ai_now:
         result.waiting_for = "schedule"
-    elif d := stage("describe", lambda: describe(con, cfg, show_progress=False, stop=stop)):
+    elif d := stage("describe", lambda: describe(con, cfg, show_progress=False,
+                                                 stop=stop.at_least(DESCRIBE_LEAST) if stop else None,
+                                                 **({"heard": True} if unheard else {}))):
         if d.pending:
             minutes = d.seconds / 60
             log(con, f"describe: {d.done} photos in {minutes:.0f} min"
@@ -376,12 +489,24 @@ def run_once(con: sqlite3.Connection, cfg: Config, stop: Stopper | None = None) 
                 + (" (Ollama stopped answering)" if d.gave_up else "")
                 + (f" (stopped: {stop.reason})" if d.stopped and stop and stop.reason else ""))
         result.run_again = result.run_again or d.stopped and d.done + d.failed < d.pending
-        if d.done or d.last_error:  # it works, or every photo failed: an error Ollama answers each one with
-            note_problem(con, "ollama", None if d.done else f"Describing failed: {d.last_error}")
+        if not d.done and d.last_error:  # every photo failed: an error Ollama answers each one with
+            note_problem(con, "ollama", FAILING + d.last_error)
+        elif d.done or not d.pending and describe_failing(con):
+            note_problem(con, "ollama", None)
         if d.gave_up and not ollama.reachable():
             result.waiting_for = "ollama"
     set_state(con, stage=None, stage_since=None)
     return result
+
+
+def _look_at(cfg: Config, ollama: Ollama) -> tuple[bool, ModelProblem | None, ModelProblem | None]:
+    """Whether Ollama answers, what keeps its model from describing photos, and what keeps the model for reading
+    documents from reading them: the same, unless that is another model."""
+    if not ollama.reachable():
+        return False, None, None
+    problem = ollama.model_problem()
+    other = cfg.ollama_read_model and cfg.ollama_read_model != cfg.ollama_model
+    return True, problem, paper_reading.client_for(cfg).model_problem() if other else problem
 
 
 def _asked_and_meaning(con: sqlite3.Connection, cfg: Config, stage, stop: Stopper | None) -> bool:
@@ -473,6 +598,7 @@ def run_forever(con: sqlite3.Connection, base: Config) -> None:
             log(con, f"worker: {traceback.format_exc().strip().splitlines()[-1]}; trying again in 5 min")
             next_pass = max(next_pass, time.monotonic() + 300)
             time.sleep(TICK)
+
 
 def _note_progress(con: sqlite3.Connection, cfg: Config) -> None:
     """What is left of each kind of work, as a pass starts and ends: the Status page's time left goes by how fast it

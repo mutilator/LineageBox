@@ -10,8 +10,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from lineagebox import (catalog, changes, documents, family, historical, introductions, life, moments, paper_cards,
-                        paper_reading, paper_search, papers, search)
+from lineagebox import (access, catalog, changes, documents, family, historical, introductions, life, moments,
+                        paper_cards, paper_reading, paper_search, papers, search)
+from lineagebox.folders import FolderIndex
 from lineagebox.web.common import (MEMBER, derivative, from_app, images_or_404, kin_labels, paper_people_spec,
                                    paper_spec, people_or_404)
 from lineagebox.web.deps import con, page, site, viewer, writer
@@ -79,6 +80,15 @@ def _paper_or_404(c, paper_id: int):
     return paper
 
 
+def _page_or_404(c, paper_id: int, n: int):
+    """A page the viewer sees of a paper they see (not one an admin hid): its row's image_id."""
+    _paper_or_404(c, paper_id)
+    row = c.execute("SELECT image_id FROM paper_page WHERE paper_id = ? AND n = ?", (paper_id, n)).fetchone()
+    if row is None:
+        raise HTTPException(404, "No such page")
+    return row
+
+
 # ---- pages ---------------------------------------------------------------------------------------------------------
 
 @router.get("/historical", response_class=HTMLResponse)
@@ -119,6 +129,8 @@ def historical_page(request: Request, kind: str = Query("", max_length=60), fold
         # and the moments it is about: "immigration", "the Civil War", a place, a name
         keys, matched = moments.search(_moments(s, v, c), q, SEARCHED_MOMENTS)
         asked, matched = [moments.BY_KEY[k] for k in keys], _shown(c, matched)
+    pages = max(1, -(-len(found) // PER_PAGE))
+    pg = min(pg, pages)  # past the end (the last ones were just checked, or linked to someone): its last page
     shown = found[(pg - 1) * PER_PAGE:pg * PER_PAGE]
     names = {f["id"]: f["name"] for f in facets["collections"]}
     here = {k: val for k, val in (("kind", kind), ("folder", folder), ("decade", decade), ("q", q),
@@ -133,7 +145,7 @@ def historical_page(request: Request, kind: str = Query("", max_length=60), fold
         return "?" + urlencode({k: val for k, val in query.items() if val not in ("", None) and defaults.get(k) != val})
 
     return page(request, "historical.html", nav="historical", facets=facets, papers=shown, total=len(found),
-                pg=pg, pages=max(1, -(-len(found) // PER_PAGE)), kind=kind, folder=folder, decade=decade,
+                pg=pg, pages=pages, kind=kind, folder=folder, decade=decade,
                 sort=sort, here=here, href=href, folder_name=names.get(folder), collection_names=names,
                 to_read=to_read, undated=historical.UNDATED, q=q, intro=intro, check=check, nobody=nobody,
                 listed=True, by_person=by_person, unlinked=len(people["nobody"]) if people else 0,
@@ -147,7 +159,7 @@ def _people(c) -> dict:
 
 def _moments(s: Site, v, c) -> dict:
     """moments.collect, kept a minute for each viewer, as the people are."""
-    return s.keep(v, ("historical moments",), 60, lambda: moments.collect(c))
+    return s.keep(v, ("historical moments", v.me), 60, lambda: moments.collect(c))
 
 
 def _linked(m: dict) -> dict:
@@ -284,15 +296,21 @@ def paper_page(request: Request, paper_id: int, v=Depends(viewer), c=Depends(con
     beside = historical.beside(c, paper_id) if paper["media"] == "photo" else []
     named = paper_cards.people(c, paper_id)
     in_it = [p for p in named if p["state"] in ("auto", "user")]
+    there = {p["n"] for p in pages}  # the pages the viewer sees
     for x in in_it:  # the pages they are on, when known: on their chip, and each page lists who is on it
-        x["at"] = historical.page_list(x["pages"])
+        x["at"] = [n for n in historical.page_list(x["pages"]) if n in there]
         x["at_label"] = historical.page_ranges(x["at"])
     for p in pages:
         p["people"] = [x for x in in_it if p["n"] in x["at"]]
     linked = {p["person_id"] for p in in_it}
-    added = [dict(r) for r in c.execute("""SELECT p.id AS person_id, p.name FROM image_person l JOIN person p
-                                           ON p.id = l.person_id WHERE l.image_id = ? ORDER BY p.name""", (paper_id,))
+    # those added by hand: to the paper, or to a scan that became one of its later pages
+    added = [dict(r) for r in c.execute("""
+        SELECT p.id AS person_id, p.name, l.image_id, g.n FROM image_person l JOIN person p ON p.id = l.person_id
+        LEFT JOIN paper_page g ON g.paper_id = :paper AND g.image_id = l.image_id AND g.n > 1
+        WHERE l.image_id = :paper OR g.n IS NOT NULL ORDER BY p.name, g.n""", {"paper": paper_id})
              if r["person_id"] not in linked]
+    for p in pages:
+        p["people"] += [x for x in added if x["n"] == p["n"]]
     suggested = [p | {"years": paper_cards.life_years(p["birth_date"], p["death_date"])}
                  for p in named if p["state"] == "suggested"]
     return page(request, "paper.html", nav="historical", paper=paper, pages=pages, kinds=documents.KINDS, many=MANY,
@@ -347,6 +365,14 @@ def person_papers(request: Request, person_id: int, v=Depends(viewer), c=Depends
 
 # ---- changes ---------------------------------------------------------------------------------------------------------
 
+def _indexed(w, *paper_ids: int) -> None:
+    """What was said of a paper is found by search at once, not after the worker's next pass."""
+    folders = FolderIndex(w)
+    for paper_id in paper_ids:
+        search.index_group(w, paper_id, folders)
+    w.commit()
+
+
 @router.post("/api/historical/introduction/{paper_id}/skip", dependencies=[Depends(from_app)])
 def skip_introduction(paper_id: int, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
     """Show me another: this one goes behind the rest."""
@@ -367,6 +393,7 @@ def confirm_person(paper_id: int, person_id: int, body: YesBody, v=Depends(viewe
                     (paper_id, person_id)).fetchone()
     with changes.tracking(w, v, "documents", "Said who is named in a document", paper_people_spec(paper_id)) as kept:
         paper_cards.confirm(w, paper_id, person_id, body.yes, row["role"] if row else "named")
+    _indexed(w, paper_id)
     return {"undo": kept.id}
 
 
@@ -376,22 +403,24 @@ def save_details(paper_id: int, body: DetailsBody, v=Depends(viewer), c=Depends(
     with changes.tracking(w, v, "documents", f"Said what a document is ({body.kind})", paper_spec(paper_id)) as kept:
         historical.set_details(w, paper_id, historical.Details(body.kind, body.title, body.written, body.sender,
                                                                body.recipient, body.summary))
+    _indexed(w, paper_id)
     return {"message": "Saved.", "undo": kept.id}
 
 
 @router.post("/api/historical/{paper_id}/pages/{n}/text", dependencies=[Depends(from_app)])
 def save_text(paper_id: int, n: int, body: TextBody, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
     """A person's words for a page: typed, or the AI's corrected."""
-    _paper_or_404(c, paper_id)
+    _page_or_404(c, paper_id, n)
     with changes.tracking(w, v, "documents", f"Corrected the words of page {n} of a document",
                           paper_spec(paper_id)) as kept:
         historical.set_text(w, paper_id, n, body.text)
+    _indexed(w, paper_id)
     return {"message": "Saved.", "undo": kept.id}
 
 
 @router.post("/api/historical/{paper_id}/pages/{n}/read-again", dependencies=[Depends(from_app)])
 def read_again(paper_id: int, n: int, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
-    _paper_or_404(c, paper_id)
+    _page_or_404(c, paper_id, n)
     historical.read_again(w, paper_id, n)
     w.commit()
     return {"message": "The AI reads it again on the worker's next pass."}
@@ -407,24 +436,27 @@ def add_pages(paper_id: int, body: PagesBody, v=Depends(viewer), c=Depends(con),
     with changes.tracking(w, v, "documents", f"Put {len(body.images)} page{'' if len(body.images) == 1 else 's'} "
                                              f"with a document", paper_spec(paper_id, body.images)) as kept:
         added = historical.add_pages(w, paper_id, body.images)
+    _indexed(w, paper_id)
     return {"message": f"Added {added} page{'' if added == 1 else 's'}.", "undo": kept.id}
 
 
 @router.post("/api/historical/{paper_id}/pages/{n}/take-out", dependencies=[Depends(from_app)])
-def take_out(paper_id: int, n: int, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
-    _paper_or_404(c, paper_id)
-    page_row = c.execute("SELECT image_id FROM paper_page WHERE paper_id = ? AND n = ?", (paper_id, n)).fetchone()
-    if page_row is None:
-        raise HTTPException(404, "No such page")
+def take_out(paper_id: int, n: int, v=Depends(viewer), c=Depends(con), w=Depends(writer), s: Site = Depends(site)):
+    page_row = _page_or_404(c, paper_id, n)
     with changes.tracking(w, v, "documents", f"Took page {n} out of a document",
                           paper_spec(paper_id, [page_row[0]] if page_row[0] else [])) as kept:
-        historical.take_out(w, paper_id, n)
-    return {"message": "It is a document of its own now.", "undo": kept.id}
+        alone = historical.take_out(w, paper_id, n)
+    _indexed(w, paper_id, alone)
+    message = "It is a document of its own now."
+    if v.limited and not access.compute(w, v.account, alone=s.viewers.alone).sees_image(alone):
+        message += " Nobody from your part of the family is known to be on it, so you don't see it any more."
+    return {"message": message, "undo": kept.id}
 
 
 @router.post("/api/historical/{paper_id}/pages/{n}/move", dependencies=[Depends(from_app)])
 def move_page(paper_id: int, n: int, body: MoveBody, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
-    _paper_or_404(c, paper_id)
+    _page_or_404(c, paper_id, n)
     with changes.tracking(w, v, "documents", f"Moved page {n} of a document", paper_spec(paper_id)) as kept:
         historical.move_page(w, paper_id, n, body.to)
+    _indexed(w, paper_id)
     return {"undo": kept.id}

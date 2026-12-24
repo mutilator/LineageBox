@@ -66,6 +66,8 @@ relatives who each see their own branch. It is one Python program with SQLite, w
   Python 3.12 and ffmpeg.
 - **Disk for the catalog:** about 0.5 MB per photo (10 GB for 20,000 photos), on the machine's own disk. The photos stay
   where they are, in a local folder or on a network share (SMB).
+- **Memory:** about 2 GB free for LineageBox while it looks for faces. The AI's model needs its own on top, on
+  whichever machine runs it.
 - **AI (optional):** Ollama with a vision model, here or on another PC. A graphics card with 8 GB makes it fast; a
   processor alone works, slowly.
 - **Family accounts (optional):** a domain name that reaches your home, HTTPS, and Google sign-in or passkeys alone.
@@ -80,8 +82,11 @@ On the machine LineageBox will run on, in the folder it will live in (with `sudo
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/mutilator/LineageBox/main/compose.yaml
-docker compose up -d && docker compose logs -f web
+docker compose up -d
+docker compose logs -f web
 ```
+
+In Windows PowerShell, type `curl.exe` in place of `curl`.
 
 This starts a **setup wizard** at the address it prints. It asks where your photos are, who owns them and where the AI
 runs, then saves the `compose.yaml` that runs LineageBox in place of its own: start that the same way. The wizard also
@@ -90,7 +95,8 @@ runs [online](https://demo.lineagebox.com/setup/), with nothing to install.
 **Or by hand,** with your settings in `.env`:
 
 ```sh
-git clone https://github.com/mutilator/LineageBox lineagebox && cd lineagebox
+git clone https://github.com/mutilator/LineageBox lineagebox
+cd lineagebox
 cp .env.example .env          # set PHOTOS, TZ, and PUID/PGID to the photo folder's owner (id -u, id -g)
 docker compose up -d
 ```
@@ -111,17 +117,23 @@ Photos, faces, descriptions and the catalog stay on your machines, and the AI ru
 only to:
 
 - download its face models (about 280 MB) the first time it looks for faces;
-- show the map, whose background each browser loads from OpenStreetMap, and look up place names with Nominatim if
-  you turn that on;
-- sign relatives in with Google, once you turn on family accounts;
+- show the map, whose background each browser loads from OpenStreetMap;
+- send OpenStreetMap's Nominatim an address you typed on the map, when you press **Look it up on OpenStreetMap**
+  (**Settings → World map** turns it off), and look up the place names of folders and life events there if you turn
+  that on;
+- download what you ask for: AI models (Ollama's own downloads, and the speech-to-text service's from Hugging Face)
+  and new versions of LineageBox (**Update now**);
+- give your server a free address and its certificate, if you get one (ourplace.here and Let's Encrypt);
+- sign relatives in with Google, if you set that up;
 - ask GitHub once a day for the newest version number (**Settings → Updates** turns it off);
 - send LineageBox's project a usage report once a day, with the parts an admin leaves ticked in **Settings → Usage
   reports**, and nothing until an admin has saved them: counts, ranges and yes-or-no answers, never anything about
   your family ([what each part holds](docs/telemetry.md)).
 
-It writes in your photo folders only when someone asks (Cleanup, uploads), for 720p copies of the videos browsers
-can't play, and for XMP sidecars once you turn them on; a folder mounted read-only is never written to. Without family
-accounts, it answers your home network only.
+It writes in your photo folders only when someone asks (Cleanup, Reorganize folders, uploads, turning a photo, writing
+names into a file), for 720p copies of the videos browsers can't play, and, once you turn them on, for XMP sidecars and
+the dates read on the backs of prints; a folder mounted read-only is never written to. Without family accounts, it
+answers your home network only.
 
 ## Documentation
 
@@ -137,9 +149,9 @@ all too.
 
 ## Updating
 
-Admins see **Update available** at the top of every page, and **Status → Version and updates → Update now** installs
-it. LineageBox keeps a copy of the catalog before a new version changes it. By hand:
-`docker compose pull && docker compose up -d`. [CHANGELOG.md](CHANGELOG.md) says what is new in each version.
+Admins see **Update available** in the menu, under **Admin**, and **Status → Version and updates → Update now**
+installs it. LineageBox keeps a copy of the catalog before a new version changes it. By hand: `docker compose pull`,
+then `docker compose up -d`. [CHANGELOG.md](CHANGELOG.md) says what is new in each version.
 
 ## Contributing
 

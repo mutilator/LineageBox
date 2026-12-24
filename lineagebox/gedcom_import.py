@@ -10,7 +10,9 @@ export coming back.
 4. the person looks over every match on the import page, and changes any;
 5. apply: adds what the catalog doesn't have (people, names, events, families, relationships, groups, notes and life
    stories, sources and their citations, places' coordinates, photos). It never removes or overwrites what was entered
-   here: where the two disagree (another birth date, another sex), what is here stays, and the report lists it.
+   here: where the two disagree (another birth date, another sex), what is here stays, and the report lists it. A fact
+   LineageBox has no kind for (a description, a custom fact) becomes an "other event" (FACTS); a note joins the one
+   here, its lines not there yet below it; and what has no place here at all is counted in the report by its tag.
 
 Sources (SOUR records, and the 5.5.1 kind written in place) become written sources cited by the people and events
 they are cited for, with where in them (PAGE); one already here (the same UID, or title and author) is used again, and
@@ -27,8 +29,9 @@ import sqlite3
 import uuid
 import zipfile
 import zlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 import httpx
 
@@ -38,16 +41,42 @@ from lineagebox.config import Config
 from lineagebox.folders import FolderIndex
 
 MOST = 100 * 2**20  # the largest GEDCOM file taken, and the largest .ged unpacked from a zip
+GROUP_MOST = 60  # a group's name, as people.add_to_group takes it
 TYPE_MOST = 80  # an event's type, as events.save keeps it: a longer attribute ("1 OCCU ...") is the note too
 PERSON_TAGS = set(events.PERSON_EVENTS)
 COUPLE_TAGS = set(events.COUPLE_EVENTS)
+# Facts GEDCOM (or the programs that write it) has a tag for and LineageBox no kind of its own: each is kept as an
+# "other event" called this. None: what the file calls it (its TYPE, or what it says).
+FACTS = {"FACT": None, "DSCR": "Description", "PROP": "Property", "CHRA": "Christened as an adult",
+         "CAST": "Caste or tribe", "SEP": "Separation", "_SEPR": "Separation", "_MDCL": "Medical", "_HEIG": "Height",
+         "_WEIG": "Weight", "_ELEC": "Elected", "_EMPLOY": "Employment", "_DEG": "Degree", "_ORIG": "Origin",
+         "_NAMS": "Named after", "_FUN": "Funeral", "_CIRC": "Circumcised", "_MISN": "Mission", "_DNA": "DNA",
+         "BAPL": "Baptized (LDS)", "CONL": "Confirmed (LDS)", "INIL": "Initiatory (LDS)", "ENDL": "Endowed (LDS)",
+         "SLGC": "Sealed to parents (LDS)", "SLGS": "Sealed as a couple (LDS)"}
+MILITARY = {"_MILT", "_MILI", "_MIL"}
+FAMILY_NOTE = "Family note"  # a couple's note in the file: an other event of theirs, called this
+# what is read of a person, a family and an event besides its facts; of the rest, BOOKKEEPING is the other program's
+# own, and anything else is counted, for the report to say what the file has that didn't come in
+PERSON_PARTS = {"NAME", "SEX", "FAMC", "FAMS", "NOTE", "SNOTE", "SOUR", "OBJE", "ASSO", "UID", "_UID", "_PET", "_GROUP"}
+FAMILY_PARTS = {"HUSB", "WIFE", "CHIL", "NOTE", "SNOTE", "UID", "_UID", "_BOND"}
+EVENT_PARTS = {"TYPE", "DATE", "PLAC", "ADDR", "NOTE", "SNOTE", "SOUR", "CAUS", "FAMC", "UID", "_UID"}
+NAME_PARTS = {"GIVN", "SURN", "SPFX", "NSFX", "NICK", "TYPE"}
+SOURCE_PARTS = {"TITL", "ABBR", "TEXT", "DATA", "AUTH", "PUBL", "NOTE", "SNOTE", "OBJE", "UID", "_UID"}
+RECORDS = {"HEAD", "TRLR", "INDI", "FAM", "SOUR", "OBJE", "NOTE", "SNOTE"}
+BOOKKEEPING = {"CHAN", "CREA", "RIN", "RFN", "AFN", "EXID", "RESN", "SUBM", "SUBN", "ANCI", "DESI", "_CREA", "_CHAN",
+               "_UPD", "_APID", "_COLOR", "_PRIM"}
+LEFT_WORDS = {"AGE": "ages", "AGNC": "who was in charge", "ASSO": "people linked in other ways", "DATA": "a source's own words",
+              "EMAIL": "e-mail addresses", "IDNO": "identity numbers", "NCHI": "how many children",
+              "NMR": "how many marriages", "NO": "what did not happen", "NPFX": "titles before a name", "OBJE": "files",
+              "PHON": "telephone numbers", "QUAY": "how sure a source is", "REFN": "reference numbers",
+              "RELI": "religion", "REPO": "archives", "SOUR": "sources", "SSN": "Social Security numbers",
+              "WWW": "web addresses"}
 # what a file is, by GEDCOM 7's MEDI or 5.5.1's TYPE: these are records of someone (documents); the rest, photos of them
 DOCUMENT_MEDIA = {"book", "card", "certificate", "document", "electronic", "fiche", "film", "magazine", "manuscript",
                   "map", "newspaper", "tombstone", "census", "will", "letter"}
 # a camera's or a scanner's own file names (IMG_1234, DSC01234, Scan_0001, 2015-06-12 13.45.10): many photos have one,
 # so the folder it is in must match too
 GENERIC_NAME = re.compile(r"^(?:[a-z]{0,6}[_ -]?)?[\d_ .-]+$", re.I)
-ROLE_WORDS = {"FRIEND": "friend", "NGHBR": "neighbor", "GODP": "godparent"}
 SURE, LIKELY, UNSURE = 0.95, 0.8, 0.6  # match scores
 # first names and their usual short forms, each group one name: Mike is Michael (a likely match, not a sure one)
 NICKNAMES = [
@@ -121,24 +150,45 @@ def read(data: bytes) -> dict:
         if r.tag == "INDI" and r.xref:
             out["people"][r.xref] = _person(r, found)
         elif r.tag == "FAM" and r.xref:
-            out["families"][r.xref] = {
-                "partners": [n.payload for n in r.children if n.tag in ("HUSB", "WIFE") and n.payload.startswith("@")],
-                "children": [n.payload for n in r.all("CHIL") if n.payload.startswith("@")],
-                "events": [_event(n) for n in r.children if n.tag in COUPLE_TAGS | {"SEP"}],
-                "bond": (r.value("_BOND") or "").strip().lower(),  # 'dating': LineageBox's own tag (gedcom.py)
-                "uid": r.value("UID") or r.value("_UID") or None}
+            out["families"][r.xref] = _family(r, found)
         elif r.tag == "SOUR" and r.xref:
             out["sources"][r.xref] = _source(r, found)
     if not out["people"]:
         raise Problem("The file has no people in it.")
+    found.unread(records, RECORDS, "")
+    # what the file has that LineageBox has no place for: '12 × AGE (ages), of events', the most of one first
+    out["left"] = [f"{n} × {tag}" + (f" ({LEFT_WORDS[tag]})" if tag in LEFT_WORDS else "") + (f", of {of}" if of else "")
+                   for (tag, of), n in sorted(found.left.items(), key=lambda kv: (-kv[1], kv[0]))]
     return out
 
 
+def _family(r: gedcom.Node, found: "_Found") -> dict:
+    evts = [_event(n, found, *fact) for n in r.children if (fact := _fact(n, COUPLE_TAGS)) and _happened(n)]
+    if notes := "\n".join(t for t, _ in found.note_texts(r)):
+        evts.append({"tag": "EVEN", "type": FAMILY_NOTE, "date": None, "sort": None, "place": None, "note": notes,
+                     "lat": None, "lon": None, "sources": []})
+    found.unread([n for n in r.children if not _fact(n, COUPLE_TAGS)], FAMILY_PARTS, "families")
+    found.not_so(r, COUPLE_TAGS, "families")
+    return {"partners": [n.payload for n in r.children if n.tag in ("HUSB", "WIFE") and n.payload.startswith("@")],
+            "children": [n.payload for n in r.all("CHIL") if n.payload.startswith("@")], "events": evts,
+            "bond": r.value("_BOND").strip().lower(),  # LineageBox's own (gedcom.py): 'dating former', 'none'...
+            "uid": r.value("UID") or r.value("_UID") or None}
+
+
 class _Found:
-    """A file's OBJE records and shared notes, for the people and sources that point at them."""
+    """A file's OBJE records and shared notes, for the people, events and sources that point at them."""
 
     def __init__(self, objects: dict, notes: dict):
         self.objects, self.notes = objects, notes
+        self.left = Counter()  # (tag, of what) of what LineageBox has no place for
+
+    def unread(self, nodes: list[gedcom.Node], read: set[str], of: str) -> None:
+        """Count, of these structures of a person, an event..., those not read."""
+        self.left.update((n.tag, of) for n in nodes if n.tag not in read and n.tag not in BOOKKEEPING)
+
+    def not_so(self, record: gedcom.Node, own: set[str], of: str) -> None:
+        """Count what a person's or a family's record says did not happen ("1 DIV N"), as 7.0's NO, which says that."""
+        self.left.update(("NO", of) for n in record.children if _fact(n, own) and not _happened(n))
 
     def media(self, node: gedcom.Node) -> list[dict]:
         """The files a person or a source links to: {'file', 'form', 'kind', 'title'}, from OBJE records (7.0 and
@@ -160,7 +210,7 @@ class _Found:
         out = []
         for n in node.children:
             if n.tag in ("NOTE", "SNOTE"):
-                text = self.notes.get(n.payload, "") if n.payload.startswith("@") else n.payload
+                text = self.notes.get(n.payload, "") if gedcom.is_pointer(n.payload) else n.payload
                 if text.strip():
                     out.append((text.strip(), n.value("_BIO") == "Y"))
         return out
@@ -175,12 +225,13 @@ def _file(text: str) -> str:
     return text.replace("\\", "/") if re.match(r"^[A-Za-z]:[\\/]", text) else text
 
 
-def _citations(node: gedcom.Node) -> list[dict]:
+def _citations(node: gedcom.Node, found: _Found) -> list[dict]:
     """The sources a person or an event cites: {'sour': its record, or None and 'title' for one written in place
     (5.5.1), 'page': where in it}."""
     out = []
     for c in node.all("SOUR"):
         page = (c.value("PAGE") or "").strip()[:300] or None
+        found.unread(c.children, {"PAGE"} if c.payload.startswith("@") else {"PAGE", "TEXT"}, "citations")
         if c.payload.startswith("@"):
             out.append({"sour": c.payload, "page": page})
         elif c.payload.strip():  # "1 SOUR Family Bible of Ruth Baker"
@@ -193,6 +244,7 @@ def _citations(node: gedcom.Node) -> list[dict]:
 def _source(r: gedcom.Node, found: _Found) -> dict:
     text = r.value("TEXT") or r.first("DATA") and r.first("DATA").value("TEXT") or ""
     notes = "\n".join(t for t, _ in found.note_texts(r))
+    found.unread(r.children, SOURCE_PARTS, "sources")
     title = r.value("TITL") or r.value("ABBR") or text.strip().split("\n")[0][:80] or "A source"
     return {"title": " ".join(title.split())[:200], "author": r.value("AUTH")[:120] or None,
             "publication": r.value("PUBL")[:200] or None,
@@ -204,50 +256,100 @@ def _person(r: gedcom.Node, found: _Found | None = None) -> dict:
     found = found or _Found({}, {})
     names = []
     for n in r.all("NAME"):
-        m = re.match(r"^(.*?)/(.*?)/(.*)$", n.payload)
-        given = (n.value("GIVN") or (m[1] if m else n.payload)).strip()
-        surname = (n.value("SURN") or (m[2] if m else "")).strip()
+        given, surname, suffix = _name(n)
         kind = n.value("TYPE").lower()
         names.append({"given": given, "surname": surname or None, "type": kind if kind in ("birth", "married", "aka")
-                      else "maiden" if kind == "maiden" else "", "full": " ".join(f"{given} {surname}".split())})
+                      else "maiden" if kind == "maiden" else "", "full": " ".join(f"{given} {surname} {suffix}".split())})
+        found.unread(n.children, NAME_PARTS, "names")
         for nick in n.all("NICK"):
             names.append({"given": nick.payload, "surname": None, "type": "nickname", "full": nick.payload})
     sex = {"M": "male", "F": "female"}.get(r.value("SEX").upper()[:1])
     asso = []
     for a in r.all("ASSO"):
         role = a.first("ROLE")
-        word = (role.value("PHRASE") if role and role.payload == "OTHER" else ROLE_WORDS.get(role.payload if role else "")
-                ) or a.value("RELA")
+        word = (role.value("PHRASE") or gedcom.ROLE_WORDS.get(role.payload) if role else "") or a.value("RELA")
         if a.payload.startswith("@") and word:
             asso.append([a.payload, word.lower()])
+        else:
+            found.left[("ASSO", "people")] += 1
     # an adoption told as an ADOP event (ADOP.FAMC: by whom) where the family link itself doesn't say
     adopted = {a.value("FAMC") for a in r.all("ADOP") if a.value("FAMC")}
     notes = found.note_texts(r)
+    found.unread([n for n in r.children if not _fact(n, PERSON_TAGS)], PERSON_PARTS, "people")
+    found.not_so(r, PERSON_TAGS, "people")
     return {"names": names or [{"given": "?", "surname": None, "type": "", "full": "?"}], "sex": sex,
-            "events": [_event(n) for n in r.children if n.tag in PERSON_TAGS],
+            "events": [_event(n, found, *fact) for n in r.children
+                       if (fact := _fact(n, PERSON_TAGS)) and _happened(n)],
             "famc": [[n.payload, n.value("PEDI").lower() or ("adopted" if n.payload in adopted else "birth")]
                      for n in r.all("FAMC")],
             "fams": [n.payload for n in r.all("FAMS")], "uid": r.value("UID") or r.value("_UID") or None,
             "note": "\n".join(t for t, bio in notes if not bio),
             "biography": "\n\n".join(t for t, bio in notes if bio) or None,
             "pet": r.value("_PET") == "Y", "groups": [n.payload for n in r.all("_GROUP")], "asso": asso,
-            "media": found.media(r), "sources": _citations(r)}
+            "media": found.media(r), "sources": _citations(r, found)}
 
 
-def _event(n: gedcom.Node) -> dict:
-    tag, kind = n.tag, n.value("TYPE")
-    place = n.value("PLAC") or None
-    if tag == "SEP":  # a couple's event with no tag of its own here (some programs write it)
-        tag, kind = "EVEN", "Separation"
+def _name(n: gedcom.Node) -> tuple[str, str, str]:
+    """A NAME's (given names, surname, what follows it: Jr., III). The surname as the name is written, between its
+    slashes: SURN alone may be without the "van" of "van Beethoven", which GEDCOM has a place of its own for (SPFX).
+    Commas (between several names of one part) are left out."""
+    plain = lambda text: " ".join(text.replace(",", " ").split())  # noqa: E731
+    m = re.match(r"^(.*?)/(.*?)/(.*)$", n.payload)
+    before, between, after = (plain(m[1]), plain(m[2]), plain(m[3])) if m else (plain(n.payload), "", "")
+    given = plain(n.value("GIVN")) or before
+    if not given or norm(after) == norm(given):  # the surname first ("/Nagy/ Anna")
+        given, after = given or after, ""
+    surname = between or plain(f"{n.value('SPFX')} {n.value('SURN')}")
+    return given, surname, plain(n.value("NSFX")) or after
+
+
+def _fact(n: gedcom.Node, own: set[str]) -> tuple[str, str | None] | None:
+    """(tag, what to call it) of the event a structure of a person or a family (own: the events they have) is kept as,
+    or None when it isn't one. A tag of another program's own is one when it has a date or a place."""
+    if n.tag in own:
+        return n.tag, None
+    if n.tag in FACTS or own is COUPLE_TAGS and n.tag in ("RESI", "CENS"):  # a family's home, a census of it
+        return "EVEN", FACTS.get(n.tag, events.PERSON_EVENTS.get(n.tag))
+    if n.tag in MILITARY and own is PERSON_TAGS:
+        return "MILI", None
+    if n.tag.startswith("_") and n.tag not in BOOKKEEPING and (n.first("DATE") or n.first("PLAC")):
+        return "EVEN", n.tag.strip("_").replace("_", " ").capitalize()
+    return None
+
+
+def _happened(n: gedcom.Node) -> bool:
+    """Not what some programs write for "it didn't" ("1 DIV N", "1 DEAT N": not divorced, alive); an attribute's, a
+    fact's or an other event's payload is what it was, whatever it says."""
+    return n.tag in events.ATTRIBUTES or n.tag in FACTS or n.tag == "EVEN" or n.payload.strip().upper() not in ("N", "NO")
+
+
+def _address(n: gedcom.Node) -> str:
+    """An event's address (ADDR) on one line: its lines, or its parts when those are all it has."""
+    a = n.first("ADDR")
+    lines = [a.payload, *("" if a.payload.strip() else a.value(t) for t in ("ADR1", "ADR2", "CITY", "STAE", "POST", "CTRY"))
+             ] if a else []
+    return ", ".join(x.strip(" ,") for line in lines for x in line.split("\n") if x.strip(" ,"))
+
+
+def _event(n: gedcom.Node, found: _Found, tag: str, label: str | None = None) -> dict:
+    """An event as it is kept: tag and label as _fact says."""
+    kind, address = label or n.value("TYPE"), _address(n)
+    place = n.value("PLAC") or address or None
+    found.unread(n.children, EVENT_PARTS, "events")
     payload = n.payload.strip()
     # "1 OCCU Teacher", "1 EVEN Moved to Oregon"; not the place, nor what an export writes when it knows no more
     # ("1 RESI Lived in", "1 EVEN Event")
-    note = n.value("NOTE") or None
-    if payload not in ("", "Y", "Event", events.PERSON_EVENTS.get(tag)) and payload != place:
+    note = "\n".join(t for t, _ in found.note_texts(n)) or None  # each of its notes, a shared one's (@N1@) too
+    if payload not in ("", "Y", "Event", events.PERSON_EVENTS.get(tag), events.COUPLE_EVENTS.get(tag), place):
         if tag in events.ATTRIBUTES or tag == "EVEN" and not kind:
             kind = payload
-        elif tag == "EVEN":  # "1 EVEN Constable of York Township / 2 TYPE Office": the type, and what it was
+        elif payload != kind:  # "1 EVEN Constable of York Township / 2 TYPE Office", "1 MILI Private, 3rd Infantry":
+            # the type, and what it was (a LineageBox export says an other event's type twice)
             note = f"{payload}\n{note}" if note and payload not in note else note or payload
+    for word, more in (("", n.value("TYPE") if label else ""), ("Cause: ", n.value("CAUS")),
+                       ("Address: ", address if address != place else "")):
+        if more.strip() and more.strip() != kind and more.strip() not in (note or ""):
+            note = (f"{note}\n" if note else "") + word + more.strip()
     if kind and len(kind) > TYPE_MOST:  # a sentence ("1 OCCU farmer; the farm land purchased from ..."): all of it
         # is kept as the note, under a type short enough for one (before 1.14.0 it was cut off at 80 characters)
         note = f"{kind}\n{note}" if note and kind not in note else note or kind
@@ -257,7 +359,7 @@ def _event(n: gedcom.Node) -> dict:
     if (at := n.first("PLAC")) and (where := at.first("MAP")):
         lat, lon = _degrees(where.value("LATI"), "NS"), _degrees(where.value("LONG"), "EW")
     return {"tag": tag, "type": kind or None, "date": date, "sort": sort, "place": place,
-            "note": note, "lat": lat, "lon": lon, "sources": _citations(n)}
+            "note": note, "lat": lat, "lon": lon, "sources": _citations(n, found)}
 
 
 def shorter(text: str, most: int = TYPE_MOST) -> str:
@@ -329,13 +431,35 @@ def people_here(con: sqlite3.Connection) -> dict[int, dict]:
     return out
 
 
+# a father and son, told apart by what follows their name
+GENERATIONS = {"jr": "Jr.", "junior": "Jr.", "sr": "Sr.", "senior": "Sr.", "ii": "II", "iii": "III", "iv": "IV"}
+
+
+def generation(name: str) -> str:
+    """"Jr." of "John Smith Jr.", "" of a name with nothing of the kind at its end."""
+    words = norm(name).split()
+    return GENERATIONS.get(words[-1], "") if len(words) > 1 else ""
+
+
 def name_score(theirs: dict, ours: dict) -> tuple[float, str]:
+    """How alike two people's names are, 0 to 1 (_names_alike), John Smith Jr. and Sr. not the same for all that, and
+    John Smith Jr. likely, not surely, a John Smith."""
+    score, why = _names_alike(theirs, ours)
+    mine, other = generation(theirs["names"][0]["full"]) if theirs["names"] else "", generation(ours["name"])
+    if not score or mine == other:
+        return score, why
+    if mine and other:
+        return min(score, 0.55), f"{why}, but one is {mine}, the other {other}"
+    return min(score, 0.88), f"{why}, but only one is {mine or other}"
+
+
+def _names_alike(theirs: dict, ours: dict) -> tuple[float, str]:
     """How alike two people's names are, 0 to 1: first names and surnames apart (a shared surname alone makes no
     match: Ruth and Walter Miller), over every name either has (maiden names, nicknames). The same one-word name alone
     is no more than unsure: "Edna" in a file is not, by that, Edna Baker (whom the family calls Edna). A nickname
     goes with the surname: Robert Edward "Ted" Miller is a Ted Miller."""
     best, why = 0.0, ""
-    if same := {norm(n["full"]) for n in theirs["names"]} & ours["variants"]:
+    if same := _written(theirs) & ours["variants"]:
         if any(len(s.split()) > 1 for s in same):
             return 1.0, f"same name ({ours['name']})"
         best, why = UNSURE, f"only the one name {sorted(same)[0]!r} is the same as {ours['name']!r}"
@@ -347,16 +471,11 @@ def name_score(theirs: dict, ours: dict) -> tuple[float, str]:
         for our_first, our_surname in ours["parts"]:
             if not first or not our_first:
                 continue
-            if first == our_first:
-                fs = 1.0
-            elif our_first[0] in SAME_NAME.get(first[0], ()):
-                fs = 0.8  # Mike and Michael
-            else:
-                fs = SequenceMatcher(None, first[0], our_first[0]).ratio()
-            if fs < 0.6:
+            fs = _first_alike(first[0], our_first[0])
+            if fs < FIRST_LEAST:
                 continue
             if surname and our_surname:
-                ss = 1.0 if surname == our_surname else SequenceMatcher(None, surname, our_surname).ratio()
+                ss = _alike(surname, our_surname)
                 score = min(0.95, fs * ss)  # only the very same name is certain
             elif not our_surname and len(ours["name"].split()) == 1:
                 score = 0.75 * fs  # a one-word name here: Jake, Nana, Grandpa
@@ -366,6 +485,45 @@ def name_score(theirs: dict, ours: dict) -> tuple[float, str]:
                 best, why = score, (f"same first name and surname as {ours['name']}" if score >= 0.95
                                     else f"name {n['full']!r} ≈ {ours['name']!r}")
     return best, why
+
+
+FIRST_LEAST = 0.6  # first names less alike than this are two people's, whatever the surnames
+
+
+@lru_cache(maxsize=100_000)  # a tree of thousands has some hundreds of names, each compared over and over
+def _alike(a: str, b: str) -> float:
+    return 1.0 if a == b else SequenceMatcher(None, a, b).ratio()
+
+
+def _first_alike(a: str, b: str) -> float:
+    return 0.8 if a != b and b in SAME_NAME.get(a, ()) else _alike(a, b)  # Mike and Michael
+
+
+class _Namesakes:
+    """The people here someone in the file may be by name, for match: those _names_alike gives a score, without
+    asking it about everyone here for everyone in the file."""
+
+    def __init__(self, ours: dict[int, dict]):
+        self.by_name, self.by_first = defaultdict(set), defaultdict(set)
+        for pid, o in ours.items():
+            for name in o["variants"]:
+                self.by_name[name].add(pid)
+            for first, _ in o["parts"]:
+                if first:
+                    self.by_first[first[0]].add(pid)
+
+    def of(self, p: dict) -> list[int]:
+        out = set().union(*(self.by_name.get(name, ()) for name in _written(p)))
+        for first in {w for n in p["names"] for w in norm(n["given"] or "").split()[:1]}:
+            for ours, pids in self.by_first.items():
+                if _first_alike(first, ours) >= FIRST_LEAST:
+                    out |= pids
+        return sorted(out)
+
+
+def _written(p: dict) -> set[str]:
+    """Someone's names in the file, whole and without a Jr. or Sr., to look the same ones up."""
+    return {norm(full) for n in p["names"] for full in (n["full"], f"{n['given'] or ''} {n['surname'] or ''}")}
 
 
 def _first_names_meet(p: dict, others: list[dict]) -> bool:
@@ -384,6 +542,7 @@ def match(con: sqlite3.Connection, data: dict) -> dict:
     from lineagebox import gedcom_checks  # it reads this module's names and relatives
 
     ours = people_here(con)
+    namesakes = _Namesakes(ours)
     by_uid = {o["uid"]: pid for pid, o in ours.items() if o["uid"]}
     by_uid.update(dict(con.execute("SELECT uid, person_id FROM external_id")))
     g = family.load(con)
@@ -398,7 +557,8 @@ def match(con: sqlite3.Connection, data: dict) -> dict:
             continue
         born = birth_year(p["events"])
         cands = {}
-        for pid, o in ours.items():
+        for pid in namesakes.of(p):
+            o = ours[pid]
             if p["sex"] and o["sex"] and p["sex"] != o["sex"]:
                 continue
             if born and o["born"] and abs(born - o["born"]) > 2:
@@ -491,30 +651,48 @@ def our_relatives(g: family.Graph, pid: int, kind: str) -> set[int]:
 
 # ---- 3. asking the AI ----------------------------------------------------------------------------------------------
 
-def ask_ai(con: sqlite3.Connection, cfg: Config, data: dict, matches: dict, limit: int = 20) -> int:
-    """Ask Ollama about up to `limit` unsure matches not asked about yet. Returns how many it answered."""
+def ask_ai(con: sqlite3.Connection, cfg: Config, import_id: int, limit: int = 20) -> int:
+    """Ask Ollama about up to `limit` unsure matches not asked about yet, each about the likeliest person here nobody
+    said they aren't. Returns how many it answered. It takes minutes, while people go on with the page: each answer is
+    written as it comes, into the matches as they are by then, and chooses only where nobody has meanwhile."""
     from lineagebox.llm import Ollama, OllamaError
 
-    client, g, done = Ollama(cfg), family.load(con), 0
-    for x, m in matches.items():
-        if done >= limit:
+    row, data, matches = load(con, import_id)
+    client, g, done, tried = Ollama(cfg), family.load(con), 0, set()
+    while done < limit and not row["applied_at"]:
+        x, pid = next(((x, pid) for x, m in matches.items() if x not in tried and (pid := _to_ask(m)) is not None),
+                      (None, None))
+        if x is None:
             break
-        if m["how"] != "unsure" or m["ai"] or not m["candidates"]:
-            continue
-        pid = m["candidates"][0][0]
-        prompt = (f"In the GEDCOM file:\n{_describe_theirs(data, x)}\n\nIn the catalog:\n{_describe_ours(con, g, pid)}")
+        tried.add(x)
+        asked, prompt = matches[x], (f"In the GEDCOM file:\n{_describe_theirs(data, x)}\n\n"
+                                     f"In the catalog:\n{_describe_ours(con, g, pid)}")
         try:
             answer, _ = client.chat_json(AI_SYSTEM, prompt, AI_SCHEMA, temperature=0.0, max_tokens=300)
+            same, confidence = bool(answer.get("same")), float(answer.get("confidence") or 0)
+            ai = {"same": same, "confidence": round(confidence, 2), "reason": str(answer.get("reason", ""))[:300],
+                  "about": pid}
         except (OllamaError, ValueError, httpx.HTTPError) as e:  # an error, or Ollama is away: ask again later
-            m["ai"] = {"error": f"{type(e).__name__}: {e}"[:200]}
-            break
-        same, confidence = bool(answer.get("same")), float(answer.get("confidence") or 0)
-        m["ai"] = {"same": same, "confidence": round(confidence, 2), "reason": str(answer.get("reason", ""))[:300],
-                   "about": pid}
-        if same and confidence >= 0.7:
+            same, confidence, ai = False, 0.0, {"error": f"{type(e).__name__}: {e}"[:200]}
+        row, matches = _to_change(con, import_id)
+        m = matches[x]
+        unchanged = m == asked
+        m["ai"] = ai
+        if same and confidence >= 0.7 and unchanged:
             m["choice"], m["how"] = pid, "ai"
+        save_matches(con, import_id, matches)
+        if "error" in ai:
+            break
         done += 1
     return done
+
+
+def _to_ask(m: dict) -> int | None:
+    """Whom to ask the AI about for an unsure match: the likeliest they were not said not to be, unless it has been."""
+    if m["how"] != "unsure":
+        return None
+    pid = next((c[0] for c in m["candidates"] if c[0] not in m.get("not", ())), None)
+    return None if pid is not None and (m["ai"] or {}).get("about") == pid else pid
 
 
 def _describe_theirs(data: dict, x: str) -> str:
@@ -594,6 +772,15 @@ def load(con: sqlite3.Connection, import_id: int) -> tuple[sqlite3.Row, dict, di
     return (row, json.loads(row["data"]), json.loads(row["matches"])) if row else None
 
 
+def _to_change(con: sqlite3.Connection, import_id: int) -> tuple[sqlite3.Row, dict]:
+    """The import and its matches as they are now, to change and save (save_matches) with nobody else changing them
+    in between: another tab's choices, or the AI's answers, are in them and not written over."""
+    con.commit()
+    con.execute("BEGIN IMMEDIATE")
+    row = con.execute("SELECT * FROM gedcom_import WHERE id = ?", (import_id,)).fetchone()
+    return row, json.loads(row["matches"])
+
+
 def save_matches(con: sqlite3.Connection, import_id: int, matches: dict) -> None:
     con.execute("UPDATE gedcom_import SET matches = ? WHERE id = ?", (json.dumps(matches), import_id))
     con.commit()
@@ -610,10 +797,24 @@ def set_choices(con: sqlite3.Connection, import_id: int, choices: dict[str, str]
       isn't suggested for them again.
     - 'resolve:<GEDCOM id>:<what>' -> how a clash about them is settled (gedcom_checks.CLASH_CHOICES); for a parent,
       'same:<person id>' says the file's parent is that parent here, and 'replace:<person id>' puts the file's in
-      their place."""
+      their place.
+    Nothing is changed once the import is brought in (by another press of the button, meanwhile)."""
+    row, matches = _to_change(con, import_id)
+    if row["applied_at"]:
+        con.rollback()
+        return
+    try:
+        _choose(con, matches, choices)
+    except BaseException:
+        con.rollback()
+        raise
+    save_matches(con, import_id, matches)
+
+
+def _choose(con: sqlite3.Connection, matches: dict, choices: dict[str, str]) -> None:
+    """set_choices' work, on the matches."""
     from lineagebox import gedcom_checks
 
-    _, _, matches = load(con, import_id)
     later = []
     for x, value in choices.items():
         kind, colon, rest = x.partition(":")
@@ -657,29 +858,52 @@ def set_choices(con: sqlite3.Connection, import_id: int, choices: dict[str, str]
                 m.setdefault("resolve", {})[what] = value
             else:
                 raise Problem("That isn't one of the choices.")
-    save_matches(con, import_id, matches)
 
 
 # ---- 5. applying ---------------------------------------------------------------------------------------------------
 
 def apply(con: sqlite3.Connection, import_id: int) -> dict:
-    """Add what the file has that the catalog doesn't. Returns the report (also kept with the import)."""
-    row, data, matches = load(con, import_id)
-    if row["applied_at"]:
-        return json.loads(row["report"])
+    """Add what the file has that the catalog doesn't, once: pressed again while it is still working (a big tree
+    takes a while), or later, it answers with the first one's report. Returns the report (also kept with the
+    import)."""
+    from lineagebox import gedcom_checks
+
+    con.commit()
+    while True:
+        row, data, matches = load(con, import_id)
+        if row["applied_at"]:
+            return json.loads(row["report"])
+        _still_here(con, data, matches)
+        items = gedcom_checks.check(con, data, matches)
+        if stops := [i for i in items if i.stop]:
+            names = ", ".join(f"{i.their} as {i.ours}" for i in stops[:5])
+            raise Problem(f"Check {len(stops)} match{'' if len(stops) == 1 else 'es'} first: say each is the same "
+                          f"person, or choose someone else ({names}{' and others' if len(stops) > 5 else ''}).")
+        con.execute("BEGIN IMMEDIATE")  # the checks took a while, for a big tree: is it still as they saw it?
+        now = con.execute("SELECT applied_at, matches FROM gedcom_import WHERE id = ?", (import_id,)).fetchone()
+        if not now["applied_at"] and now["matches"] == row["matches"]:
+            break
+        con.rollback()  # brought in meanwhile (its report, then), or a choice changed: looked at again
+    try:
+        _still_here(con, data, matches)
+        report = _bring_in(con, import_id, data, matches, items)
+    except BaseException:  # all of it or nothing
+        con.rollback()
+        raise
+    return report
+
+
+def _still_here(con: sqlite3.Connection, data: dict, matches: dict) -> None:
     here = {r[0] for r in con.execute("SELECT id FROM person")}
     gone = sorted(data["people"][x]["names"][0]["full"] for x, m in matches.items()
                   if m.get("choice") and m["choice"] not in here)
     if gone:  # merged into someone else, or removed, while the import was being looked over
         raise Problem(f"{', '.join(gone[:5])}{' and others' if len(gone) > 5 else ''}: matched to someone merged or "
                       f"removed since. Pick again, save, then bring it in.")
-    from lineagebox import gedcom_checks
 
-    items = gedcom_checks.check(con, data, matches)
-    if stops := [i for i in items if i.stop]:
-        names = ", ".join(f"{i.their} as {i.ours}" for i in stops[:5])
-        raise Problem(f"Check {len(stops)} match{'' if len(stops) == 1 else 'es'} first: say each is the same person, "
-                      f"or choose someone else ({names}{' and others' if len(stops) > 5 else ''}).")
+
+def _bring_in(con: sqlite3.Connection, import_id: int, data: dict, matches: dict, items: list) -> dict:
+    """apply, once it is checked (items: gedcom_checks.check's) and the catalog is this import's to write."""
     # each clash as the page shows it: the choice made, or else what is here kept
     resolve: dict[str, dict] = defaultdict(dict)
     for x, m in matches.items():
@@ -687,9 +911,9 @@ def apply(con: sqlite3.Connection, import_id: int) -> dict:
     for i in items:
         if i.kind == "clash":
             resolve[i.owner].setdefault(i.key, i.chosen)
-    report = {"new": 0, "matched": 0, "names": 0, "events": 0, "links": 0, "sources": 0, "citations": 0,
+    report = {"new": 0, "matched": 0, "names": 0, "events": 0, "links": 0, "notes": 0, "sources": 0, "citations": 0,
               "photos_found": 0, "files_kept": 0, "places": 0, "conflicts": [], "skipped": [], "replaced": [],
-              "renamed": [], "kept": []}
+              "renamed": [], "kept": [], "left": data.get("left", [])}
     found = _Sources(con, data, _Library(con), report)
     pid_of: dict[str, int] = {}
     for x, p in data["people"].items():
@@ -702,14 +926,20 @@ def apply(con: sqlite3.Connection, import_id: int) -> dict:
             if other in pid_of and pid_of[other] != pid_of[x]:
                 con.execute("INSERT OR IGNORE INTO relation(person_id, of_id, kind) VALUES (?, ?, ?)",
                             (pid_of[other], pid_of[x], word))
-    for fx, fam in data["families"].items():
+    # a late wife before the one he married since: both stay his (family.add_partner refuses only a second one while
+    # the first is living)
+    died = {r[0] for r in con.execute("SELECT id FROM person WHERE deceased")}
+    for fx, fam in sorted(data["families"].items(),
+                          key=lambda kv: sum(pid_of.get(x) not in died for x in kv[1]["partners"])):
         _merge_family(con, fam, pid_of, data, report, found, resolve=resolve, fx=fx)
+    for x in data.get("sources", {}):  # and the sources cited nowhere yet
+        found.record(x)
     con.execute("UPDATE gedcom_import SET applied_at = ?, report = ? WHERE id = ?",
                 (clock.now(), json.dumps(report), import_id))
     con.commit()
     if found.photos:  # people added to photos: those photos are found by their names now
         folders = FolderIndex(con)
-        for image_id in sorted(found.photos):
+        for image_id in search.with_copies(con, found.photos):
             search.index_image(con, image_id, folders)
         con.commit()
     return report
@@ -748,8 +978,9 @@ def _merge_person(con, pid: int, p: dict, report: dict, matched: bool, found: "_
         here = con.execute("SELECT * FROM person WHERE id = ?", (pid,)).fetchone()
     elif matched and not here["names_checked"] and first["given"] and _better_parts(first, here):
         con.execute("UPDATE person SET given_name = ?, surname = ? WHERE id = ?", (first["given"], first["surname"], pid))
+    have = {norm(here["name"]), norm(f"{here['given_name'] or ''} {here['surname'] or ''}")}  # Grandpa Joe, Joe Baker
     for n in p["names"] if matched else p["names"][1:]:
-        if n["full"] and norm(n["full"]) != norm(here["name"]) and not (
+        if n["full"] and norm(n["full"]) not in have and not (
                 n["type"] in ("", "aka", "nickname") and _adds_nothing(n["full"], here["name"])):
             kind = {"maiden": "birth", "": "aka"}.get(n["type"], n["type"])
             if con.execute("INSERT OR IGNORE INTO person_name(person_id, name, given_name, surname, type) "
@@ -762,21 +993,51 @@ def _merge_person(con, pid: int, p: dict, report: dict, matched: bool, found: "_
         report["conflicts"].append(f"{here['name']}: the file says {p['sex']}, here {here['sex']} (kept)")
     elif p["sex"] and not here["sex"]:
         con.execute("UPDATE person SET sex = ? WHERE id = ?", (p["sex"], pid))
-    for e in p["events"]:
-        theirs = resolve.get(f"event:{e['tag']}") == "theirs"
-        if (eid := _merge_event(con, e, report, here["name"], person_id=pid, theirs=theirs)) and found:
+    chosen = {e["tag"] for e in p["events"] if resolve.get(f"event:{e['tag']}") == "theirs"}
+    for e, eid in zip(p["events"], _merge_events(con, p["events"], report, here["name"], person_id=pid, chosen=chosen)):
+        if eid and found:
             found.cite(f"e:{eid}", e.get("sources", ()))
-    if p["note"] and not here["notes"]:
-        con.execute("UPDATE person SET notes = ? WHERE id = ?", (p["note"], pid))
     if p.get("biography") and not here["biography"]:
         con.execute("UPDATE person SET biography = ? WHERE id = ?", (p["biography"], pid))
+        report["notes"] += 1
+    elif p.get("biography") and norm(p["biography"]) != norm(here["biography"]):
+        report["conflicts"].append(f"{here['name']}: the file has another life story, “{shorter(p['biography'], 200)}” "
+                                   f"(the one here kept)")
+    _add_note(con, pid, p["note"], report)
     for group in p["groups"]:
-        people.add_to_group(con, pid, group)
+        try:
+            people.add_to_group(con, pid, shorter(group, GROUP_MOST))
+        except people.Problem as e:  # one odd group doesn't stop the whole tree
+            report["skipped"].append(f"{here['name']}: the group “{shorter(group, 200)}”. {e}")
     if found:
         found.cite(f"p:{pid}", p.get("sources", ()))
         for m in p.get("media", ()):
             found.media_of(pid, m)
     events.sync_person(con, pid)
+
+
+def _add_note(con, pid: int, note: str, report: dict) -> None:
+    """A note of someone's in the file, with their notes here."""
+    here = con.execute("SELECT notes, biography FROM person WHERE id = ?", (pid,)).fetchone()
+    # the life story too: in 5.5.1 a LineageBox export has it as one more note
+    if (notes := _with_note(here["notes"], note, here["biography"])) != here["notes"]:
+        con.execute("UPDATE person SET notes = ? WHERE id = ?", (notes, pid))
+        report["notes"] += 1
+
+
+def _with_note(here: str | None, theirs: str | None, also: str | None = None) -> str | None:
+    """What is written here, with the file's lines that aren't in it (nor in also) below: a note is never written over,
+    and brought in again nothing is added twice. "@N1@" alone is what was kept, up to 1.16.2, of an event's note the
+    file had elsewhere: the note itself takes its place."""
+    here = "" if gedcom.is_pointer((here or "").strip()) else here or ""
+    have = f" {norm(here)} | {norm(also or '')} "
+    lines = [line.rstrip() for line in (theirs or "").split("\n")]
+    new = [line for line in lines if norm(line) and f" {norm(line)} " not in have]
+    if not new:
+        return here or None
+    if len(new) == sum(1 for line in lines if norm(line)):  # none of it is here: as it was written, blank lines too
+        new = lines
+    return "\n".join([here, *new] if here else new).strip("\n")
 
 
 def _adds_nothing(name: str, to: str) -> bool:
@@ -797,44 +1058,137 @@ def _better_parts(first: dict, here) -> bool:
     return not _adds_nothing(first["full"], here["name"]) and bool(first["surname"] or not here["surname"])
 
 
-def _merge_event(con, e: dict, report: dict, who: str, person_id: int | None = None,
-                 couple: tuple[int, int] | None = None, theirs: bool = False) -> int | None:
-    """The event added, or the one here it is (filled in), or None when the two disagree (what is here stays, unless
-    theirs: the file's date and place were chosen on the import page)."""
-    _place(con, e, report)
+# a person has one of each of these, and a couple one of theirs (they may marry again): one of the same date is the
+# same one, wherever it was. The others (homes, jobs, censuses) can be two of one date, or of none, in two places.
+ONCE = {*events.ONE_EACH, "ADOP", "BAPM", "CHR", "BLES", "FCOM", "BARM", "BASM", "CONF", *COUPLE_TAGS} - {"EVEN"}
+
+
+def _near(a: str | None, b: str | None) -> bool:
+    """Whether two places are, or may be, one: the same, one of them not known, or said less fully ("Salem" for
+    "Salem, Oregon, USA")."""
+    a, b = norm(a or ""), norm(b or "")
+    return a == b or not a or not b or a.startswith(b + " ") or b.startswith(a + " ")
+
+
+def _same_event(e: dict, o) -> tuple | None:
+    """How alike the file's event and another (here, or in the file) are, the least the most alike: (0) the same in
+    everything, (1) but for the note, (2) with the place said more or less fully, (3) or known in one only, (4) one
+    of a kind there is one of, in another place, (5) or of another date (and by how many years); None for two events."""
+    one_each = e["tag"] in events.ONE_EACH
+    if e["tag"] != o["tag"] or not one_each and (e["type"] or "") != (o["type"] or ""):
+        return None
+    if e["date"] == o["date"]:
+        if norm(e["place"] or "") == norm(o["place"] or ""):
+            return (0, 0) if norm(e["note"] or "") == norm(o["note"] or "") else (1, 0)
+        if _near(e["place"], o["place"]):
+            return (2, 0) if e["place"] and o["place"] else (3, 0)
+        return (4, 0) if e["tag"] in ONCE else None
+    if not one_each and e["tag"] not in ("MARR", "DIV"):
+        return None
+    sorts = e["sort"], o["sort"] if "sort" in o.keys() else o["sort_date"]
+    return 5, abs(int(sorts[0][:4]) - int(sorts[1][:4])) if all(sorts) else 0
+
+
+def pair_events(theirs: list[dict], ours: list) -> list[tuple[str, int] | None]:
+    """Which event here (ours: rows of event, of one person or couple) each of the file's is: ("here", its place in
+    ours), ("file", its place in theirs) for one the file has twice, or None for one to add. The surest pairs first,
+    and each one here for one of the file's at most: with a home in Boston and one in Denver, both undated, the
+    second isn't the first again, and brought in once more each finds its own. What the file says twice (another
+    birth date) is the same one here too, whichever of the two it is that agrees with it."""
+    out: list[tuple[str, int] | None] = [None] * len(theirs)
+    alike = sorted((how, i, k) for i, e in enumerate(theirs) for k, o in enumerate(ours)
+                   if (how := _same_event(e, o)) is not None)
+    taken = set()
+    for _, i, k in alike:
+        if out[i] is None and k not in taken:
+            out[i] = ("here", k)
+            taken.add(k)
+    paired = [j for j, pair in enumerate(out) if pair]
+    for i, e in enumerate(theirs):
+        if out[i] is not None:
+            continue
+        for j in (*paired, *range(i)):
+            f, how = theirs[j], _same_event(e, theirs[j])
+            if how is None:
+                continue
+            if (how[0] == 0 or how[0] == 1 and not (e["note"] and f["note"])  # written twice
+                    or e["tag"] in events.ONE_EACH or e["tag"] in ONCE and how[0] < 5
+                    or how[0] == 5 and not (e["date"] and f["date"]) and _near(e["place"], f["place"])):  # a wedding, less said
+                out[i] = out[j] if j in paired else ("file", j)
+                break
+    return out
+
+
+def _merge_events(con, theirs: list[dict], report: dict, who: str, person_id: int | None = None,
+                  couple: tuple[int, int] | None = None, chosen: set[str] = frozenset()) -> list[int | None]:
+    """The file's events of a person or a couple, brought in: for each, the event added, or the one here it is (filled
+    in), or None when the two disagree (what is here stays, unless its tag is in chosen: the file's date and place
+    were chosen on the import page)."""
+    from lineagebox import gedcom_checks
+
     where = "person_id = ?" if person_id is not None else "couple_a = ? AND couple_b = ?"
     key = (person_id,) if person_id is not None else (min(couple), max(couple))
-    same = con.execute(f"SELECT * FROM event WHERE {where} AND tag = ? AND coalesce(type, '') = ?",
-                       (*key, e["tag"], e["type"] or "")).fetchall()
-    target = next((r for r in same if r["date"] == e["date"]), None)
-    label = (events.PERSON_EVENTS if person_id is not None else events.COUPLE_EVENTS).get(e["tag"], e["tag"])
-    if target is None and same and (e["tag"] in events.ONE_EACH or e["tag"] in ("MARR", "DIV")):
-        target = same[0]  # one of these per person or couple
-        if e["date"] and target["date"] and theirs:
-            con.execute("UPDATE event SET date = ?, sort_date = ?, place = coalesce(?, place) WHERE id = ?",
-                        (e["date"], e["sort"], e["place"], target["id"]))
-            report["replaced"].append(f"{who}: {label.lower()} {events.show_date(e['date'])}, as in the file (was "
-                                      f"{events.show_date(target['date'])})")
-            return target["id"]
-        if e["date"] and target["date"]:
-            report["conflicts"].append(f"{who}: {label.lower()} {events.show_date(e['date'])} in the file, "
-                                       f"{events.show_date(target['date'])} here (kept)")
-            return None
-    if target is not None and theirs and e["place"] and target["place"] and norm(e["place"]) != norm(target["place"]):
-        con.execute("UPDATE event SET place = ? WHERE id = ?", (e["place"], target["id"]))
-        report["replaced"].append(f"{who}: {label.lower()} in {e['place']}, as in the file (was {target['place']})")
-        return target["id"]
-    if target is not None:  # already here: fill in what it lacks
-        if (e["date"] and not target["date"]) or (e["place"] and not target["place"]):
-            con.execute("UPDATE event SET date = coalesce(date, ?), sort_date = coalesce(sort_date, ?), "
-                        "place = coalesce(place, ?) WHERE id = ?", (e["date"], e["sort"], e["place"], target["id"]))
+    ours = con.execute(f"SELECT * FROM event WHERE {where} ORDER BY sort_date IS NULL, sort_date, id", key).fetchall()
+    out, ids = [], []  # ids: the event each is, disagreeing or not
+    for e, pair in zip(theirs, pair_events(theirs, ours)):
+        _place(con, e, report)
+        if pair is None:
+            a, b = (min(couple), max(couple)) if couple else (None, None)
             report["events"] += 1
-        return target["id"]
-    a, b = (min(couple), max(couple)) if couple else (None, None)
-    report["events"] += 1
-    return con.execute("""INSERT INTO event(person_id, couple_a, couple_b, tag, type, date, sort_date, place, note)
-                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                       (person_id, a, b, e["tag"], e["type"], e["date"], e["sort"], e["place"], e["note"])).lastrowid
+            ids.append(con.execute("""INSERT INTO event(person_id, couple_a, couple_b, tag, type, date, sort_date, place,
+                                                        note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                   (person_id, a, b, e["tag"], e["type"], e["date"], e["sort"], e["place"],
+                                    e["note"])).lastrowid)
+            out.append(ids[-1])
+            continue
+        ids.append(ours[pair[1]]["id"] if pair[0] == "here" else ids[pair[1]])
+        # of two the file gives, the one the import page showed is the one chosen (gedcom_checks.clashes)
+        taken = False
+        if e["tag"] in chosen and pair[0] == "here":
+            o = ours[pair[1]]
+            taken = gedcom_checks.differ(e, (o["date"], o["place"], o["sort_date"]))
+            chosen = chosen - {e["tag"]} if taken else chosen
+        out.append(ids[-1] if _merge_event(con, e, ids[-1], report, who, taken) else None)
+    return out
+
+
+def couple_events(fam: dict) -> list[dict]:
+    """A couple's events in the file, to bring in: not "they married" or "they divorced" and no more, which the
+    couple's married and former already say."""
+    return [e for e in fam["events"] if e["tag"] not in ("MARR", "DIV") or e["date"] or e["place"] or e["note"]
+            or e.get("sources")]
+
+
+def _merge_event(con, e: dict, eid: int, report: dict, who: str, theirs: bool) -> bool:
+    """The file's event merged into the one it is here; whether the two agree now (else what is here stayed)."""
+    here = con.execute("SELECT * FROM event WHERE id = ?", (eid,)).fetchone()
+    label = (events.PERSON_EVENTS if here["person_id"] is not None else events.COUPLE_EVENTS).get(e["tag"], e["tag"])
+    if e["date"] and here["date"] and e["date"] != here["date"]:
+        if not theirs:
+            said = (f". Its note in the file: “{shorter(e['note'], 200)}”"
+                    if e["note"] and _with_note(here["note"], e["note"]) != here["note"] else "")
+            report["conflicts"].append(f"{who}: {label.lower()} {events.show_date(e['date'])} in the file, "
+                                       f"{events.show_date(here['date'])} here (kept){said}")
+            return False
+        con.execute("UPDATE event SET date = ?, sort_date = ?, place = coalesce(?, place) WHERE id = ?",
+                    (e["date"], e["sort"], e["place"], eid))
+        report["replaced"].append(f"{who}: {label.lower()} {events.show_date(e['date'])}, as in the file (was "
+                                  f"{events.show_date(here['date'])})")
+    elif e["place"] and here["place"] and norm(e["place"]) != norm(here["place"]):
+        if theirs:
+            con.execute("UPDATE event SET place = ? WHERE id = ?", (e["place"], eid))
+            report["replaced"].append(f"{who}: {label.lower()} in {e['place']}, as in the file (was {here['place']})")
+        elif not _near(e["place"], here["place"]):
+            report["conflicts"].append(f"{who}: {label.lower()} in {e['place']} in the file, {here['place']} here "
+                                       f"(kept)")
+    if (e["date"] and not here["date"]) or (e["place"] and not here["place"]):  # already here: fill in what it lacks
+        con.execute("UPDATE event SET date = coalesce(date, ?), sort_date = coalesce(sort_date, ?), "
+                    "place = coalesce(place, ?) WHERE id = ?", (e["date"], e["sort"], e["place"], eid))
+        report["events"] += 1
+    if (note := _with_note(here["note"], e["note"])) != here["note"]:
+        con.execute("UPDATE event SET note = ? WHERE id = ?", (note, eid))
+        report["notes"] += 1
+    return True
 
 
 def _place(con, e: dict, report: dict) -> None:
@@ -863,24 +1217,42 @@ def _merge_family(con, fam: dict, pid_of: dict, data: dict, report: dict, found:
         a, b = sorted(partners)
         tags = {e["tag"] for e in fam["events"]}
         row = con.execute("SELECT * FROM partner WHERE a = ? AND b = ?", (a, b)).fetchone()
-        if row is None:
+        said = (fam.get("bond") or "").split()
+        if row is None and (tags or "none" not in said):  # not only the parents of the same children
             married = bool(tags & {"MARR", "DIV", "ANUL", "DIVF"})
-            bond = "married" if married else "dating" if fam.get("bond") == "dating" else "partner"
+            bond = "married" if married else "dating" if "dating" in said else "partner"
+            current = "current" in said or "former" not in said and not gedcom.parted(
+                [(e["tag"], e["sort"]) for e in fam["events"]])
             uid = fam["uid"] if fam["uid"] and not con.execute("SELECT 1 FROM partner WHERE uid = ?",
                                                                (fam["uid"],)).fetchone() else None
             try:
-                family.add_partner(con, a, b, not tags & {"DIV", "ANUL"}, bond, uid=uid)
+                family.add_partner(con, a, b, current, bond, uid=uid)
             except family.Problem:
                 family.add_partner(con, a, b, False, bond, uid=uid)
                 report["conflicts"].append(f"{names((a, b))}: added as former partners, since one of them has "
                                            f"another current partner here")
             report["links"] += 1
-        for e in fam["events"]:
-            if e["tag"] in ("MARR", "DIV") and not (e["date"] or e["place"] or e["note"] or e.get("sources")):
-                continue  # "they married", "they divorced": what the couple's married and former already say
-            theirs = resolve.get(fam["partners"][0], {}).get(f"fam:{fx}:{e['tag']}") == "theirs"
-            if (eid := _merge_event(con, e, report, names((a, b)), couple=(a, b), theirs=theirs)) and found:
+        evts = couple_events(fam)
+        chosen = {t for t in ("MARR", "DIV") if resolve.get(fam["partners"][0], {}).get(f"fam:{fx}:{t}") == "theirs"}
+        for e, eid in zip(evts, _merge_events(con, evts, report, names((a, b)), couple=(a, b), chosen=chosen)):
+            if eid and found:
                 found.cite(f"e:{eid}", e.get("sources", ()))
+    elif evts := [e for e in fam["events"] if e["date"] or e["place"] or e["note"] or e.get("sources")]:
+        if len(partners) == 1:  # someone's wedding with nobody the file names: an other event of theirs
+            pid, who = partners[0], names(partners)
+            for e in evts:
+                if e["type"] == FAMILY_NOTE:
+                    _add_note(con, pid, e["note"], report)
+            evts = [{**e, "tag": "EVEN", "type": e["type"] if e["tag"] == "EVEN" else ": ".join(
+                x for x in (events.COUPLE_EVENTS[e["tag"]], e["type"]) if x)[:TYPE_MOST]}
+                    for e in evts if e["type"] != FAMILY_NOTE]
+            for e, eid in zip(evts, _merge_events(con, evts, report, who, person_id=pid)):
+                if eid and found:
+                    found.cite(f"e:{eid}", e.get("sources", ()))
+        else:
+            report["skipped"] += ["Of a family with no couple in the file: " + ", ".join(x for x in (
+                events.COUPLE_EVENTS.get(e["tag"]) if e["tag"] != "EVEN" else e["type"], events.show_date(e["date"]),
+                e["place"], shorter(e["note"] or "", 200)) if x) for e in evts]
     for x in kids:
         child = pid_of[x]
         pedi = next((how for f, how in data["people"][x]["famc"] if data["families"].get(f) is fam), "birth")
@@ -951,6 +1323,7 @@ class _Sources:
     def __init__(self, con, data: dict, library: _Library, report: dict):
         self.con, self.data, self.library, self.report = con, data, library, report
         self.made: dict[str, tuple[str, int] | None] = {}  # SOUR record -> ("source", id) or ("document", image id)
+        self.taken: set[tuple[str, int] | None] = set()  # what they are here, for one of them each
         self.documents: dict[str, int] | None = None
         self.photos: set[int] = set()  # photos people were added to
 
@@ -960,7 +1333,8 @@ class _Sources:
                 "SELECT d.image_id, i.sha256 FROM document d JOIN image i ON i.id = d.image_id")}
         return self.documents.get(uid)
 
-    def _record(self, xref: str) -> tuple[str, int] | None:
+    def record(self, xref: str) -> tuple[str, int] | None:
+        """What a SOUR record of the file is here: made, or found, the first time it is asked for."""
         if xref in self.made:
             return self.made[xref]
         src = self.data.get("sources", {}).get(xref)
@@ -981,6 +1355,8 @@ class _Sources:
                     break
             if out is None:
                 sid = documents.find_source(self.con, src["title"], src.get("author") or "")
+                if uid and ("source", sid) in self.taken:  # another record of the file's, by its UID: two papers may
+                    sid = None  # both be called "Letter"
                 if sid is None:
                     taken = uid and self.con.execute("SELECT 1 FROM source WHERE uid = ?", (uid,)).fetchone()
                     sid = documents.save_source(self.con, None, src["title"], src.get("author") or "",
@@ -993,13 +1369,14 @@ class _Sources:
                             (sid, m["file"], m["form"], m["title"])).rowcount
                 out = ("source", sid)
         self.made[xref] = out
+        self.taken.add(out)
         return out
 
     def cite(self, target: str, cites) -> None:
         """Cite the sources a person or event ('p:<id>', 'e:<id>') cites in the file."""
         for c in cites:
             if c.get("sour"):
-                found = self._record(c["sour"])
+                found = self.record(c["sour"])
             elif c.get("title"):  # written in place: one source per title
                 sid = documents.find_source(self.con, c["title"]) or documents.save_source(
                     self.con, None, c["title"], note=c.get("note") or "")

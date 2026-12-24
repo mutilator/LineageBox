@@ -63,41 +63,54 @@ def import_page(request: Request, import_id: int, c=Depends(con), s: Site = Depe
 
 @router.post("/api/family/import/{import_id}/choices", dependencies=[Depends(from_app)])
 def import_choices(import_id: int, body: dict, c=Depends(con)):
-    if gedcom_import.load(c, import_id) is None:
+    found = gedcom_import.load(c, import_id)
+    if found is None:
         raise HTTPException(404, "No such import")
-    choices = {k: v for k, v in body.items() if not k.startswith("name:")}
-    for k, v in body.items():  # a name typed as "someone else": the person picked from the suggestions, if one was
-        if k.startswith("name:") and not k.endswith("_id") and str(v).strip():
-            choices[k[5:]] = str(body.get(f"{k}_id") or v)
+    if found[0]["applied_at"]:
+        raise HTTPException(400, "This family tree is brought in already: load the page again to see what came in.")
     try:
-        gedcom_import.set_choices(c, import_id, choices)
+        gedcom_import.set_choices(c, import_id, _choices(body))
     except gedcom_import.Problem as e:
         raise HTTPException(400, str(e)) from None
     return {"message": "Saved."}
 
 
+def _choices(body: dict) -> dict[str, str]:
+    """The page's who is who as gedcom_import.set_choices takes it."""
+    choices = {k: v for k, v in body.items() if not k.startswith("name:")}
+    for k, v in body.items():  # a name typed as "someone else": the person picked from the suggestions, if one was
+        if k.startswith("name:") and not k.endswith("_id") and str(v).strip():
+            choices[k[5:]] = str(body.get(f"{k}_id") or v)
+    return choices
+
+
 @router.post("/api/family/import/{import_id}/ai", dependencies=[Depends(from_app)])
 def import_ai(import_id: int, c=Depends(con), s: Site = Depends(site)):
-    found = gedcom_import.load(c, import_id)
-    if found is None:
+    if gedcom_import.load(c, import_id) is None:
         raise HTTPException(404, "No such import")
     now = s.live(c)
     if not now.describe_enabled:
         raise HTTPException(400, "The AI is turned off on the Settings page.")
-    _, data, matches = found
-    n = gedcom_import.ask_ai(c, now, data, matches)
-    gedcom_import.save_matches(c, import_id, matches)
+    n = gedcom_import.ask_ai(c, now, import_id)
     return {"message": f"The AI looked at {n} unsure match{'' if n == 1 else 'es'}."}
 
 
 @router.post("/api/family/import/{import_id}/apply", dependencies=[Depends(from_app)])
-def import_apply(import_id: int, c=Depends(con)):
-    if gedcom_import.load(c, import_id) is None:
+def import_apply(import_id: int, body: dict | None = None, c=Depends(con)):
+    """Bring it in, with who is who as the page shows it (body, as for choices): what was picked there and not saved
+    yet counts too."""
+    found = gedcom_import.load(c, import_id)
+    if found is None:
         raise HTTPException(404, "No such import")
+    saved = False
     try:
+        if body and not found[0]["applied_at"]:
+            gedcom_import.set_choices(c, import_id, _choices(body))
+            saved = gedcom_import.load(c, import_id)[2] != found[2]
         gedcom_import.apply(c, import_id)
     except (gedcom_import.Problem, family.Problem, events.Problem, people.Problem) as e:
-        raise HTTPException(400, str(e)) from None
+        raise HTTPException(400, f"{e} (Your choices are saved: load the page again to see what they need.)" if saved
+                            else str(e)) from None
     return {"go": f"/family/import/{import_id}"}
 
 

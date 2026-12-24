@@ -4,12 +4,14 @@
 {%- set cap = words.caption %}
 {%- set said = cap.text if cap else (ai.caption if ai else "") %}
 {%- set boxed = faces|selectattr("frame", "none")|list if not is_video and not img.error else [] %}
-{% block body_class %}{% trans %}viewer-page{% endtrans %}{% endblock %}
+{% block body_class %}viewer-page{% endblock %}
 {% block head %}{% if next_sha %}<link rel="prefetch" href="/p/{{ next_sha }}">{% endif %}{% endblock %}
 {% block main %}
 {#- The photo on a stage: swipe or ‹ › to step, a tap (on a phone) hides everything else, pinch or a double tap zooms,
     and the faces found on it are outlined: one tapped is named in the details. On a phone the details are a sheet
     at the foot that slides up (app.js, data-viewer). #}
+{#- none of its files is in the photo folders any more, and one was removed (Cleanup), the last one removed first #}
+{%- set put_away = files|selectattr("removed_at")|sort(attribute="removed_at", reverse=true) if viewer.admin and not files|rejectattr("missing")|list else [] %}
 <div class="viewer" data-viewer data-image="{{ img.id }}">
   <div class="stage" data-stage>
     <div class="zoom" data-zoom>
@@ -28,7 +30,7 @@
       {%- endif %}
     </div>
     {% elif is_video and img.playable in ("original", "copy") %}
-    <video id="player" controls preload="metadata" poster="/p/{{ img.sha256 }}" src="/play/{{ img.id }}"></video>
+    <video id="player" controls preload="metadata" poster="/p/{{ img.sha256 }}" src="/play/{{ img.id }}" aria-label="{{ _('Play the video') }}"></video>
     {% elif is_video %}
     <img src="/p/{{ img.sha256 }}" alt="{{ said or _('Video taken %(taken_at)s', taken_at=img.taken_at|date) }}">
     <p class="note overlay">{% if img.playable and img.playable.startswith("failed") %}{% trans %}This video cannot be played in the
@@ -53,7 +55,7 @@
       {% if position %}<span class="count" data-count>{% trans position=position[0]|number, position2=position[1]|number %}{{ position }} of {{ position2 }}{% endtrans %}</span>{% else %}<span class="count" data-count></span>{% endif %}
       <span class="spacer"></span>
       {%- if live and live.url %}
-      <button type="button" class="stage-button" data-live="{{ live.url }}" title="{{ _('Play the moment around it (a Live Photo)') }}" aria-label="{{ _('Play the Live Photo') }}">{% trans %}◉<span class="wide-only"> Live</span>{% endtrans %}</button>
+      <button type="button" class="stage-button" data-live-clip="{{ live.url }}" title="{{ _('Play the moment around it (a Live Photo)') }}" aria-label="{{ _('Play the Live Photo') }}">{% trans %}◉<span class="wide-only"> Live</span>{% endtrans %}</button>
       {%- endif %}
       {%- if boxed %}
       <button type="button" class="stage-button" data-faces-toggle aria-pressed="true" data-key="f" data-key-label="{{ _('Show or hide the faces on the photo') }}" title="{{ _('Show or hide the faces on the photo (f)') }}">{% trans %}☺<span class="wide-only"> Faces</span>{% endtrans %}</button>
@@ -68,8 +70,14 @@
   <aside class="info" data-sheet>
     <button type="button" class="sheet-handle" data-sheet-toggle aria-expanded="false" aria-label="{{ _('Show the details') }}">
       <span class="grip" aria-hidden="true"></span>
-      <span class="sheet-peek">{{ img.date_text if img.taken_at_source == "user" else img.taken_at|date(false) }}{% if place and place.label %} · {{ place.label[:1]|upper }}{{ place.label[1:] }}{% endif %}{% if said %} — {{ said|truncate(60) }}{% endif %}</span>
+      <span class="sheet-peek">{% if put_away %}{% trans %}In the Removed folder{% endtrans %} · {% endif %}{{ img.date_text if img.taken_at_source == "user" else img.taken_at|date(false) }}{% if place and place.label %} · {{ place.label[:1]|upper }}{{ place.label[1:] }}{% endif %}{% if said %} — {{ said|truncate(60) }}{% endif %}</span>
     </button>
+
+    {%- if put_away %}
+    <p class="note put-away"><b>{% trans %}In the Removed folder{% endtrans %}</b>
+      <button type="button" data-api="/api/files/{{ put_away[0].id }}/restore" data-reload title="{{ _('Put it back in its folder: %(path)s', path=put_away[0].path) }}">{% trans %}Restore{% endtrans %}</button>
+      <span class="hint">{{ put_away[0].removed_reason }}</span></p>
+    {%- endif %}
 
     {#- What is looked for first, in that order: when and where it was taken, the family's caption, who is in it, what
         the AI saw; then the comments and stories, and what is not needed every time, folded away. Changing the date
@@ -80,7 +88,7 @@
           <h2 class="vh">{% trans %}Taken{% endtrans %}</h2>
           <p class="when-date">{% if img.taken_at_source == "user" %}{{ img.date_text }}{% else %}{{ img.taken_at|date }}{% endif %}</p>
           {%- if img.taken_at_source == "user" %}
-          <p class="hint">{% trans auto_taken_at=img.auto_taken_at|date(false) %}set by you · automatic date {{ auto_taken_at }}{% endtrans %}{% if date_source_label[img.auto_taken_at_source] %}, {{ date_source_label[img.auto_taken_at_source] }}{% endif %}</p>
+          <p class="hint">{% trans auto_taken_at=img.auto_taken_at|date(false) %}set by hand · automatic date {{ auto_taken_at }}{% endtrans %}{% if date_source_label[img.auto_taken_at_source] %}, {{ date_source_label[img.auto_taken_at_source] }}{% endif %}</p>
           {%- elif date_source_label[img.taken_at_source] %}
           <p class="hint">{{ date_source_label[img.taken_at_source] }}</p>
           {%- endif %}
@@ -367,6 +375,7 @@
       <form class="inline-facts" data-api="/api/images/{{ img.id }}/document" data-settings data-reload>
         <select name="kind" aria-label="{{ _('Kind of document') }}" data-key="d" data-key-label="{{ _('Mark as a document') }}">
           {%- for k in doc_kinds %}<option{% if doc and doc.kind == k %} selected{% endif %}>{{ k }}</option>{% endfor %}
+          {%- if doc and doc.kind not in doc_kinds %}<option selected>{{ doc.kind }}</option>{% endif %}
         </select>
         <input name="title" value="{{ doc.title if doc else '' }}" placeholder="{{ _("Grandpa's birth certificate") }}" aria-label="{{ _('Title') }}">
         <button type="submit">{{ _("Save") if doc else _("Mark as a document") }}</button>

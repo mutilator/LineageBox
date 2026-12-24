@@ -6,7 +6,7 @@
 <nav class="crumbs"><a href="/tours">{% trans %}Tours{% endtrans %}</a><span class="sep">/</span><h1>{{ tour.name }}</h1></nav>
 <p class="meta">{% trans count=images|length, about=about|join(" · "), images=images|length|number %}{{ about }} · {{ images }} photo{% pluralize %}{{ about }} · {{ images }} photos{% endtrans %}</p>
 {% if keep %}<p class="hint">{% trans %}Not saved yet: Keep as a tour puts it on the Tours page, where it can be changed and shared.{% endtrans %}</p>{% endif %}
-{% if from_whom %}<p class="note">{% trans %}{{ from_whom }} shared this tour with you: you see its photos as it shows them to {{ from_whom }}.{% endtrans %}</p>{% endif %}
+{% if from_whom %}<p class="note">{% trans from_whom=(from_whom[:1]|upper) ~ from_whom[1:] %}{{ from_whom }} shared this tour with you: you see its photos as it shows them to whoever made it.{% endtrans %}</p>{% endif %}
 <p class="tour-actions">
   {%- if slides %}<button type="button" class="primary" data-play="#slides" data-seconds="{{ tour.spec.seconds }}" data-key="p" data-key-label="{{ _('Play the slideshow') }}">{% trans %}▶ Play{% endtrans %}</button>
   <a class="button quiet" href="/music" title="{{ _('The music behind slideshows: add your own') }}">{% trans %}♪ Music{% endtrans %}</a>{% endif %}

@@ -69,7 +69,8 @@ LOCKED = frozenset({
     "/api/address", "/api/address/check", "/api/address/main", "/api/address/renew", "/api/address/release",
     "/api/address/way", "/api/address/suggest", "/api/address/change",
     "/api/devices", "/api/devices/{device_id}/delete", "/api/devices/{device_id}/revoke",
-    "/api/folders/watch", "/api/folders/unwatch", "/api/ollama/pull", "/api/ollama/check", "/api/whisper/check",
+    "/api/folders/watch", "/api/folders/unwatch", "/api/folders/emptied", "/api/ollama/pull", "/api/ollama/check",
+    "/api/whisper/check",
     "/api/family/read", "/api/faces/look-again-all",
     "/api/reorganize/start", "/api/reorganize/stop", "/api/reorganize/undo",  # it moves the demo's photos for everyone
     "/api/usage-reports", "/api/usage-reports/forget",

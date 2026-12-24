@@ -6,7 +6,8 @@ How to set up LineageBox for working on the code, run the tests, and fit changes
 ## Setting up
 
 ```sh
-git clone https://github.com/mutilator/LineageBox lineagebox && cd lineagebox
+git clone https://github.com/mutilator/LineageBox lineagebox
+cd lineagebox
 python -m venv .venv
 .venv/bin/python -m pip install -e ".[faces,dev]"      # Windows: .\.venv\Scripts\python.exe -m pip install ...
 cp config.example.toml config.toml                     # point media_root at a folder of test photos
@@ -22,8 +23,9 @@ Tests that need them skip without them. `faces` adds InsightFace and onnxruntime
 Use a small copy of a photo library, not your real one, while you work. Cleanup moves files, and the AI stages take a
 long time on a big library.
 
-To build and run the Docker image locally: `LINEAGEBOX_IMAGE=lineagebox-local docker compose up -d --build` (a name of
-its own, so the updater service doesn't swap it for the published image).
+To build and run the Docker image locally: `cp .env.example .env`, set `LINEAGEBOX_IMAGE=lineagebox-local` in `.env`
+(a name of its own, so the updater service doesn't swap it for the published image), then
+`docker compose up -d --build`. Without a `.env`, `docker compose` starts the setup wizard from the published image.
 
 ## Commit checks
 
@@ -80,7 +82,8 @@ hook that isn't executable without a word on Linux and macOS, so a new one is ad
 
 ## Releases
 
-The version is `__version__` in `lineagebox/__init__.py`, the only place it is written. To release:
+The version is `__version__` in `lineagebox/__init__.py`, the only place it is written. Merge Dependabot's pull
+requests first: the images have Debian's and the photo decoders' security fixes only from there. To release:
 
 1. Set `__version__` to the new version (`1.3.0`). In [CHANGELOG.md](../CHANGELOG.md), head the notes gathered under
    `## Unreleased` (if any) `## 1.3.0 (date)`, or write that section at the top: under **New**, **Updated** and
@@ -88,9 +91,10 @@ The version is `__version__` in `lineagebox/__init__.py`, the only place it is w
    The tests fail while `__version__` has no section.
 2. Tag that commit `v1.3.0` and push the tag. A pre-release is `v1.3.0-rc.1`, with the notes of `1.3.0` unless it has a
    section of its own.
-3. CI runs the tests and refuses a tag that doesn't match `__version__` or has no notes. It publishes both images as
-   `1.3.0`, `1.3` and `latest` (a pre-release only as itself), and then makes the GitHub Release, with that section of
-   the changelog as its notes (`.github/release_notes.py`) and a link to the commits since the release before.
+3. CI runs the tests and refuses a tag that doesn't match `__version__` or has no notes. It starts both images,
+   publishes them as `1.3.0`, moves `1.3` and `latest` to them (not for a pre-release), and then makes the GitHub
+   Release, with that section of the changelog as its notes (`.github/release_notes.py`) and a link to the commits
+   since the release before.
    Installs find it within a day and offer the update.
 4. Then it writes the [GitHub wiki](https://github.com/mutilator/LineageBox/wiki) over with these docs as they are in
    the release (`.github/wiki.py`; not for a pre-release): Home is README.md with this folder's index, the user guide
@@ -110,7 +114,7 @@ applying new ones, and refuse a catalog newer than they know.
 ## Tests
 
 ```sh
-.venv/bin/python -m pytest -q                               # the whole suite, about a minute
+.venv/bin/python -m pytest -q -n auto                       # the whole suite, on every core: a few minutes
 .venv/bin/python -m pytest tests/test_people.py -k together -q   # one test
 ```
 
@@ -118,6 +122,12 @@ applying new ones, and refuse a catalog newer than they know.
   fixtures, and `rel()` for catalog paths).
 - The web app is called with `TestClient(webapp.create_app(cfg), client=LAN)`. A client address is needed because
   LineageBox refuses clients that aren't on a private network.
+- No test reaches another computer, or an Ollama or Whisper on this one: `nothing_outside` (`tests/conftest.py`)
+  refuses the connection and fails the test, so fake what would ask. `cfg` names an Ollama that isn't there.
+- The pages' scripts run in a browser in `tests/test_browser.py`: a script that fails on a page, or a button that no
+  longer changes the catalog, fails there. It needs `pip install playwright`, then `python -m playwright install
+  --only-shell chromium`, and is left out without them; CI has both. node, where there is one, reads every script.
+- What depends on the day is tested on a fixed one: `stop_the_clock` (`tests/conftest.py`), as in `tests/test_home.py`.
 - The face model is faked by monkeypatching `faces.load_model` and `faces.ensure_models`, as in
   `tests/test_worker.py` and `tests/test_people.py`. No test downloads models or needs a GPU. Faces are made-up
   embeddings: `like(v)` is another photo of the same person, and `toward(v, cosine)` (`tests/test_face_checks.py`) a
@@ -127,6 +137,10 @@ applying new ones, and refuse a catalog newer than they know.
   `tests/test_meaning.py` (`FakeEmbed`: words of one idea point the same way, so "kids sledding" is close to
   "children on a snowy hill"); `embeddings.forget()` drops what the module keeps in memory between tests. The default
   `Config` has no embedding model, so other tests never ask for one.
+- `tests/family_texts.py` holds made-up obituaries, announcements and notes for the family reader, each with the AI's
+  answer when it reads them right, what the tree should be offered, and answers with the mistakes small models make.
+  The rules that check an answer against its text (`tidy` in `family_reader.py`) must leave the right answers alone:
+  add a text with each new rule.
 - `tests/family_fixture.py` is a made-up family for the access tests. `tests/test_access_web.py`'s `site` fixture
   adds accounts, tours, albums (with a heart), a share and New for you events about photos each member may or may not see; `_urls` gives
   every GET route with every id (a route with a new kind of id needs its ids there, and a page whose ids come in the
@@ -171,10 +185,18 @@ applying new ones, and refuse a catalog newer than they know.
 - One test decodes a real Nikon NEF and runs only when `LINEAGEBOX_SAMPLE_NEF` names one. Video tests need ffmpeg, and
   the rotation-writing tests and those that read sidecars with ExifTool or write into a file need ExifTool.
 
-CI (`.github/workflows/image.yml`) installs `docker/requirements.txt`, ffmpeg and ExifTool, and runs the suite. Then it
-builds the image for linux/amd64 and linux/arm64, and on pushes to `main` and version tags it publishes the image to
-GitHub's container registry. Its Python packages are pinned in `docker/requirements.txt`, and all of them have
-prebuilt arm64 wheels.
+CI (`.github/workflows/image.yml`) installs `docker/requirements.txt`, ffmpeg and ExifTool, and runs the suite. It also
+builds both images and starts them (`.github/start_image.sh`, which works on your machine too: `bash
+.github/start_image.sh <image>`). On pushes to `main` and version tags it then builds them for linux/amd64 and
+linux/arm64 and publishes them to GitHub's container registry.
+
+**The image's Python packages** are named, each at a version, in `docker/requirements.in`.
+[uv](https://docs.astral.sh/uv/) makes `docker/requirements.txt` from it: those and every package they need, at one
+version each, with their hashes. To change one, edit the `.in` file, run the command at its top and the one in
+`whisper_service/requirements.in`, and run the tests. Choose versions with prebuilt arm64 wheels, so that an ARM board
+builds without compiling (the build stops at one without). Dependabot (`.github/dependabot.yml`) opens a pull request
+when there is a newer version of one, or of the base image; for a package, run the two commands on its branch before
+merging it.
 
 ## Conventions
 
@@ -193,8 +215,9 @@ prebuilt arm64 wheels.
 - **Short transactions.** A long write locks the web UI out ("busy" 503s). Commit in batches.
 - **Stages are incremental and resumable.** A new stage records its progress per photo, recovers from being stopped
   at any point, and never stops a pass over one bad file.
-- **The photos are read-only** except for Cleanup, uploads, 720p copies and confirmed rotations and locations
-  (`writeback.py`). Nothing else may write to the media root.
+- **The photos are read-only** except for Cleanup, Reorganize folders (`reorganize.py`), uploads, 720p copies, XMP
+  sidecars when they are on (`sidecars.py`), and what someone confirms or turns on to be written into files: rotations,
+  names, captions, places and dates (`writeback.py`). Nothing else may write to the media root.
 - **Line endings:** files are committed with LF (`.gitattributes`). Some working copies on Windows get CRLF. Keep a
   file's existing endings when you edit it with a script.
 - Jinja's `tojson` sorts keys, so `data-body` JSON in rendered pages comes out in key order. Tests that look for it
@@ -263,7 +286,7 @@ page to its list when it shows something the others don't.
 ### An API
 
 - POST routes take `dependencies=[Depends(from_app)]`, which requires `X-Requested-With: lineagebox`.
-- Write on `w=Depends(writer)`, after checking a member's ids on `c`. Every change goes through `changes.tracking`
+- Write on `w=Depends(writer)`, after checking a member's ids on `c`. A change goes through `changes.tracking`
   (a member's, an admin's, or anyone's at home), so it shows on Recent changes and can be undone. Its `specs` name
   the rows the change can touch; `with changes.tracking(...) as kept:` gives the change's id after the block, and a
   route returns it as `"undo"` when someone may want to revoke at once: app.js then shows an Undo button.
@@ -306,7 +329,9 @@ lineagebox/                 the package (see architecture.md for the modules)
   web/                  app.py, site.py, deps.py, common.py, help.py, routes/, templates/,
                         static/ (app.js, app.css, vendored Leaflet)
 whisper_service/        the speech-to-text service: FastAPI in front of whisper.cpp, with its own Dockerfile
-docker/                 the image's config.toml and pinned requirements.txt
+docker/                 the image's config.toml, its Python packages (requirements.in names them, requirements.txt pins
+                        every one) and the license texts they don't bring themselves
+.github/                CI, the check that starts an image, Dependabot, and what makes release notes and the wiki
 tests/                  pytest suite
 .githooks/              the commit checks: check_commit.py and the two hooks that run it
 docs/                   documentation

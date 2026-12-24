@@ -6,6 +6,255 @@ copies it there when the version is tagged ([releases](docs/development.md#relea
 A **catalog update** adds to the catalog's tables. LineageBox copies the catalog before it updates it, and earlier
 versions can't open the updated one.
 
+## 1.17.0 (2026-12-24)
+
+**Catalog update** (migrations 052 to 059).
+
+On its first pass after the update, the worker makes the search index again, reads originals with wide colors again and
+tries again the videos and files a disk that was away had marked as unreadable. The site works meanwhile.
+
+### New
+
+- **A red note says when photo folders can't be read.** Status and Settings say when a watched folder isn't there,
+  can't be read or looks disconnected, with which user LineageBox runs as and whom the folder belongs to, and the setup
+  wizard warns about it too. Nothing in such a folder is marked missing until it is back. For a folder you emptied
+  yourself, **I emptied it** in Settings → Watched folders says so.
+- **The Whisper service can keep to one graphics card.** `--gpu` picks the card on a computer with several,
+  `--device gpu` always uses it, and `--preload` with `--idle-minutes 0` keeps Whisper loaded, for a voice assistant
+  that should answer at once ([speech to text](docs/whisper.md#on-a-windows-pc-with-an-nvidia-graphics-card)).
+- **Family tree checks find people with too many parents or partners.** Someone with more than two birth parents, or
+  two current partners, as merging two entries of one person can leave, is listed on Cleanup. A child adopted by a
+  stepparent isn't listed as lacking a parent ([cleanup](docs/user-guide.md#cleanup)).
+
+### Updated
+
+- **A big library is much quicker.** Name faces, Confirm faces, People, the Family page, the family tree, Home, search
+  for family words and every page of Cleanup open several times faster with tens of thousands of photos: the worker
+  keeps ready who the unnamed faces may be, so nobody waits while they are compared.
+- **Find more photos of these people works in the background.** The worker looks through the unnamed faces while the
+  site stays quick for everyone, and People shows what it found when it is ready
+  ([naming faces](docs/user-guide.md#naming-faces)).
+- **Dates are read the way people write them.** The date box takes *Saturday, June 3rd, 1952* or *8/14/87*, a life event
+  *Sept 12*, *6-12-1984* or *c.1950*, and search *April 19th, 2025*, *4/19/2025* or *apr 2025*. Backs of prints reads
+  *2 19 77*, *1989-10* and *about 1950*, and Suggested dates *JUL 63* on a print's border
+  ([dates](docs/user-guide.md#dates)).
+- **New photos are described sooner.** Describing gets at least 20 minutes of every pass, so new photos don't wait
+  until a whole library is checked or its videos are transcribed.
+- **More can be undone.** Hiding a photo or a folder from family members, and changing whom an account sees, are on
+  Recent changes with **Undo**. Dating a photo, moving photos to Removed and changing a family link say so in a message
+  at the foot of the page, the first and last with **Undo** beside it.
+- **On a phone there is more room and less to miss.** The bar for ticked photos takes a line or two, and **Do something
+  with them** opens the rest. The search box opens across the top while you type in it. Small links, tags and boxes are
+  easier to tap, and typing in one doesn't make an iPhone zoom in.
+- **Pages are easier to read.** Small gray words, counts, chosen filters and the dark theme's red stand out more, and
+  links inside sentences are underlined.
+- **A removed photo's page says where it is**: in the Removed folder, why, and **Restore** beside it.
+- **Adding a relative understands everyday words**, such as mom, dad and kid, and asks about a family word that looks
+  misspelled instead of making a label of it.
+- **Download everything also holds what your historical papers say**: their words page by page, their date, writer and
+  recipient, whom they name, and which scans are their pages ([the export](docs/export.md)).
+- **Assistants can read long answers in parts**: a book's pages, someone's long notes, long lists. They can add to
+  someone's notes instead of writing them all again, and the page that lets an app in says which of its changes can be
+  undone; bringing in a family tree file can't be ([AI assistants](docs/api.md)).
+- **Uploading a kind of file LineageBox can't take is answered in one sentence**, and **Which kinds?** on the Upload
+  page lists the kinds it takes.
+- **Settings and the setup wizard say what the face models are licensed for**: InsightFace licenses them for
+  non-commercial research purposes only.
+- **The images are built from one tested set of packages**, and are started before they are published.
+
+### Fixed
+
+**Cleanup and the photo files**
+
+- **Cleanup never moves or deletes a photo's last good copy.** Another copy counts only if it is on the disk at that
+  moment and isn't damaged, and a copy changed in another program stays until it has been read again. The same goes for
+  similar shots, and it is checked once more when the Removed folder is emptied.
+- **An interrupted move to Removed is finished.** Files moved when LineageBox was stopped in the middle are listed
+  there, to put back or delete. Emptying the Removed folder while a disk is away leaves what is on that disk listed.
+  Removing a document of several pages moves all of them, and restoring it brings them all back.
+- **A photo edited in another program keeps its names.** A photo, video or paper saved again under its own name keeps
+  its names, date, tags, albums and hiding, as long as it is still the same picture (turned, brighter or smaller, not
+  cropped). Another picture saved under a hidden photo's name is hidden too.
+- **A folder renamed or moved on the share keeps what was set for it**: its meaning, its place on the map, whom it is
+  shared with, and that it is hidden. Search finds its photos by the new name.
+- **One bad file or folder doesn't stop the rest.** A file name that isn't readable text, a folder that can't be opened,
+  a file date before 1970 on Windows, a file that makes the worker stop or a damaged preview is passed over, and Status
+  names it, where it kept the photos after it from being read.
+- **Damaged files lists damaged files.** Good scans, screenshots, pictures on a plain background and photos turned while
+  files were being checked aren't on it, and a good copy put over a damaged file takes it off.
+- **Two people changing one photo at once both have their change written into its file**, and a photo being written into
+  when the power goes is put right at the next start. A damaged copy is left alone.
+- **Photos of the same name uploaded at the same moment are all kept**, and an upload is safely on the disk before it is
+  said to be saved. What an interrupted upload leaves on the photo disk is deleted after a day.
+- **Photos show their full colors.** Previews of photos with wide colors, from iPhones and other cameras, are made again
+  in the background. Phones' 200-megapixel photos are read.
+- **Copying the library to a new disk doesn't make its photos disappear** while their previews are made again.
+- **Reorganize folders** uses a folder that is already there as *photos* or *videos* in small letters, on disks that
+  ignore case, so its files can be put back. Putting back can be tried again when no file could be moved.
+
+**Faces and people**
+
+- **What people say about a face always stays.** A name, or a "not a face", given while the worker was recognizing faces
+  could be replaced by the name it recognized, and undoing a change after someone was removed or merged could put the
+  next person added on their faces.
+- **Each face is kept once.** A photo could get two boxes on every face when Look for faces again was used before the
+  worker's first look, or by two people at once.
+- **Someone whose birth is "before 1960" or "about 1950" is recognized in earlier photos**, and isn't taken for born in
+  that very year by Ages to check, Suggested dates, the family checks or a person's life by age.
+- **Putting a wrong name right on one face in a video** also puts it right on the video's other faces that took the name
+  from it. **Undo** on Name faces brings the face or group back at once, and a yes or no on Seen together keeps to what
+  others have said meanwhile.
+
+**The family tree**
+
+- **Brothers and sisters share only their birth parents.** Those entered as such share the birth parents entered for any
+  of them when those can be one couple, and are half-siblings when they have different ones. Someone fostered or adopted
+  doesn't give their foster or adoptive parents to their brothers and sisters: if those were adopted too, enter it for
+  each.
+- **The tree shows a line down to its last generation** instead of stopping after nine, and parents always stand above
+  their children. A partner who is also a distant cousin is called a partner, and a brother's wife a sister-in-law.
+- **Merging two entries of one person keeps what both say**: the fuller date of their births, deaths or weddings, the
+  places and notes the kept one lacks, and the documents, sources and stories of both. **Undo** gives each back its own.
+- **Changing one thing about a life event leaves the rest of it alone**: its note, what kind of wedding it was, and a
+  date an import wrote in its own way.
+- **Adding a birth name makes the name someone goes by their married name**, so pages and exports don't show two birth
+  names. Jr. and III aren't taken for surnames.
+- **Family tree files come in and go out whole.** Imports keep a second home, job or census of the same date, notes kept
+  as separate records, surname prefixes (van, de la), Jr. and Sr., and weddings after a divorce, and their report lists
+  what of the file has no place here. The GEDCOM 5.5.1 export keeps every paragraph of a long life story, and a tree
+  exported from one LineageBox comes back the same in another, with former couples, foster parents and the name the
+  family calls someone by. With portraits, it doesn't take minutes when some people have thousands of faces.
+- **Pressing Bring it in twice doesn't add everyone twice**, and it follows the choices as the page shows them, saved or
+  not. The import page of a big family tree opens at once.
+- **Exporting the family tree takes along only what it is about**: the documents linked to someone in it or to one of
+  their life events, and none that only admins see. With living people's details left out, the sources cited only for
+  them stay out too, and any portrait photo a living person is named in.
+- **Read into the family tree takes fewer people for the wrong ones.** Only the children listed after "their children"
+  become the couple's, a wife or husband also called a best friend isn't left out, divorced parents with new partners
+  aren't made husband and wife, "born in Germany" stays Germany, and two notices of the same family can be read before
+  either one's changes are made. A date or a parent that doesn't fit the tree isn't ticked to begin with.
+
+**Historical papers**
+
+- **One page the AI can't read doesn't keep the rest of a paper from being read**, and reading or showing several typed
+  PDFs at once can't crash the worker or the site.
+- **A paper is summed up again when its pages change**, or its words are corrected. Summaries written by the family stay,
+  and so does who you said is, or isn't, named in it.
+- **"Mrs. John Miller" isn't taken for her husband**, nor John Miller Jr. for his father: when the names don't say for
+  sure, you are asked.
+- **Searching papers finds words that are on different pages of one paper**, leads to the right page after pages are
+  moved, finds what you just typed or changed at once, and knows people by the name they were given since.
+- **Searching for a war finds the moments about that war**, not every moment of the years around it, however it is
+  written: *WWII*, *World War 2*, *the Great War*.
+- **A paper's details can be saved whatever its date says**, and a date in words doesn't keep the days of an earlier
+  one. Word and OpenDocument files locked with a password are kept to download instead of being listed as damaged.
+- **Every document linked in the family tree shows its page and is read by the AI**, those from an import or a reading
+  into the tree too.
+
+**What family members see**
+
+- **A hidden page stays hidden.** A page of a paper, or the back of a print, that is hidden from family members doesn't
+  show its words, nor who is on it, on the paper, in search or in the paper's summary. Hiding a whole paper, a print or
+  a Live Photo hides its pages, its back or its clip.
+- **When an admin stops showing someone to a family member**, their memories and suggested tours stop naming that person
+  at once. Someone outside your part of the family who shares with you isn't named, nor is their uploads folder.
+- **Undoing photos added to a shared album closes them again** to those it is shared with. Undoing a new person, event
+  or album is refused once someone has added to it.
+- **After signing out, the browser's Back button asks for a sign-in** instead of showing the last page.
+- **Visitors behind a reverse proxy aren't taken for someone at home** where LineageBox listens on IPv6 too.
+- **The first visit after setting up shows Home's memories**, also when two people open it at the same moment.
+
+**Dates**
+
+- **An impossible date in a folder's name** ("Church picnic 6.31.15") doesn't stop search and AI descriptions for new
+  photos, and photos dated that way are put right.
+- **Every back of a print is read.** Backs already read were picked again on each pass, which could keep the rest
+  waiting. A day and month with no year doesn't date the photo, and a name like Mary isn't taken for March. Backs nobody
+  has checked whose date was misread or missed are dated again from the words already read. A date taken off the photo
+  is taken out of its file too.
+- **Wrong camera clocks stop where the clock was set right**, so new photos don't end up in the future.
+- **Suggested dates opens quickly with thousands of scans in one folder**, and Looks too young finds all the childhood
+  prints photographed together, not only a few of them.
+- **File names with milliseconds date the photo to the second** (*IMG_20160811_182239123.jpg*), and a Pixel phone's
+  *PXL_* names are read in local time. Photos already in the library are put right.
+- **Photos known only by their year** aren't found as January's or winter's, and don't fill the "years ago" memories
+  around New Year, a photo frame's memories of this week or a tour around someone's birthday.
+
+**Search, the map and albums**
+
+- **Search finds more of what is there**: a tag or person added to one of a group of similar shots, whichever it was;
+  folders by their names as written ("21st Birthday", "McDonald wedding"); names typed without their accents; and, by
+  meaning, many more photos when the search is narrowed to a person, a year or a place.
+- **A photo dropped anywhere on a zoomed-out map can be saved**, a journey across the Pacific is drawn over the Pacific,
+  and a photo put on the map shows there even when a near-duplicate of it is the one shown. Find a place reads the spot
+  in more links from Apple Maps, Bing and Google Maps.
+- **One place name that OpenStreetMap can't answer doesn't keep the names after it from being found.**
+- **An album keeps the order shown when a photo is moved several places quickly**, and an admin who types an album's
+  name adds photos to their own album of that name, not to a relative's.
+
+**Videos, stories and slideshows**
+
+- **Videos whose disk drops out for a while aren't marked as having no speech, no chapters or as damaged.** Those marked
+  that way are tried again.
+- **One long tape, odd video or read-only folder doesn't hold up the others.** Whisper gets more time for longer
+  recordings, and one that still takes too long goes behind the others.
+- **Lines of a transcript jump to the right moment** in videos whose sound starts after the picture.
+- **Slideshows saved as a video** keep their music to the end with any number of videos, their shape with widescreen
+  camcorder videos, and their voices in step with the picture. Music doesn't go quiet under silent films.
+- **A Live Photo's page doesn't fill with garbage characters** ten seconds after it opens.
+- **The Whisper service** goes on the graphics card with the most free memory, says truthfully when it runs on the
+  processor, and starts Whisper afresh when it stops answering.
+
+**On every page**
+
+- **What you were typing is still there** after another change loads the page again or you step to another photo, marked
+  "Not saved yet". It is kept only in that browser tab, never for passwords, codes or Settings, and signing out forgets
+  it in every tab. A story recorded but not kept yet asks before you leave.
+- **A comment or life event isn't saved twice** when its button is pressed again while the page is loading.
+- **When LineageBox can't be reached, or you have been signed out, pages say so in plain words.**
+- **On a phone, a swipe or a pinch that starts on a face works**; a tap on a face still names it. Pages that slid
+  sideways stay put: Historical, Status, Accounts, a person's page while recording a story, and albums and family books
+  with large text.
+- **With the keyboard or a screen reader**, you stay where you were after a change, messages are announced, menus and
+  tick boxes have names, and nothing you reach is hidden under the bars.
+
+**Installing, updating and running it**
+
+- **ONNX Runtime doesn't report the machine it runs on.** The library that runs the face models sent its processor,
+  memory and system (no photos, names or faces) to Microsoft when it started. That is switched off.
+- **iPhone photos (HEIC) are read with a libheif that has the fixes for its latest security holes.**
+- **Update now keeps LineageBox's containers on one version.** An image that can't be downloaded doesn't leave the site
+  on the old version with a catalog already upgraded. An update cut short, by a power cut say, even more than once, is
+  put right within minutes and finished by itself, and so is one that Docker refused a part of. If a container doesn't
+  stay up afterwards, the updater tries again every ten minutes and picks up a newer version when there is one. When a
+  new version doesn't start, Status says why in its own words.
+- **Every upgrade makes its own copy of the catalog first, once**, and only begins when there is room for it. One that
+  is cut short goes on at the next start. The nightly backups include the family's own slideshow music.
+- **A long search for faces doesn't hold up everything else.** Check now, saved settings, uploads and requested
+  slideshow videos go ahead of it, and the last photos of an upload are read within about a minute.
+- **One odd answer from the AI doesn't stop the others.** Photos it always fails on are tried again now and then,
+  another program answering at Ollama's address doesn't hold up the rest of the work, and adding `:latest` to a model's
+  name doesn't describe every photo again.
+- **Status says what is so**: red notes stay until the service works again and go when it is switched off, the worker's
+  work isn't said to stand still after new photos are added, and it says when the worker has stopped in the middle of
+  something.
+- **The setup wizard knows Docker Desktop.** On Windows and Mac it doesn't take Docker's own small Linux for your
+  computer, uses your time zone, lists commands for PowerShell or Terminal, and its **Check** button reaches Ollama or
+  Whisper on the same PC. It says when a disk keeps every file for one user, when an address couldn't work or a share's
+  password is missing, and when it can't be reached itself, and saving again for another user gives that user the empty
+  catalog folder too.
+- **A free address is given up cleanly.** The settings that went by it are cleared, unless that would leave no admin a
+  way to sign in. A certificate that can't be renewed stays shown, with an alert from about three weeks before it runs
+  out, also when the address service can't be reached, and a second LineageBox using the same address is noticed within
+  minutes.
+- **`LINEAGEBOX_TELEMETRY_ENABLED=false` in `.env` turns usage reports off** in an install set up by hand, as the docs
+  say ([usage reports](docs/telemetry.md)).
+- **An assistant changing one part of a life event leaves the rest**, papers of hundreds of scans hold all their pages,
+  a change refused partway leaves nothing behind, and an app is disconnected when a refresh token it already used is sent
+  again, because someone may have copied it.
+- **The user guide, the install guides and the in-app help say what the pages do**, with commands for Windows
+  PowerShell.
+
 ## 1.16.2 (2026-12-12)
 
 **Catalog update** (migration 051).

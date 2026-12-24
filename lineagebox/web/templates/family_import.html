@@ -3,12 +3,13 @@
 {% block main %}
 <nav class="crumbs"><a href="/family">{% trans %}Family{% endtrans %}</a><span class="sep">/</span><h1>{% trans file_name=imp.file_name %}Bringing in {{ file_name }}{% endtrans %}</h1></nav>
 {% if report %}
-<p class="note">{% trans applied_at=imp.applied_at|date, new=report.new, matched=report.matched, names=report.names, events=report.events, links=report.links %}Done {{ applied_at }}: {{ new }} people added, {{ matched }} matched with people
-here; {{ names }} names, {{ events }} events and {{ links }} family links added.{% endtrans %}
-{%- if report.sources or report.citations %} {% trans sources=report.sources, citations=report.citations %}{{ sources }} sources added, cited {{ citations }} times.{% endtrans %}{% endif %}
-{%- if report.photos_found %} {% trans photos_found=report.photos_found %}{{ photos_found }} of its photos were found in the library, and the people they are of added to them.{% endtrans %}{% endif %}
-{%- if report.files_kept %} {% trans files_kept=report.files_kept %}{{ files_kept }} files it links to aren't in the library: each person's page lists theirs.{% endtrans %}{% endif %}
-{%- if report.places %} {% trans places=report.places %}{{ places }} places put on the map from the coordinates in the file.{% endtrans %}{% endif %}</p>
+<p class="note">{% trans applied_at=imp.applied_at|date, new=report.new, matched=report.matched, names=report.names, events=report.events, links=report.links %}Done {{ applied_at }}. People added: {{ new }}, matched with people here: {{ matched }}.
+Names added: {{ names }}, life events: {{ events }}, family links: {{ links }}.{% endtrans %}
+{%- if report.notes %} {% trans notes=report.notes %}Notes and life stories added: {{ notes }}.{% endtrans %}{% endif %}
+{%- if report.sources or report.citations %} {% trans sources=report.sources, citations=report.citations %}Sources added: {{ sources }}, citations: {{ citations }}.{% endtrans %}{% endif %}
+{%- if report.photos_found %} {% trans photos_found=report.photos_found %}{{ photos_found }} of its photos was found in the library, and the people it is of added to it.{% pluralize %}{{ photos_found }} of its photos were found in the library, and the people they are of added to them.{% endtrans %}{% endif %}
+{%- if report.files_kept %} {% trans files_kept=report.files_kept %}{{ files_kept }} file it links to isn't in the library: the person's page lists it.{% pluralize %}{{ files_kept }} files it links to aren't in the library: each person's page lists theirs.{% endtrans %}{% endif %}
+{%- if report.places %} {% trans places=report.places %}{{ places }} place put on the map from the coordinates in the file.{% pluralize %}{{ places }} places put on the map from the coordinates in the file.{% endtrans %}{% endif %}</p>
 {% if report.conflicts %}
 <h2>{% trans %}Where the file and the catalog disagree{% endtrans %} <small>{{ report.conflicts|length }}</small></h2>
 <p class="meta">{% trans %}What is here was kept. Change it on the person's page if the file is right.{% endtrans %}</p>
@@ -30,10 +31,15 @@ here; {{ names }} names, {{ events }} events and {{ links }} family links added.
 <h2>{% trans %}Left out{% endtrans %} <small>{{ report.skipped|length }}</small></h2>
 <ul>{% for c in report.skipped %}<li>{{ c }}</li>{% endfor %}</ul>
 {% endif %}
+{% if report.left %}
+<h2>{% trans %}In the file, but with no place here{% endtrans %}</h2>
+<p class="meta">{% trans %}What of the file LineageBox doesn't keep, by the file's own tags. Keep the file, if any of it matters to you.{% endtrans %}</p>
+<ul>{% for c in report.left %}<li>{{ c }}</li>{% endfor %}</ul>
+{% endif %}
 <p>{% trans %}<a href="/family">Back to the family</a> · <a href="/family/names">Names to check</a>{% endtrans %}</p>
 {% else %}
-<p class="meta">{% trans rows=rows|length %}{{ rows }} people and {{ families }} families in the file.{% endtrans %}
-  {%- for how, label in (("uid", _("the same person as before")), ("sure", _("sure matches")), ("likely", _("likely matches")), ("family", _("found through the family")), ("ai", _("matched by the AI")), ("chosen", _("chosen by you")), ("unsure", _("unsure")), ("new", _("new"))) %}
+<p class="meta">{% trans rows=rows|length %}In the file, people: {{ rows }}, families: {{ families }}.{% endtrans %}
+  {%- for how, label in (("uid", _("the same person as before")), ("sure", _("surely matched")), ("likely", _("likely matched")), ("family", _("found through the family")), ("ai", _("matched by the AI")), ("chosen", _("chosen by you")), ("unsure", _("unsure")), ("new", _("new"))) %}
   {%- if counts.get(how) %} · {{ counts[how] }} {{ label }}{% endif %}{% endfor %}
   {%- if checks %} · <a href="#to-check">{% trans n=checks|length %}{{ n }} to check{% endtrans %}</a>{% endif %}</p>
 <p class="meta">{% trans %}Check who is who: the unsure come first. Pick the person they are here, or "add as new". Nothing
@@ -109,7 +115,7 @@ choose the file's below.{% endtrans %}</p>
   <span class="hint inline">{% trans %}Ollama compares names, dates and relatives, 20 at a time.{% endtrans %}</span>
   {%- endif %}
 </p>
-<form class="import-review" data-api="/api/family/import/{{ imp.id }}/choices" data-settings data-show="#choices-saved">
+<form class="import-review" id="who-is-who" data-api="/api/family/import/{{ imp.id }}/choices" data-settings{% if stops %} data-reload{% else %} data-show="#choices-saved"{% endif %}>
   <table>
     <thead><tr><th>{% trans %}In the file{% endtrans %}</th><th>{% trans %}Here{% endtrans %}</th><th>{% trans %}Why{% endtrans %}</th></tr></thead>
     <tbody>
@@ -136,14 +142,14 @@ choose the file's below.{% endtrans %}</p>
   </table>
   <p><button type="submit">{% trans %}Save these choices{% endtrans %}</button> <span class="hint inline" id="choices-saved"></span></p>
 </form>
-<p><button type="button" class="primary" data-api="/api/family/import/{{ imp.id }}/apply" data-busy="{{ _('Bringing it in…') }}"
-  data-confirm="{{ _('Bring in %(rows)s people as matched? Save your choices first.', rows=rows|length) }}"
+<p><button type="button" class="primary" data-api="/api/family/import/{{ imp.id }}/apply" data-with="#who-is-who" data-busy="{{ _('Bringing it in…') }}"
+  data-confirm="{{ _('Bring in %(rows)s people as matched here?', rows=rows|length) }}"
   {%- if stops %} disabled{% endif %}>{% trans %}Bring it in{% endtrans %}</button>
   {%- if stops %}
   <span class="hint inline">{% trans count=stops %}First check the match marked ⚠ under To check: say it is the same person, or choose someone else.{% pluralize %}First check the {{ count }} matches marked ⚠ under To check: say each is the same person, or choose someone else.{% endtrans %}</span>
   {%- else %}
   <span class="hint inline">{% trans %}Adds the new people, and to those matched: other names, life events, families and
-  relationships they lack.{% endtrans %}</span>
+  relationships they lack. It can't be undone in one go, so <a href="/settings#backup">back up the catalog</a> first.{% endtrans %}</span>
   {%- endif %}</p>
 {% endif %}
 {% endblock %}

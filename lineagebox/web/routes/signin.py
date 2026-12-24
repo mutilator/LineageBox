@@ -8,14 +8,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from lineagebox import accounts, activity, address, demo, passkeys
-from lineagebox.web.common import (MEMBER, PUBLIC, SEE_AS, SIGNING_IN, DemoBody, LocalBody, RelayBody, client_ip,
-                                   cookie_name, delete_cookie, from_app, local_path, redirect_uri, set_cookie,
-                                   tries_from)
+from lineagebox.web.common import (MEMBER, NEXT_MOST, PUBLIC, SEE_AS, SIGNING_IN, DemoBody, LocalBody, RelayBody,
+                                   client_ip, cookie_name, delete_cookie, from_app, local_path, redirect_uri,
+                                   set_cookie, tries_from)
 from lineagebox.web.deps import page, site
 from lineagebox.web.site import CODE_MISSES, Site
 
 GOOGLE_SECONDS = 600  # to sign in at Google and come back
-NEXT_MOST = 1000  # the longest page to go back to after signing in, kept in a cookie meanwhile (browsers allow 4 KB)
 router = APIRouter()
 ACCESS = {
     "/signin": PUBLIC,
@@ -52,6 +51,8 @@ def show_signin(s: Site, request: Request, next: str = "/", error: str = ""):
     now = s.shared_cfg()
     if not now.accounts_enabled or getattr(request.state, "account", None):
         return RedirectResponse(local_path(next), 303)
+    if len(next) > NEXT_MOST:  # more than any way of signing in takes along: Home then, rather than no way in
+        next = "/"
     if now.demo_enabled:  # one button, and nothing else
         return page(request, "signin.html", next=local_path(next), error=error, demo=True, help_page="signin_demo")
     with s.own_con() as c:
@@ -71,7 +72,8 @@ def google_way(s: Site, now) -> dict | None:
     if now.google_relay:
         with s.own_con() as c:
             free = address.state(c)
-        return free if free and free.get("google_client") and free.get("cert") else None
+        return free if (free and free.get("google_client") and free.get("cert")
+                        and address.checked_port(free)) else None
     return {"own": True} if now.google_client_id and now.google_client_secret else None
 
 
@@ -222,8 +224,10 @@ def demo_preview(s: Site = Depends(site)):
 
 
 def signed_out(request: Request, response: Response) -> Response:
-    """The browser forgets the session, and what it kept of the pages and photos seen with it: on a computer the
-    family shares, Back then shows nobody's photos to whoever comes next."""
+    """The browser forgets the session, and what it kept on disk of the pages and photos seen with it. The last pages
+    it keeps in memory for Back, and everything where the site is on plain http (the header is for https), app.js
+    asks for again (markSignedOut): on a computer the family shares, Back shows nobody's photos to whoever comes
+    next."""
     delete_cookie(request, response, accounts.COOKIE)
     delete_cookie(request, response, SEE_AS)
     response.headers["Clear-Site-Data"] = '"cache"'
@@ -231,7 +235,7 @@ def signed_out(request: Request, response: Response) -> Response:
 
 
 @router.post("/auth/signout", dependencies=[Depends(from_app)])
-def sign_out(request: Request, next: str = Query("", max_length=2000), s: Site = Depends(site)):  # noqa: A002
+def sign_out(request: Request, next: str = Query("", max_length=NEXT_MOST), s: Site = Depends(site)):  # noqa: A002
     """Sign out of this browser; next: a page of this site to come back to once signed in again (letting an app in
     needs a recent sign-in: connect_approve.html)."""
     with s.own_con() as c:

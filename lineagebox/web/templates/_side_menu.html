@@ -49,7 +49,7 @@
     <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="{{ side_icons.add }}"/></svg><span class="label">{% trans %}Add photos{% endtrans %}</span></a>
   {%- endif %}
   {%- for heading, links in side_sections if links %}
-  <div class="side-group"{% if heading %} role="group" aria-labeledby="side-{{ loop.index }}"{% endif %}>
+  <div class="side-group"{% if heading %} role="group" aria-labelledby="side-{{ loop.index }}"{% endif %}>
     {%- if heading %}<span class="side-heading" id="side-{{ loop.index }}">{{ heading }}</span>{% endif %}
     {%- for href, name, icon, here in links %}
     {%- set waiting = href == "/historical" and not here and papers_waiting is defined and papers_waiting() %}

@@ -3,7 +3,9 @@
 The GPU is often shared with Ollama (the catalog's describing, and other clients such as Open WebUI, can use it all
 day), so whisper-server is started for the first request and stopped after idle_minutes without one, and it goes on the
 GPU only when the GPU has room for it with gpu_spare_mb left over; otherwise it runs on the CPU (about 3x realtime
-instead of 60x).
+instead of 60x). For a voice assistant that should answer at once, device "gpu" with idle_minutes 0 and preload()
+instead takes the GPU when the service starts and keeps it; if the GPU cannot take it, that request runs on the CPU and
+the next one tries the GPU again.
 
 It runs on Windows (start.ps1) and on Linux (the Docker image in this folder, on the CPU). With download=True,
 missing models are downloaded in the background first; /health says how far that is.
@@ -29,6 +31,7 @@ import wave
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Callable, NamedTuple
 
 import httpx
 
@@ -47,6 +50,9 @@ JOIN_GAP = 1.0      # stretches closer than this go to Whisper together
 MAX_REGION = 300.0  # seconds per request to whisper-server
 MIN_REGION = 1.1    # whisper.cpp ignores input under 1 s; shorter stretches are padded with silence
 COMMAND_WAIT = 15   # seconds a voice command waits for Whisper while a video is being transcribed
+NO_GPU_FOR = 600    # seconds before trying the GPU again when whisper-server found none it could use
+# What whisper-server writes when it carries on with the CPU although it was let use a GPU
+NO_GPU = re.compile(r"whisper_backend_init_gpu: (no GPU found|failed to initialize)")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # Windows: no console window flashes up
 
 
@@ -55,10 +61,11 @@ class Settings:
     bin_dir: Path = Path(os.environ.get("WHISPER_BIN") or HOME / "bin")
     model: Path = HOME / "models" / "ggml-large-v3-turbo-q5_0.bin"
     vad_model: Path = HOME / "models" / "ggml-silero-v6.2.0.bin"
-    device: str = "auto"           # auto: the GPU when it has room, else the CPU; cpu: always the CPU
+    device: str = "auto"           # auto: the GPU when it has room, else the CPU; cpu: always the CPU; gpu: always the GPU
+    gpu: str = ""                  # with several NVIDIA cards, the one to use: its number or UUID in nvidia-smi -L
     gpu_need_mb: int = 1100        # whisper-server's VRAM with the default model: measured 800-1030 MiB, most after long files
     gpu_spare_mb: int = 500        # left free on top, for Ollama and the desktop
-    idle_minutes: float = 10
+    idle_minutes: float = 10       # 0: never stop it
     threads: int = min(8, os.cpu_count() or 4)
     vad_threshold: float = 0.35    # the default 0.5 dropped real speech over outdoor noise
 
@@ -123,19 +130,39 @@ def speech_regions(speech: list[tuple[float, float]], duration: float) -> list[t
     return [(s, e) for s, e in regions if e > s]
 
 
-def gpu_free_mb() -> int | None:
+class Card(NamedTuple):
+    uuid: str
+    name: str
+    free_mb: int
+
+
+def gpu_card(which: str = "") -> Card | None:
+    """The NVIDIA card `which` says (its number or UUID in nvidia-smi -L), or else the one with the most memory free, and
+    how much it has free now. None when there is no such card."""
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+        out = subprocess.run(["nvidia-smi", "--query-gpu=uuid,name,memory.used,memory.total",
+                              "--format=csv,noheader,nounits", *(["-i", which] if which else [])],
                              capture_output=True, text=True, timeout=20, creationflags=NO_WINDOW).stdout
-        used, total = (int(v) for v in out.splitlines()[0].split(","))
-        return total - used
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
+    cards = []
+    for line in out.splitlines():
+        try:
+            uuid, name, used, total = (v.strip() for v in line.split(","))
+            cards.append(Card(uuid, name, int(total) - int(used)))
+        except ValueError:  # "No devices were found", or a card that doesn't say how much memory it has
+            pass
+    return max(cards, key=lambda c: c.free_mb, default=None)
 
 
 def cpu_only_env() -> dict:
     # ggml loads its CUDA backend even with --no-gpu; hiding the GPU keeps a CPU run from taking any VRAM at all
     return {**os.environ, "CUDA_VISIBLE_DEVICES": "-1"}
+
+
+def one_card_env(card: Card) -> dict:
+    # by UUID: CUDA numbers the cards fastest first, nvidia-smi by their slots, so one number can mean two cards
+    return {**os.environ, "CUDA_VISIBLE_DEVICES": card.uuid}
 
 
 def free_port() -> int:
@@ -162,11 +189,12 @@ class Engine:
         self.english_only = re.search(r"\.en[.-]", settings.model.name) is not None
         self.lock = threading.Lock()  # one transcription at a time; also keeps the idle check off a running one
         self.proc: subprocess.Popen | None = None
-        self.device: str | None = None
+        self.device: str | None = None  # what whisper-server runs on, or last ran on
+        self.no_gpu_until = 0.0  # it found no GPU it could use: leave it on the CPU until then
         self.url = ""
         self.server_log = None
         self.last_used = time.monotonic()
-        self.http = httpx.Client(timeout=httpx.Timeout(3600, connect=10))
+        self.http = httpx.Client()
         self.downloading: dict | None = None  # {"file", "done", "total"} while a model is being downloaded
         self.download_error: str | None = None
         self.job = kill_on_close_job() if os.name == "nt" else None
@@ -185,7 +213,7 @@ class Engine:
         loaded = self.loaded()
         missing = self.missing()
         out = {"ok": not missing, "engine": self.version, "model": self.s.model.name,
-               "device": self.device if loaded else self._pick_device()[0], "loaded": loaded}
+               "device": self.device if loaded else self._likely_device(), "loaded": loaded}
         if self.downloading:
             out["downloading"] = dict(self.downloading)
         elif missing:
@@ -237,9 +265,32 @@ class Engine:
                     self.downloading = None
         threading.Thread(target=run, daemon=True, name="download").start()
 
-    def transcribe(self, pcm: bytes, language: str) -> dict:
+    def preload(self) -> None:
+        """Start whisper-server now, in the background, instead of at the first request: with idle_minutes 0 it then
+        holds its GPU memory from the start, before Ollama's next load can take it. Models still missing (being
+        downloaded) leave it to the first request."""
+        def run():
+            if self.missing():
+                return
+            with self.lock:
+                try:
+                    self._ensure_running()
+                except EngineError as e:
+                    log(f"could not preload whisper-server: {e}")
+        threading.Thread(target=run, daemon=True, name="preload").start()
+
+    def transcribe(self, pcm: bytes, language: str, gone: Callable[[], bool] = lambda: False) -> dict:
+        """What is said in a video's sound. gone() is asked between its stretches of speech: once whoever wanted it has
+        hung up, the rest is left, so that nobody else waits for an answer that goes nowhere."""
         self._check_ready()
+
+        def go_on():
+            if gone():
+                log(f"left {len(pcm) / BYTES_PER_SECOND:.0f} s of audio unfinished: whoever sent it has hung up")
+                raise EngineError("whoever asked has hung up", 499)
+
         with self.lock:
+            go_on()  # it may have waited for its turn a long time
             began = self.last_used = time.monotonic()
             try:
                 duration = len(pcm) / BYTES_PER_SECOND
@@ -248,6 +299,7 @@ class Engine:
                 if regions:
                     self._ensure_running()
                 for start, end in regions:
+                    go_on()
                     found, lang = self._transcribe_region(pcm, start, end, language)
                     segments += found
                     detected = detected or lang
@@ -311,17 +363,7 @@ class Engine:
     def _transcribe_region(self, pcm: bytes, start: float, end: float, language: str) -> tuple[list[dict], str | None]:
         audio = pcm[int(start * RATE) * 2:int(end * RATE) * 2]
         audio += bytes(max(0, int(MIN_REGION * BYTES_PER_SECOND) - len(audio)))
-        try:
-            r = self.http.post(f"{self.url}/inference", files={"file": ("audio.wav", wav_file(audio), "audio/wav")}, data={
-                "response_format": "verbose_json", "language": language, "no_language_probabilities": "true",
-                # word timings would make whisper-server re-wrap the segments at 60 characters
-                "token_timestamps": "false"})
-        except httpx.HTTPError as e:
-            self._stop(f"it did not answer ({type(e).__name__})")
-            raise EngineError(f"whisper-server did not answer ({type(e).__name__}: {e})", 502) from None
-        if r.status_code != 200:
-            raise EngineError(f"whisper-server answered {r.status_code}: {r.text[:300]}", 502)
-        body = r.json()
+        body = self._ask(audio, language)
         segments = []
         for seg in body.get("segments", []):
             # times past `end` are in the silence that pads a short stretch
@@ -332,33 +374,80 @@ class Engine:
                              "no_speech_prob": number(seg.get("no_speech_prob"))})
         return segments, body.get("language")
 
-    def _pick_device(self) -> tuple[str, int | None]:
-        if self.s.device == "cpu":
+    def _ask(self, audio: bytes, language: str) -> dict:
+        """whisper-server's answer for one stretch of sound. One that only answers with errors (after the graphics driver
+        was reset, say) or has fallen over is stopped, never kept, and a fresh one is asked once more."""
+        seconds = len(audio) / BYTES_PER_SECOND
+        for again in (True, False):
+            # a GPU is tens of times faster than the sound; a slow CPU takes minutes over a few words, since Whisper
+            # works through 30 seconds at a time however short they are
+            patience = 60 + 2 * seconds if self.device == "gpu" else 600 + 10 * seconds
+            try:
+                r = self.http.post(f"{self.url}/inference", timeout=httpx.Timeout(patience, connect=10),
+                                   files={"file": ("audio.wav", wav_file(audio), "audio/wav")}, data={
+                    "response_format": "verbose_json", "language": language, "no_language_probabilities": "true",
+                    # word timings would make whisper-server re-wrap the segments at 60 characters
+                    "token_timestamps": "false"})
+                if r.status_code == 200:
+                    return r.json()
+                why, broken = f"answered {r.status_code}: {r.text[:300]}", r.status_code >= 500
+            except httpx.HTTPError as e:
+                why, broken = f"did not answer ({type(e).__name__}: {e})", True
+                again = again and not isinstance(e, httpx.TimeoutException)  # this one has waited long enough
+            if broken:
+                self._stop(f"it {why}")
+            if not (broken and again):
+                raise EngineError(f"whisper-server {why}", 502)
+            self._ensure_running()
+
+    def _pick_device(self) -> tuple[str, Card | None]:
+        if self.s.device == "cpu" or time.monotonic() < self.no_gpu_until:
             return "cpu", None
-        free = gpu_free_mb()
-        return ("gpu" if free is not None and free >= self.s.gpu_need_mb + self.s.gpu_spare_mb else "cpu"), free
+        # whisper-server takes the first card a CUDA_VISIBLE_DEVICES set by hand names: that is the one to measure
+        card = gpu_card(self.s.gpu or os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")[0])
+        if self.s.device == "gpu":  # a chosen card that isn't there leaves it to the CPU, never to another card
+            return ("gpu" if card or not self.s.gpu else "cpu"), card
+        return ("gpu" if card and card.free_mb >= self.s.gpu_need_mb + self.s.gpu_spare_mb else "cpu"), card
+
+    def _likely_device(self) -> str:
+        """What whisper-server will run on when it is started. With device "gpu" and no NVIDIA card, only starting it shows
+        whether it finds another maker's card: until it has, the CPU is the likelier."""
+        device, card = self._pick_device()
+        return device if card or device == "cpu" else self.device or "cpu"
 
     def _ensure_running(self) -> None:
         if self.loaded() and self.device == "gpu":
             return
-        device, free = self._pick_device()
+        device, card = self._pick_device()
         if self.loaded():
             if device == "cpu":
                 return
-            self._stop("the GPU has room again")
-        self._start(device, free)
+            self._stop("the GPU has room again" if self.s.device == "auto" else "trying the GPU again")
+        if self.s.gpu and self.s.device != "cpu" and card is None and time.monotonic() >= self.no_gpu_until:
+            log(f"no NVIDIA card {self.s.gpu} (nvidia-smi -L lists them): using the CPU")
+        try:
+            self._start(device, card)
+        except EngineError as e:
+            if device == "cpu":
+                raise
+            # the GPU filled up (another program took its memory): a slow answer beats none
+            log(f"could not start whisper-server on the GPU ({e}); this time on the CPU")
+            self._start("cpu", None)
 
-    def _start(self, device: str, free: int | None) -> None:
-        log(f"starting whisper-server on the {device.upper()}" + (f" ({free} MiB of VRAM free; it needs "
-            f"{self.s.gpu_need_mb} + {self.s.gpu_spare_mb} spare)" if free is not None else ""))
+    def _start(self, device: str, card: Card | None) -> None:
+        log(f"starting whisper-server on the {device.upper()}" + (f" ({card.name}: {card.free_mb} MiB of VRAM free; "
+            f"it needs {self.s.gpu_need_mb} + {self.s.gpu_spare_mb} spare)" if card else ""))
         port = free_port()
         args = [str(self.server_exe), "-m", str(self.s.model), "--host", "127.0.0.1", "--port", str(port),
                 "-t", str(self.s.threads), "-bs", "5"]
         if device == "cpu":
             args.append("-ng")
+        # the card that was measured, unless CUDA_VISIBLE_DEVICES was set by hand, which is then left as it is
+        chosen = card and (self.s.gpu or "CUDA_VISIBLE_DEVICES" not in os.environ)
+        env = cpu_only_env() if device == "cpu" else one_card_env(card) if chosen else None
         self.server_log = open(HOME / "whisper-server.log", "w", encoding="utf-8", errors="replace")
         self.proc = subprocess.Popen(args, stdout=self.server_log, stderr=subprocess.STDOUT, cwd=HOME / "tmp",
-                                     env=cpu_only_env() if device == "cpu" else None, creationflags=NO_WINDOW)
+                                     env=env, creationflags=NO_WINDOW)
         if self.job:
             ctypes.windll.kernel32.AssignProcessToJobObject(self.job, ctypes.c_void_p(int(self.proc._handle)))
         self.device, self.url = device, f"http://127.0.0.1:{port}"
@@ -370,19 +459,27 @@ class Engine:
                 raise EngineError(f"whisper-server exited with code {code} while loading; see {HOME / 'whisper-server.log'}", 503)
             try:
                 if self.http.get(f"{self.url}/health", timeout=2).status_code == 200:
-                    return
+                    break
             except httpx.HTTPError:
                 pass
             if time.monotonic() > deadline:
                 self._stop("it did not finish loading")
                 raise EngineError("whisper-server did not finish loading in 3 minutes", 503)
             time.sleep(0.2)
+        if device == "gpu" and NO_GPU.search((HOME / "whisper-server.log").read_text(encoding="utf-8", errors="replace")):
+            self.device, self.no_gpu_until = "cpu", time.monotonic() + NO_GPU_FOR
+            log("whisper-server found no GPU it can use (a processor-only build, or the graphics driver isn't working): "
+                "it runs on the CPU")
 
     def _stop(self, why: str) -> None:
         if self.proc is not None:
             if self.proc.poll() is None:
                 self.proc.terminate()
-                self.proc.wait(30)
+                try:
+                    self.proc.wait(30)
+                except subprocess.TimeoutExpired:  # on Linux it finishes what it is doing first: a stuck one never does
+                    self.proc.kill()
+                    self.proc.wait(30)
             log(f"stopped whisper-server: {why}")
         if self.server_log:
             self.server_log.close()
@@ -391,14 +488,19 @@ class Engine:
     def _unload_when_idle(self) -> None:
         while True:
             time.sleep(15)
-            if self.proc is None or time.monotonic() - self.last_used < self.s.idle_minutes * 60:
-                continue
-            if self.lock.acquire(blocking=False):
-                try:
-                    if self.proc is not None and time.monotonic() - self.last_used >= self.s.idle_minutes * 60:
-                        self._stop(f"idle for {self.s.idle_minutes:g} minutes")
-                finally:
-                    self.lock.release()
+            self._stop_if_idle()
+
+    def _stop_if_idle(self) -> None:
+        if self.s.idle_minutes <= 0:  # kept running for good
+            return
+        if self.proc is None or time.monotonic() - self.last_used < self.s.idle_minutes * 60:
+            return
+        if self.lock.acquire(blocking=False):
+            try:
+                if self.proc is not None and time.monotonic() - self.last_used >= self.s.idle_minutes * 60:
+                    self._stop(f"idle for {self.s.idle_minutes:g} minutes")
+            finally:
+                self.lock.release()
 
 
 def kill_on_close_job():

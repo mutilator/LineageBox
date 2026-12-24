@@ -117,6 +117,16 @@ def unwatch(con: sqlite3.Connection, cfg: Config, folder: str) -> Config:
     return save(con, cfg, {"folders": [f for f in now.folders if f != folder]})
 
 
+def emptied(con: sqlite3.Connection, cfg: Config, folder: str) -> None:
+    """Someone says that they emptied a watched folder themselves, though it looks as if its disk were away
+    (scan.looks_offline): on a pass that starts at once, the scan takes what is gone from it off the pages."""
+    empty = get(con, scan.EMPTY_KEY, {})
+    if folder not in current(con, cfg).folders or folder not in empty:
+        raise Invalid(f"{folder} isn't a watched folder that looks empty any more: reload the page.")
+    put(con, scan.EMPTY_KEY, empty | {folder: True}, commit=False)
+    put(con, "run_requested", clock.now())
+
+
 def folder_path(cfg: Config, text: str) -> str:
     """A watched folder as stored: relative to the share, '/' separated. People may paste where their PC finds it
     (\\\\nas\\photos\\Scans, see network_paths) or type the part after the share (Scans, or Family/Scans)."""
@@ -266,6 +276,8 @@ def starting_with(con: sqlite3.Connection, prefix: str) -> dict:
 PROBLEM_SERVICES = {"ollama": "Ollama", "whisper": "Whisper", "https": "HTTPS", "ffmpeg": "Videos",
                     "places": "OpenStreetMap", "faces": "Faces", "backup": "Backup"}
 PROBLEM_SERVICES["meaning"] = "Search by meaning"  # its model missing from Ollama (embeddings.py)
+PROBLEM_SERVICES["reading"] = "Reading documents"  # its model missing, or blind (paper_reading.py, photo_backs.py)
+PROBLEM_SERVICES["folders"] = "Reading the photo folders"  # not there, away, or another user's (scan.py)
 PROBLEM_SERVICES["sidecars"] = "Sidecars"  # photo folders it can't write in (sidecars.py); its panel's id
 PROBLEM_SERVICES["address"] = "Free address"  # the free address's service or its certificate (address.py)
 
@@ -603,7 +615,7 @@ def _model(value, cfg: Config) -> str:
     value = str(value).strip()
     if not value or len(value) > 100 or any(c.isspace() for c in value):
         raise Invalid("Give the model's name as Ollama lists it, e.g. qwen3.5:4b.")
-    return value
+    return config.ollama_name(value)
 
 
 def _embed_model(value, cfg: Config) -> str:
@@ -611,7 +623,7 @@ def _embed_model(value, cfg: Config) -> str:
     value = str(value).strip()
     if len(value) > 100 or any(c.isspace() for c in value):
         raise Invalid("Give the model's name as Ollama lists it, e.g. nomic-embed-text, or leave it empty.")
-    return value
+    return config.ollama_name(value)
 
 
 def _introduce_every(value, cfg: Config) -> str:
@@ -626,7 +638,7 @@ def _read_model(value, cfg: Config) -> str:
     value = str(value).strip()
     if len(value) > 100 or any(c.isspace() for c in value):
         raise Invalid("Give the model's name as Ollama lists it, e.g. gemma3:12b, or leave it empty.")
-    return value
+    return config.ollama_name(value)
 
 
 def _ranged(field: str, what: str):

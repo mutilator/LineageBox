@@ -64,7 +64,7 @@
   <h2>{% trans %}Recent photos of your family{% endtrans %}</h2>
   <p class="meta">{% trans %}Photos of you{% endtrans %}{% if kin %} {% trans kin=kin|join(", ") %}and your closest family: {{ kin }}{% endtrans %}{% endif %}.</p>
   {{ by_day(ours, 3) }}
-  {%- if ours_older %}{{ older_button(ours) }}{% endif %}
+  {%- if ours_older %}{{ older_button(ours, ours_older) }}{% endif %}
 </section>
 {% endif %}
 

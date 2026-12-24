@@ -1,12 +1,16 @@
+import dataclasses
 import html
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from lineagebox import events, family, people, search, settings, tours
+from lineagebox import events, family, media, people, search, settings, tours
+from lineagebox.config import Config
 from lineagebox.folders import FolderIndex
 from lineagebox.ingest import ingest
 from lineagebox.scan import scan
@@ -98,6 +102,97 @@ def test_cluster_name_identify_and_search(lib, cfg):
     assert con.execute("SELECT count(*) FROM person").fetchone()[0] == 1
 
 
+@pytest.mark.parametrize("answer", ["name", "not a face", "not them", "beside", "merge"])
+def test_recognition_leaves_what_people_said_while_it_worked(lib, cfg, monkeypatch, answer):
+    """Comparing every unnamed face takes a while: what someone says on the site meanwhile is never written over, and
+    someone merged away meanwhile costs nobody else their name."""
+    from lineagebox import face_ages
+
+    con, app_header = lib, {"X-Requested-With": "lineagebox"}
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    photos = [image(con, rel("Owen", f"o{i}.jpg")) for i in range(6)]
+    owen = people.name_faces(con, [add_face(con, i, like(A)) for i in photos[:3]], "Owen")
+    lucas = people.name_faces(con, [add_face(con, i, like(B), x=0.5) for i in photos[:3]], "Lucas")
+    face, other = add_face(con, photos[4], like(A)), add_face(con, photos[5], like(B))
+    beside = add_face(con, photos[4], unit(RNG.standard_normal(DIM)), x=0.5)
+    jake = people.person_id(con, "Jake")
+    con.commit()
+    births = face_ages.earliest_births
+
+    def meanwhile(c):  # the last thing identify looks up before it writes
+        monkeypatch.setattr(face_ages, "earliest_births", births)
+        url, body = {"name": (f"/api/faces/{face}/name", {"name": "Jake"}),
+                     "not a face": (f"/api/faces/{face}/not-a-face", None),
+                     "not them": (f"/api/faces/{face}/no", {"person_id": owen}),
+                     "beside": (f"/api/faces/{beside}/name", {"name": "Owen"}),
+                     "merge": (f"/api/people/{lucas}/merge", {"into": jake})}[answer]
+        assert client.post(url, json=body, headers=app_header).status_code == 200
+        return births(c)
+
+    monkeypatch.setattr(face_ages, "earliest_births", meanwhile)
+    row = lambda f: tuple(con.execute("SELECT person_id, assigned_by FROM face WHERE id = ?", (f,)).fetchone())
+    recognized = people.identify(con)
+    assert row(face) == {"name": (jake, "user"), "not a face": (None, "not_a_face"), "not them": (None, None),
+                         "beside": (None, None), "merge": (owen, "auto")}[answer]
+    assert row(other) == ((None, None) if answer == "merge" else (lucas, "auto"))
+    assert recognized == 1
+
+
+def test_finding_more_photos_is_the_workers(lib, cfg, monkeypatch):
+    """Find more photos of these people asks the worker, so nobody's pages wait for it: the page says it is under way
+    until it is done, then has itself loaded again."""
+    from lineagebox import faces, worker
+
+    con, app_header = lib, {"X-Requested-With": "lineagebox"}
+    owen = people.name_faces(con, [add_face(con, image(con, rel("Owen", f"o{i}.jpg")), like(A)) for i in range(3)], "Owen")
+    face = add_face(con, image(con, rel("Owen", "o3.jpg")), like(A))
+    con.commit()
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    row = lambda: tuple(con.execute("SELECT person_id, assigned_by FROM face WHERE id = ?", (face,)).fetchone())
+    page = client.get("/people").text
+    assert 'data-api="/api/people/identify"' in page and "data-live" not in page and "3 photos" in page
+    assert client.post("/api/people/identify", headers=app_header).json() == {"reload": True}
+    assert row() == (None, None)  # not in the web app
+    page = client.get("/people").text
+    assert 'data-live="/people/finding"' in page and 'data-api="/api/people/identify"' not in page
+    assert "data-reload-page" not in client.get("/people/finding").text
+    monkeypatch.setattr(worker, "detect", lambda *a, **k: faces.FaceStats())  # without the face models
+    worker.run_once(con, dataclasses.replace(cfg, describe_enabled=False))  # nor Ollama
+    assert row() == (owen, "auto")
+    assert "recognized 1 faces" in con.execute("SELECT group_concat(message) FROM activity").fetchone()[0]
+    assert "data-reload-page" in client.get("/people/finding").text
+    page = client.get("/people").text
+    assert 'data-api="/api/people/identify"' in page and "data-live" not in page and "4 photos" in page
+
+
+def test_faces_are_grouped_as_hdbscan_would_group_them():
+    """_closest_links works out what HDBSCAN goes by, many faces at a time: the groups are the same."""
+    from sklearn.cluster import HDBSCAN
+
+    rng = np.random.default_rng(11)
+    faces = [unit(rng.standard_normal(DIM)) for _ in range(120)]  # strangers, one photo each
+    for size in (4, 5, 9, 30, 90):  # and people, some clearer than others
+        who = unit(rng.standard_normal(DIM))
+        faces += [unit(who + rng.uniform(0.5, 1.4) * unit(rng.standard_normal(DIM))) for _ in range(size)]
+    faces.append(faces[-1])  # the same picture twice
+    X = np.stack(faces)[rng.permutation(len(faces))]
+    links = people._closest_links(X)
+    ours = HDBSCAN(min_cluster_size=4, min_samples=1, metric="precomputed", copy=True).fit_predict(links)
+    theirs = HDBSCAN(min_cluster_size=4, min_samples=2, copy=True).fit_predict(X)
+    assert links.nnz == 2 * (len(X) - 1)
+    groups = lambda labels: {frozenset(np.nonzero(labels == n)[0].tolist()) for n in set(labels.tolist())}
+    assert groups(ours) == groups(theirs) and ours.max() >= 4
+
+
+def test_a_folders_name_is_only_suggested_while_nobody_has_it(lib):
+    con = lib
+    con.execute("""UPDATE folder SET people_hint = '["Élodie"]' WHERE path = 'lib/Owen'""")
+    folders, images = FolderIndex(con), [image(con, rel("Owen", f"o{i}.jpg")) for i in range(4)]
+    assert people.suggest_name(folders, images, people.names_given(con)) == "Élodie"
+    people.name_faces(con, [add_face(con, images[0], like(A))], "Élodie")
+    assert people.suggest_name(folders, images, people.names_given(con)) is None
+
+
 def test_seen_together(lib, cfg):
     """An unnamed face next to someone already named is suggested as the closest person who isn't in that photo."""
     con = lib
@@ -141,6 +236,17 @@ def test_seen_together(lib, cfg):
     people.confirm(con, owen, [], [clear])
     assert people.identify(con) == 0 and row(clear) == (None, None)
     assert "No suggestions" in client.get("/cleanup/faces?show=together").text
+
+    # a page opened before: what became of its faces since counts. One recognized as him meanwhile loses his name with
+    # the no, and one said not to be a face, or named by hand as someone else, stays as it is with the yes
+    since, no_face, by_hand = (add_face(con, lu[4], like(A), x=x) for x in (0, 0.3, 0.6))
+    con.execute("UPDATE face SET person_id = ?, assigned_by = 'auto' WHERE id = ?", (owen, since))
+    con.execute("UPDATE face SET assigned_by = 'not_a_face' WHERE id = ?", (no_face,))
+    con.commit()
+    people.name_faces(con, [by_hand], "Lucas")
+    said = client.post(url, json={"yes": [no_face, by_hand], "no": [since]}, headers=app_header)
+    assert said.json() == {"named": 0} and row(since) == (None, None)
+    assert row(no_face) == (None, "not_a_face") and row(by_hand) == (lucas, "user")
 
     # merging carries over who a face is not
     typo = people.person_id(con, "Owenn")
@@ -248,15 +354,34 @@ def test_people_pages_and_api(lib, cfg):
     people.name_faces(con, [wrong], "Owen")
     assert people.least_typical_first(con, pid)[0]["id"] == wrong
     person = client.get(f"/person/{pid}").text
-    assert f'href="/person/{pid}/faces"' in person and "Named by you" not in person  # checking faces is its own page
+    assert f'href="/person/{pid}/faces"' in person and "Named by hand" not in person  # checking faces is its own page
     faces = client.get(f"/person/{pid}/faces").text
-    named = faces[faces.index("Named by you"):]
+    assert "5 faces named by hand" in person and "5 faces named by hand" in faces  # by anyone in the family, not "you"
+    named = faces[faces.index("Named by hand"):]
     assert re.findall(r'class="face" id="f(\d+)"', named)[0] == str(wrong)
     fid = con.execute("SELECT id FROM face LIMIT 1").fetchone()[0]
     crop = client.get(f"/face/{fid}")
     assert crop.status_code == 200 and crop.headers["content-type"] == "image/jpeg"
     photo = client.get(f"/image/{image(con, rel('Owen', 'o0.jpg'))}").text
     assert f'href="/person/{pid}">Owen</a>' in photo
+
+
+def test_a_faces_picture_asked_for_twice_at_once_is_written_once(lib, cfg, monkeypatch):
+    """Written again while the first is sent, it arrived empty on Windows."""
+    face = add_face(lib, image(lib, rel("Owen", "o0.jpg")), like(A))
+    lib.commit()
+    app, both, written = webapp.create_app(cfg), threading.Barrier(2, timeout=20), []
+    picture_path, save = Config.picture_path, media.atomic_save
+
+    def when_both_ask(self, sha, frame=None):  # each has seen by now that the picture isn't made yet
+        both.wait()
+        return picture_path(self, sha, frame)
+    monkeypatch.setattr(Config, "picture_path", when_both_ask)
+    monkeypatch.setattr(media, "atomic_save", lambda im, path, *a, **k: (written.append(path), save(im, path, *a, **k)))
+    with ThreadPoolExecutor(2) as people_looking:
+        asked = [people_looking.submit(TestClient(app, client=LAN).get, f"/face/{face}") for _ in range(2)]
+        assert [a.result().status_code for a in asked] == [200, 200]
+    assert len(written) == 1 and asked[0].result().content == asked[1].result().content != b""
 
 
 def test_not_them_leaves_the_face_to_name(lib, cfg):
@@ -449,6 +574,39 @@ def test_faces_of_a_video_and_photos_to_finish(lib, cfg):
     page = client.get("/cleanup/faces?show=finish").text
     assert f'id="ff{third}"' in page and ">Cousin?</button>" in page and "data-reload" in page  # a video reloads
     assert 'aria-current="page">Photos to finish' in page
+
+
+@pytest.mark.parametrize("how", ["fix", "not", "no"])
+def test_a_wrong_name_put_right_in_a_video_is_put_right_on_its_other_frames(lib, cfg, how):
+    """Naming a face of a video names those like it on its other frames. When that name was wrong, they don't keep it,
+    unless it was given them by hand or they are like one that was."""
+    con = lib
+    video = image(con, rel("Lucas", "l3.jpg"))
+    con.execute("UPDATE image SET media = 'video' WHERE id = ?", (video,))
+    seen = [unit(A + 0.9 * unit(RNG.standard_normal(DIM))) for _ in range(4)]  # one boy, less alike on each frame
+    boy = [add_face(con, video, e) for e in seen]
+    jake = [add_face(con, video, like(B), x=0.5) for _ in range(2)]  # and Jake himself, on two others
+    con.executemany("UPDATE face SET frame = ? WHERE id = ?", list(enumerate(boy + jake)))
+    con.commit()
+    client, app_header = TestClient(webapp.create_app(cfg), client=LAN), {"X-Requested-With": "lineagebox"}
+    row = lambda f: tuple(con.execute("""SELECT p.name, f.assigned_by FROM face f LEFT JOIN person p
+                                         ON p.id = f.person_id WHERE f.id = ?""", (f,)).fetchone())
+    pid = client.post(f"/api/faces/{jake[0]}/name", json={"name": "Jake"}, headers=app_header).json()["person_id"]
+    con.execute("UPDATE face SET person_id = ?, assigned_by = 'user' WHERE id = ?", (pid, boy[0]))  # a mistake
+    con.commit()
+    people.name_in_videos(con)
+    assert [row(f) for f in boy[1:]] == [("Jake", "auto")] * 3 and row(jake[1]) == ("Jake", "auto")
+    before = [tuple(r) for r in con.execute("SELECT id, person_id, assigned_by FROM face")]
+
+    url, said = {"fix": ("name", {"name": "Lucas"}), "not": ("not", None), "no": ("no", {"person_id": pid})}[how]
+    r = client.post(f"/api/faces/{boy[0]}/{url}", json=said, headers=app_header)
+    assert r.status_code == 200, r.text
+    assert [row(f) for f in jake] == [("Jake", "user"), ("Jake", "auto")]
+    assert [row(f) for f in boy] == ([("Lucas", "user")] + [("Lucas", "auto")] * 3 if how == "fix"
+                                     else [(None, None)] * 4)
+    change = con.execute("SELECT max(id) FROM change_log").fetchone()[0]
+    assert client.post(f"/api/changes/{change}/undo", headers=app_header).status_code == 200
+    assert [tuple(r) for r in con.execute("SELECT id, person_id, assigned_by FROM face")] == before
 
 
 def test_two_faces_on_one_frame_are_never_named_as_one_person(lib):

@@ -1,6 +1,7 @@
 """The start page: memories, the newest photos by the day they were taken (for a member, those of their own family
 first), what others shared, the faces someone in the family asked about, and (for admins) how full the disks are."""
 import json
+import zlib
 from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -62,7 +63,7 @@ def home_page(request: Request, v: access.Viewer, c) -> HTMLResponse:
     today = date.today()
     formers = formers_shown(request)
     kin = kin_of(v, c, formers)
-    ours, ours_older = latest(c, today, kin, FAMILY, FAMILY_MOST) if kin else ([], False)
+    ours, ours_older = latest(c, today, kin, FAMILY, FAMILY_MOST) if kin else ([], "")
     stream, older = latest(c, today, leave_out=[r["id"] for r in ours])
     shown = {r["id"] for r in stream} | {r["id"] for r in ours}
     recent = c.execute(f"""SELECT i.id, i.sha256, i.taken_at, i.taken_at_source, i.media, i.duration FROM image i
@@ -138,11 +139,17 @@ def kin_of(v: access.Viewer, c, formers: bool = True) -> list[int]:
 
 
 def latest(c, today: date, people: list[int] | None = None, about: int = LATEST, most: int = LATEST_MOST,
-           leave_out: list[int] = (), before: date | None = None) -> tuple[list, bool]:
+           leave_out: list[int] = (), before: date | None = None, after: int | None = None) -> tuple[list, str]:
     """The newest photos by the day they were taken (dated to the day, none after today, or before `before`), one of
-    each group of similar shots, in whole days, however long ago; and whether there are older ones. people: only
-    photos someone of them is named in (a face, or added to the photo); leave_out: photos shown already."""
-    where = ""
+    each group of similar shots, in whole days, however long ago; and where older ones go on from, for the button
+    that asks for them (home_family), "" when there are none. A day with more than `most` photos is cut there, and
+    goes on after its last photo shown (after, with that day as `before`). people: only photos someone of them is
+    named in (a face, or added to the photo); leave_out: photos shown already."""
+    where, taken = "", None
+    if after is not None:
+        shown = c.execute("SELECT taken_at FROM image WHERE id = ?", (after,)).fetchone()
+        if shown is not None and before is not None and (shown[0] or "")[:10] == before.isoformat():
+            where, taken, before = " AND (i.taken_at, i.id) < (:taken, :after)", shown[0], before + timedelta(days=1)
     if people is not None:
         where += f" AND {memories.of_people()}"
     if leave_out:
@@ -153,13 +160,18 @@ def latest(c, today: date, people: list[int] | None = None, about: int = LATEST,
                            AND {catalog.VISIBLE} AND {catalog.NOT_PAPER} AND (i.dup_group_id IS NULL OR i.dup_group_id = i.id){where}
                          ORDER BY i.taken_at DESC, i.id DESC LIMIT :most""",
                      {"tomorrow": (before or today + timedelta(days=1)).isoformat(), "people": json.dumps(people or []),
-                      "leave_out": json.dumps(list(leave_out)), "most": most + 1}).fetchall()
+                      "leave_out": json.dumps(list(leave_out)), "most": most + 1, "taken": taken,
+                      "after": after}).fetchall()
     out = []
     for r in rows[:most]:
         if len(out) >= about and r["taken_at"][:10] != out[-1]["taken_at"][:10]:
             break
         out.append(r)
-    return out, len(rows) > len(out)
+    if len(rows) == len(out):
+        return out, ""
+    last, following = out[-1], rows[len(out)]
+    day = last["taken_at"][:10]
+    return out, f"before={day}" + (f"&after={last['id']}" if following["taken_at"][:10] == day else "")
 
 
 def not_by_day(c, person_id: int, today: date, most: int = MORE_MOST) -> tuple[list, int]:
@@ -176,11 +188,11 @@ def not_by_day(c, person_id: int, today: date, most: int = MORE_MOST) -> tuple[l
     return rows, c.execute(f"SELECT count(*) FROM image i WHERE {where}", args).fetchone()[0]
 
 
-def by_day(rows, today: date, month: tuple[int, int] | None = None) -> list[dict]:
+def by_day(rows, today: date, month: tuple[int, int] | None = None, above: date | None = None) -> list[dict]:
     """Photos in date order, newest first, by the day they were taken: each day's label (Yesterday, Tuesday, then
     'Sat, Oct 31'), a month's name before the first day of each month past the last week, and its photos with their
     shape (ratio: width over height), which the page sets them side by side by. month: (year, month) of the photos
-    just above these, whose name is shown already."""
+    just above these, whose name is shown already; above: their day, when these go on with it (its label is None)."""
     out = []
     for r in rows:
         try:
@@ -196,7 +208,7 @@ def by_day(rows, today: date, month: tuple[int, int] | None = None) -> list[dict
                 if (day.year, day.month) != month:
                     month = (day.year, day.month)
                     heading = f"{day:%B}" + ("" if day.year == today.year else f" {day.year}")
-            out.append({"day": day, "label": label, "month": heading, "photos": []})
+            out.append({"day": day, "label": None if day == above else label, "month": heading, "photos": []})
         w, h = r["width"], r["height"]
         ratio = round(min(2.5, max(0.4, w / h)), 3) if w and h else 1.0  # panoramas and slivers kept in bounds
         out[-1]["photos"].append({**dict(r), "ratio": ratio})
@@ -204,17 +216,18 @@ def by_day(rows, today: date, month: tuple[int, int] | None = None) -> list[dict
 
 
 @router.get("/home/family", response_class=HTMLResponse)
-def home_family(request: Request, before: date, month: str = "", person: int | None = None, v=Depends(viewer),
-                c=Depends(con)):
+def home_family(request: Request, before: date, month: str = "", person: int | None = None,
+                after: int | None = None, v=Depends(viewer), c=Depends(con)):
     """The next older photos of a member's family on Home (Show older photos), back to the first; or of one person
-    (their Home, /home/person)."""
+    (their Home, /home/person). after: the last photo shown of a day with too many for one go, which these go on with."""
     if person is not None:
         people_or_404(c, person)
     kin = [person] if person is not None else kin_of(v, c, formers_shown(request))
-    ours, older = latest(c, date.today(), kin, FAMILY_MORE, FAMILY_MOST, before=before) if kin else ([], False)
-    shown = tuple(int(x) for x in month.split("-")[:2]) if month[:4].isdecimal() and month[5:7].isdecimal() else None
-    return page(request, "_home_days.html", part=True, days=by_day(ours, date.today(), shown), older=older,
-                person=person)
+    ours, older = (latest(c, date.today(), kin, FAMILY_MORE, FAMILY_MOST, before=before, after=after) if kin
+                   else ([], ""))
+    shown = (int(month[:4]), int(month[5:7])) if month[:4].isdecimal() and month[5:7].isdecimal() else None
+    return page(request, "_home_days.html", part=True, older=older, person=person,
+                days=by_day(ours, date.today(), shown, before if after is not None else None))
 
 
 @router.get("/home/person/{person_id}", response_class=HTMLResponse)
@@ -268,10 +281,11 @@ def kept_memories(s: Site, v: access.Viewer, c, formers: bool) -> list[dict]:
     or they see new photos (at most every REMAKE_AFTER). Then new ones are made on the thread for what can wait
     (Site.later) and the kept ones are shown meanwhile: the next Home has the new ones, and nobody waits. They are
     made while the viewer waits only the first time, when they see fewer photos than before (a photo hidden, a share
-    ended), or when they are someone else in the tree, so that nothing they no longer see stays on their Home."""
+    ended) or other people, or when they are someone else in the tree, so that nothing and nobody they no longer see
+    stays on their Home."""
     seen = seen_photos(v, c)
     found = memories.kept(c, v.account_id, formers)
-    if found is None or seen[0] < found["photos"][0] or seen[2] != found["photos"][2]:
+    if found is None or seen[0] < found["photos"][0] or seen[2:] != found["photos"][2:]:
         cards = memory_cards(s, v, c, date.today(), formers)
         with s.own_con() as w:
             memories.keep(w, v.account_id, formers, clock.now(), seen, cards)
@@ -298,10 +312,11 @@ def _remake(s: Site, v: access.Viewer, formers: bool) -> None:
 
 def seen_photos(v: access.Viewer, c) -> list[int]:
     """[how many photos, the newest one's id, who they are in the tree]: what the viewer's memories are made from,
-    which tells kept_memories when photos were added or taken away. A member's from what they see; an admin's from
-    every photo, as cheaply as can be (a photo that went is left out when its memory is shown)."""
+    which tells kept_memories when photos were added or taken away. A member's from what they see, with a number that
+    stands for the people they see; an admin's from every photo, as cheaply as can be (a photo that went is left out
+    when its memory is shown)."""
     if v.limited:
-        return [len(v.images), max(v.images, default=0), v.me or 0]
+        return [len(v.images), max(v.images, default=0), v.me or 0, zlib.crc32(json.dumps(sorted(v.people)).encode())]
     return [*c.execute("SELECT count(*), coalesce(max(id), 0) FROM main.image").fetchone(), v.me or 0]
 
 

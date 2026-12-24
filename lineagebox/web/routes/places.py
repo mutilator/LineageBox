@@ -80,7 +80,7 @@ def map_api(year: int | None = None, first: int | None = Query(None, alias="from
 @router.post("/api/places/fix", dependencies=[Depends(from_app)])
 def fix_place(body: PlaceBody, c=Depends(con), s: Site = Depends(site)):
     try:
-        on_map = places.fix(c, s.cfg, body.name, body.query)
+        on_map = places.fix(c, s.shared_cfg(), body.name, body.query)
     except places.Problem as e:
         raise HTTPException(400, str(e)) from None
     c.commit()

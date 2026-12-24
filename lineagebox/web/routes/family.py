@@ -21,9 +21,12 @@ ACCESS = {
 @router.post("/api/family/unlink", dependencies=[Depends(from_app)])
 def unlink(body: UnlinkBody, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
     people_or_404(c, body.a, body.b)
-    with changes.tracking(w, v, "family", f"Took off a family link ({body.kind})", family_spec(v, body.a, body.b)):
+    a, b = catalog.person(c, body.a)["name"], catalog.person(c, body.b)["name"]
+    done = "Took off " + {"parent": f"{b} as {a}'s parent", "sibling": f"{a} and {b} as brother or sister",
+                          "partner": f"{a} and {b} as a couple"}.get(body.kind, f"{a} as {b}'s {body.what}")
+    with changes.tracking(w, v, "family", done, family_spec(v, body.a, body.b)) as kept:
         family.unlink(w, body.kind, body.a, body.b, body.what)
-    return {}
+    return {"message": f"{done}.", "undo": kept.id}
 
 
 @router.post("/api/family/link", dependencies=[Depends(from_app)])
@@ -32,10 +35,10 @@ def link_ids(body: UnlinkBody, v=Depends(viewer), c=Depends(con), w=Depends(writ
     if catalog.person(c, body.a) is None or catalog.person(c, body.b) is None:
         raise HTTPException(404, "No such person")
     names = (catalog.person(c, body.b)["name"], catalog.person(c, body.a)["name"])
-    with changes.tracking(w, v, "family", f"Linked {names[0]} as {names[1]}'s {body.what}",
-                          family_spec(v, body.a, body.b)):
+    done = f"Linked {names[0]} as {names[1]}'s {body.what}"
+    with changes.tracking(w, v, "family", done, family_spec(v, body.a, body.b)) as kept:
         family.link(w, body.a, body.what, body.b, shown=seen_people(v))
-    return {}
+    return {"message": f"{done}.", "undo": kept.id}
 
 
 @router.post("/api/family/checks/ok", dependencies=[Depends(from_app)])
@@ -48,9 +51,12 @@ def family_check_ok(body: CheckBody, c=Depends(con)):
 @router.post("/api/family/current", dependencies=[Depends(from_app)])
 def set_current_partner(body: UnlinkBody, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
     people_or_404(c, body.a, body.b)
-    with changes.tracking(w, v, "family", "Changed whether partners are together", family_spec(v, body.a, body.b)):
-        family.set_current(w, body.a, body.b, body.what == "current", seen_people(v))
-    return {}
+    current = body.what == "current"
+    done = (f"Said {catalog.person(c, body.a)['name']} and {catalog.person(c, body.b)['name']} are "
+            f"{'partners' if current else 'former partners'}")
+    with changes.tracking(w, v, "family", done, family_spec(v, body.a, body.b)) as kept:
+        family.set_current(w, body.a, body.b, current, seen_people(v))
+    return {"message": f"{done}.", "undo": kept.id}
 
 
 @router.post("/api/family/me", dependencies=[Depends(from_app)])

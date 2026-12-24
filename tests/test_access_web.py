@@ -152,6 +152,11 @@ def test_nobody_gets_in_without_signing_in(site, cfg, con):
         for url in ("/api/people/names", f"/t/{sha}", f"/face/{site['faces']['cora_bart.jpg'][0]}", "/api/map"):
             assert c.get(url).status_code == 401, url
         assert c.post("/api/images/1/tags", json={"tag": "x"}, headers=APP).status_code == 401
+        # a part of a page the script asks for (the session ended while the page was open): told so, never the sign-in
+        # page, which would be put into the page
+        for url in ("/people/name/next", "/home/family", "/status/live", "/tags?q=car", "/people"):
+            r = c.get(url, headers=APP)
+            assert (r.status_code, r.json()) == (401, {"detail": "Sign in first."}), url
         assert c.get("/healthz").text == "ok"
         page = c.get("/signin")
         assert page.status_code == 200 and "Sign in" in page.text and "<nav>" not in page.text
@@ -483,6 +488,27 @@ def _snapshot(con):
     return {t: [tuple(r) for r in rows] for t, rows in out.items()}
 
 
+def test_the_words_on_a_hidden_back_of_a_print(site, cfg, con):
+    """What is written on the back of a print shows on its front's page, unless an admin hid the back from the family:
+    by itself, or by its folder. A back a member merely isn't shown isn't linked, but its words are the front's."""
+    front, back = site["photos"]["cora_bart.jpg"], site["photos"]["zed.jpg"]
+    words = "Bart and Cora at the lake"
+    con.execute("INSERT INTO photo_back(front_id, back_id, found_at) VALUES (?, ?, '2026-01-01')", (front, back))
+    con.execute("""INSERT INTO back_reading(image_id, model, version, read_at, paper, box, handwritten, more)
+                   VALUES (?, 'm', 1, '2026-01-01', 0.95, '[0, 0, 1, 1]', ?, 1)""", (back, words))
+    con.commit()
+    sam, cora = signed_in(cfg, con, site["who"]["Sam"]), signed_in(cfg, con, site["who"]["Cora"])
+    page = cora.get(f"/image/{front}").text
+    assert words in page and f'href="/image/{back}"' not in page
+    assert sam.post(f"/api/images/{back}/hidden", json={"hidden": True}, headers=APP).status_code == 200
+    assert words not in cora.get(f"/image/{front}").text and words in sam.get(f"/image/{front}").text
+    con.execute("INSERT INTO upload(image_id, account_id, uploaded_at) VALUES (?, ?, '2026-01-01')",
+                (back, site["who"]["Cora"]["id"]))
+    con.commit()
+    cora = signed_in(cfg, con, site["who"]["Cora"])
+    assert words in cora.get(f"/image/{front}").text  # hers: what members upload they see, hidden or not
+
+
 def test_the_write_sweep(swept, cfg, con):
     """Every change a member can ask for, about things outside their part of the family: refused, and nothing in
     the catalog changes."""
@@ -775,7 +801,7 @@ def test_the_crawler(site, cfg, con):
         for name in hidden["names"]:
             if not (name == "Hank" and url.startswith(f"/image/{hank_sam}")):
                 assert not re.search(rf"\b{name}\b", text), (url, name)
-        for link in re.findall(r'(?:href|src|data-later|data-live|data-double)="(/[^"#]*)"', text):
+        for link in re.findall(r'(?:href|src|data-later|data-live|data-live-clip|data-double)="(/[^"#]*)"', text):
             todo.append(link.replace("&amp;", "&"))
     assert len(seen) > 40
     assert not {u for u in seen if c.get(u).status_code == 404 and not u.startswith(("/t/", "/p/", "/face/"))} - {

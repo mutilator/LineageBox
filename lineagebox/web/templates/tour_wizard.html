@@ -12,9 +12,9 @@
   {%- if type %}<input type="hidden" name="type" value="{{ type.id }}">{% endif %}
   {%- if "person" in asked %}
   <fieldset><legend>{% trans %}Whose photos?{% endtrans %}</legend>
-    <select name="person" required>
+    <select name="person" required aria-label="{{ _('Person') }}">
       <option value="">{% trans %}Pick someone{% endtrans %}</option>
-      {%- for p in people %}<option value="{{ p.id }}"{% if p.id in spec.who.person_ids %} selected{% endif %}>{% trans name=p.name, photos=p.photos|number %}{{ name }} ({{ photos }} photos){% endtrans %}</option>{% endfor %}
+      {%- for p in people %}<option value="{{ p.id }}"{% if p.id in spec.who.person_ids %} selected{% endif %}>{% trans count=p.photos, name=p.name, photos=p.photos|number %}{{ name }} ({{ photos }} photo){% pluralize %}{{ name }} ({{ photos }} photos){% endtrans %}</option>{% endfor %}
     </select>
   </fieldset>
   {%- endif %}
@@ -29,7 +29,7 @@
   {%- if "relation" in asked %}
   <fieldset><legend>{% trans %}Which people?{% endtrans %}</legend>
     {%- if relations %}
-    <select name="relation" required>
+    <select name="relation" required aria-label="{{ _('Relationship') }}">
       <option value="">{% trans %}Pick a relationship{% endtrans %}</option>
       {%- for key, name, n in relations %}<option value="{{ key }}"{% if key == spec.who.relation %} selected{% endif %}>{{ name }} ({{ n }})</option>{% endfor %}
     </select>
@@ -47,7 +47,7 @@
   {%- endif %}
   {%- if "year" in asked %}
   <fieldset><legend>{% trans %}Which year?{% endtrans %}</legend>
-    <select name="year" required>
+    <select name="year" required aria-label="{{ _('Year') }}">
       <option value="">{% trans %}Pick a year{% endtrans %}</option>
       {%- for y in years %}<option value="{{ y }}"{% if y == spec.when.year %} selected{% endif %}>{{ y }}</option>{% endfor %}
     </select>

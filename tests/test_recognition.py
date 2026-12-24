@@ -21,6 +21,8 @@ ZOO = rel("2012", "Zoo")
     ("Img_20160811_182239", (2016, 8, 11)),
     ("Amy & Tom Wedding 9.21.13", (2013, 9, 21)),
     ("Graduation 5.6.98", (1998, 5, 6)),
+    ("Church picnic 6.31.15", None),  # no such day: what the name means is left to the AI
+    ("2015-02-29", None),
     ("Easter13", None),
     ("100NIKON", None),
     ("2012", None),
@@ -65,6 +67,27 @@ def test_file_time_dates_yield_to_folder_dates(con, cfg, library):
     assert tuple(con.execute("SELECT taken_at, taken_at_source FROM image WHERE id = ?", (png["id"],)).fetchone()) \
         == ("2009-06-01T00:00:00", "folder")
     assert con.execute("SELECT taken_at_source FROM image WHERE id = ?", (zoo,)).fetchone()[0] == "exif"
+
+
+@pytest.mark.parametrize("parent, child, dated", [
+    (dict(year=2012, month=10, day=31), dict(month=11), "2012-11-01"),  # "2012-10-31/November": not November 31
+    (dict(year=2012, month=10, day=30), dict(month=11), "2012-11-01"),  # nor its 30th, which nothing says
+    (dict(year=2012, month=2, day=29), dict(year=2013), "2013-02-01"),
+    (dict(year=2015, month=6, day=31), dict(), "2015-06-01"),  # kept so before such days were left out
+    (dict(year=2015, month=13), dict(), "2015-01-01"),
+    (dict(year=2012, month=5, day=25), dict(month=5), "2012-05-25"),
+])
+def test_folders_never_make_up_a_day_there_never_was(con, parent, child, dated):
+    from lineagebox.folders import date_from_folders
+    _image(con, 1, 0, source="mtime")
+    con.execute("INSERT INTO folder(id, path, name, parent_id, kind) VALUES (2, 'a', 'a', 1, 'date')")
+    con.execute("INSERT INTO folder(id, path, name, parent_id, kind) VALUES (3, 'a/b', 'b', 2, 'event')")
+    con.execute("UPDATE file SET folder_id = 3")
+    _set_folder(con, "a", **parent)
+    if child:
+        _set_folder(con, "a/b", **child)
+    assert date_from_folders(con) == 1
+    assert con.execute("SELECT taken_at FROM image").fetchone()[0] == f"{dated}T00:00:00"
 
 
 def _image(con, id_, phash, day="2012-06-03", source="exif", pixels=100, removed=False):

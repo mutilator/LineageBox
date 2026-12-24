@@ -5,8 +5,9 @@ details, two people merged or someone removed, something shared or no longer sha
 touch as they were before and after, whoever made it: a family member, an admin, or anyone at home without family
 accounts. Undoing it puts the "before" rows back, but only while those rows are still as the change left them: a change
 made over it since is never overwritten (the undo says so instead). What the worker does in the meantime (grouping and
-recognizing unnamed faces) doesn't count as a change over it. Rows a change added are found as the ids above the
-largest one before it, so someone who already existed is never taken for someone new.
+recognizing faces, reading a paper's pages and summing it up, writing a print's date into its file) doesn't count as a
+change over it, and is done again where it followed from what is undone. Rows a change added are found as the ids above
+the largest one before it, so someone who already existed is never taken for someone new.
 
 A family change that lets an account see someone it couldn't before (a false link can: marking a brother's wife as
 your mother makes her parents your grandparents) is still made at once, by design, and marked on the list with
@@ -17,7 +18,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 
-from lineagebox import access, errors, family, search
+from lineagebox import access, dates, errors, family, search
 from lineagebox.folders import FolderIndex, reflow
 
 KEYS = {"face": ("id",), "image": ("id",), "image_tag": ("image_id", "tag_id"), "tag": ("id",),
@@ -35,8 +36,10 @@ KEYS = {"face": ("id",), "image": ("id",), "image_tag": ("image_id", "tag_id"), 
 COLUMNS = {"face": "id, image_id, person_id, assigned_by, assign_score, assign_lead, cluster_id, named_by",
            "image": ("id, taken_at, taken_at_source, date_text, date_from, date_to, auto_taken_at, auto_taken_at_source, "
                      "camera_taken_at, hidden, page_of"),
+           # when its clock was set right again is noticed by the worker, from a photo read since
+           "camera_clock": "id, camera, first, last, pins, made_at, account_id",
            "account": "id, person_id", "tour": "id, spec", "tour_type": "id, spec",
-           "folder": "id, kind, place, place_type, event, people_hint, year, month, day, source"}
+           "folder": "id, kind, place, place_type, event, people_hint, year, month, day, source, hidden"}
 UPDATE_ONLY = {"face", "image", "account", "tour", "tour_type", "folder"}  # never added or deleted by a change
 # rows that others point to come back first and go last
 ORDER = ["person", "tag", "partner", "event", "document", "citation", "source", "source_citation", "tree_media",
@@ -70,7 +73,10 @@ COLUMNS["paper_page"] = "paper_id, n, image_id, text, text_source, unsure, blank
 ORDER.insert(ORDER.index("document") + 1, "paper_page")
 ORDER += ["paper_check", "paper_person"]
 PAPER_READ = {"text", "text_source", "unsure", "blank"}  # what the worker writes on a page it reads
-PAPER_CARD = {"kind", "title", "written", "written_from", "written_to", "sender", "recipient", "language"}
+# and what it writes of a paper it sums up (paper_cards.keep): the first of these always, the others only while no person
+# has said what the paper is
+PAPER_CARD = {"places", "card_model", "card_version", "card_at", "unreadable"}
+PAPER_SAID = {"kind", "title", "written", "written_from", "written_to", "sender", "recipient", "language", "summary"}
 # The AI's words that mean another tag now (tags renamed, merged or taken off every photo: tagging.rename): after the
 # tags they point at
 KEYS["tag_alias"] = ("name",)
@@ -78,6 +84,13 @@ ORDER.insert(ORDER.index("tag") + 1, "tag_alias")
 # Photos a family member suggested for removal (removal.py)
 KEYS["removal_suggestion"] = ("image_id", "account_id")
 ORDER.append("removal_suggestion")
+# the tables whose rows are numbered as they come: one a change added has a number above the largest before it
+NUMBERED = ("person", "tag", "event", "person_name", "citation", "share", "comment", "source", "source_citation",
+            "tree_media", "story", "album", "camera_clock")
+# rows that needn't keep what they point at from going: the faces recognized as someone (see _unrecognize; one a person
+# named does keep it, by the catalog's own rules), who they are not, what an album passes on (worked out again), and the
+# photos of a tag (it stays while one has it: _tag_in_use)
+FOLLOWS = {"face", "face_not_person", "album_passed", "image_tag", "tag_alias"}
 FAMILY ={"parent", "sibling", "partner", "relation", "person"}
 # A face's group and score are the worker's, and so is its recognizing an unnamed face: neither keeps a change from
 # being undone. A name given by a person, or a face set aside by one, does.
@@ -88,6 +101,7 @@ OWN_UNDO_MINUTES = 30  # how long the Undo beside a change works for the member 
 # be undone. What is kept to undo a big change (a merge, a camera's dates) can be megabytes, and the list would only
 # grow.
 KEPT_DAYS = 90
+UNDONE_KEY = "undone"  # settings: the change undone last (last_undone)
 
 
 def prune(con: sqlite3.Connection) -> int:
@@ -96,6 +110,14 @@ def prune(con: sqlite3.Connection) -> int:
     n = con.execute("DELETE FROM main.change_log WHERE at < ?", (cut,)).rowcount
     con.commit()
     return n
+
+
+def last_undone(con: sqlite3.Connection) -> str | None:
+    """Which change was undone last. What pages keep a while and take the answers given since out of (who a face may
+    be, the groups left to name) lacks what an Undo brings back: it is kept under this (Site.keep's mark), and worked
+    out again once another is undone, here or by an app."""
+    row = con.execute("SELECT value FROM main.settings WHERE key = ?", (UNDONE_KEY,)).fetchone()
+    return row[0] if row else None
 
 
 def newest(con: sqlite3.Connection, table: str) -> int:
@@ -141,8 +163,7 @@ def tracking(con: sqlite3.Connection, viewer: access.Viewer, kind: str, summary:
     inside the with block, on con (a connection that sees everything). Only a member's changes are checked for whom
     they let see more of the family: an admin's are theirs to make."""
     kept = Kept()
-    newest_before = {t: newest(con, t) for t in ("person", "tag", "event", "person_name", "citation", "share",
-                                                 "comment", "source", "source_citation", "story")}
+    newest_before = {t: newest(con, t) for t in NUMBERED}
     picked = specs(newest_before)
     before = capture(con, picked)
     people_before = _accounts_people(con) if viewer.limited and FAMILY & {t for t, _, _ in picked} else None
@@ -152,6 +173,11 @@ def tracking(con: sqlite3.Connection, viewer: access.Viewer, kind: str, summary:
     for table, rows in before.items():  # still there, though specs() no longer picks it (a source a removed person
         # was cited by, cited by others too): kept as it is now, or the undo would take it for one the change deleted
         after.setdefault(table, {}).update(_rows(con, table, [k for k in rows if k not in after.get(table, {})]))
+    for table in NUMBERED:  # and those it only picks now (the source others cite too, cited for one more) were there
+        # before: not rows the change added, which the undo would take away from everyone
+        for key in [k for k in after.get(table, {})
+                    if k not in before.get(table, {}) and json.loads(k)[0] <= newest_before[table]]:
+            del after[table][key]
     for table in set(before) | set(after):  # only what the change altered: the rest needn't stay as it was to undo it
         was, now = before.setdefault(table, {}), after.setdefault(table, {})
         for key in [k for k in was if was[k] == now.get(k)]:
@@ -188,32 +214,47 @@ def undo(con: sqlite3.Connection, change_id: int) -> str:
         raise Conflict("Already undone.")
     saved = json.loads(row["undo"])
     before, after = saved["before"], saved["after"]
+    _only_its_part(con, before, after)
     tables = [t for t in ORDER if t in before or t in after]
+    since: dict[str, dict] = {}  # the rows as they are now
     for table in tables:
         keys = set(before.get(table, {})) | set(after.get(table, {}))
         now, then = _rows(con, table, keys), after.get(table, {})
+        since[table] = now
         if not all(_unchanged(table, _as_kept(now.get(k), then.get(k)), then.get(k)) for k in keys):
             raise Conflict(f"“{row['summary']}” was changed again since, so it was left as it is.")
+    if _summed_up_by_hand(con, change_id, after.get("document", {}), since.get("document", {})):
+        raise Conflict(f"“{row['summary']}” was changed again since, so it was left as it is.")
+    used = Conflict(f"“{row['summary']}” can't be undone: what it added is used elsewhere since, so it was left as it "
+                    f"is.")
+    if _used_since(con, before, after):
+        raise used
     touched_images = set()
     try:
         for table in tables:  # back first: what others point to
             for key, values in before.get(table, {}).items():
-                if key not in after.get(table, {}):
+                now = since[table].get(key)
+                if now is None:
                     _insert(con, table, values)
-                elif after[table][key] != values or table == "face":  # the worker may have regrouped it since
+                elif _as_kept(now, values) != values:
                     _update(con, table, values)
                 touched_images.add(values.get("image_id") if table != "image" else values["id"])
         for table in reversed(tables):  # gone last
             for key, values in after.get(table, {}).items():
                 if key not in before.get(table, {}) and table not in UPDATE_ONLY:
+                    if table == "person":  # the faces the worker has recognized as them since go back to nobody's
+                        touched_images |= _unrecognize(con, values["id"])
+                    if table == "tag" and _tag_in_use(con, values["id"]):
+                        continue  # given to other photos since: it comes off this change's, and stays on those
                     con.execute(f"DELETE FROM main.{table} WHERE {_where(table)}", json.loads(key))
                 touched_images.add(values.get("image_id") if table != "image" else values["id"])
     except sqlite3.IntegrityError:  # someone it added is used by something the change didn't record
         con.rollback()
-        raise Conflict(f"“{row['summary']}” can't be undone: what it added is used elsewhere since, so it was left "
-                       f"as it is.") from None
+        raise used from None
+    _work_again(con, row["at"], before, after, since)
     con.execute("UPDATE main.change_log SET undone_at = ? WHERE id = ?",
                 (datetime.now().isoformat(timespec="seconds"), change_id))
+    con.execute("INSERT OR REPLACE INTO main.settings(key, value) VALUES (?, ?)", (UNDONE_KEY, str(change_id)))
     con.commit()
 
     def renamed(table: str) -> str:
@@ -232,21 +273,100 @@ def undo(con: sqlite3.Connection, change_id: int) -> str:
     if (tags := renamed("tag")) != "[]":  # a tag's name put back: the photos with it are found by it again
         touched_images |= {r[0] for r in con.execute("""SELECT image_id FROM main.image_tag WHERE tag_id IN
                                                         (SELECT value FROM json_each(?))""", (tags,))}
-    for folder_id in sorted({v["id"] for v in before.get("folder", {}).values()}):  # what a folder means, put back
-        reflow(con, folder_id)
+    for key, was in sorted(before.get("folder", {}).items()):  # what a folder means, put back (not when it was hidden)
+        if _but(was, {"hidden"}) != _but(after["folder"][key], {"hidden"}):
+            reflow(con, was["id"])
     from lineagebox import camera_clock  # a camera's move undone: its photos read since the move go back too
     for camera in sorted({v["camera"] for side in (before, after) for v in side.get("camera_clock", {}).values()}):
         camera_clock.redate(con, camera)
-    # the family's words on a copy are found on the photo of its group that search shows (search.index_group)
-    words = {v.get("image_id") for t in ("comment", "story", "document") for side in (before, after)
-             for v in side.get(t, {}).values()}
     folders = FolderIndex(con)
-    for n, image_id in enumerate(sorted(i for i in touched_images if i), 1):
-        (search.index_group if image_id in words else search.index_image)(con, image_id, folders)
+    for n, image_id in enumerate(search.with_copies(con, (i for i in touched_images if i)), 1):
+        search.index_image(con, image_id, folders)
         if n % search.COMMIT_EVERY == 0:  # a big merge's photos: the web app doesn't wait for all of them at once
             con.commit()
     con.commit()
     return row["summary"]
+
+
+def _summed_up_by_hand(con: sqlite3.Connection, change_id: int, then: dict, now: dict) -> bool:
+    """Whether a person gave one of the change's papers its summary since. The AI writes one where there is none, so
+    the paper's row alone doesn't say whose it is; what people did since (and hasn't been undone) does."""
+    for key, values in then.items():
+        if (now.get(key) or {}).get("summary") == values.get("summary") or values.get("source") != "user":
+            continue
+        said = [f"$.{side}.document.\"{key}\".summary" for side in ("before", "after")]
+        if con.execute("""SELECT 1 FROM main.change_log WHERE id > ? AND undone_at IS NULL AND kind = 'documents'
+                          AND json_extract(undo, ?) IS NOT json_extract(undo, ?)""", (change_id, *said)).fetchone():
+            return True
+    return False
+
+
+def _used_since(con: sqlite3.Connection, before: dict, after: dict) -> bool:
+    """Whether what the change added (someone, a couple, a life event, an album, a paper...) has been given something by
+    a person since: a birthday, a story, more photos, a page. The catalog would delete that with it (ON DELETE)."""
+    for table in after:
+        made = [json.loads(k) for k in after[table] if k not in before.get(table, {})]
+        if not made or table in UPDATE_ONLY:
+            continue
+        for child, columns in _pointing_at(con, table):
+            if child in FOLLOWS:
+                continue
+            for key in made:
+                found = capture(con, [(child, " AND ".join(f"{c} = ?" for c in columns), tuple(key))])[child]
+                if any(k not in after.get(child, {}) and not _unchanged(child, row, None) for k, row in found.items()):
+                    return True
+    return False
+
+
+def _pointing_at(con: sqlite3.Connection, table: str) -> list[tuple[str, list[str]]]:
+    """The tables of what people do that point at this one: (table, its columns, in the order of KEYS[table])."""
+    found = []
+    for child in KEYS:
+        ways: dict[int, dict[str, str]] = {}
+        for r in con.execute(f"PRAGMA main.foreign_key_list({child})"):
+            if r["table"] == table:
+                ways.setdefault(r["id"], {})[r["to"] or KEYS[table][r["seq"]]] = r["from"]
+        found += [(child, [way[k] for k in KEYS[table]]) for way in ways.values()]
+    return found
+
+
+def _tag_in_use(con: sqlite3.Connection, tag_id: int) -> bool:
+    return con.execute("""SELECT 1 FROM main.image_tag WHERE tag_id = :t
+                          UNION ALL SELECT 1 FROM main.tag_alias WHERE tag_id = :t""", {"t": tag_id}).fetchone() is not None
+
+
+def _unrecognize(con: sqlite3.Connection, person_id: int) -> set[int]:
+    """Take someone's name off the faces the worker recognized as them (never one a person named). Returns the
+    photos those are in."""
+    theirs = [r[0] for r in con.execute("""SELECT image_id FROM main.face WHERE person_id = ?
+                                           AND assigned_by = 'auto'""", (person_id,))]
+    con.execute("""UPDATE main.face SET person_id = NULL, assigned_by = NULL, assign_score = NULL, assign_lead = NULL,
+                          cluster_id = NULL, named_by = NULL WHERE person_id = ? AND assigned_by = 'auto'""", (person_id,))
+    return set(theirs)
+
+
+def _work_again(con: sqlite3.Connection, at: str, before: dict, after: dict, since: dict) -> None:
+    """Have the worker do again what it did from what is undone. A paper it summed up since is summed up again (the
+    people it linked from words that are gone, too). A print whose date it wrote into its file since gets the date it
+    has again written there. at: when the change was made."""
+    then, now = after.get("document", {}), since.get("document", {})
+    papers = {json.loads(k)[0] for table in ("document", "paper_page") for k in before.get(table, {})}
+    for paper_id in papers:
+        key = json.dumps([paper_id])
+        card = con.execute("SELECT card_at, card_model FROM main.document WHERE image_id = ?", (paper_id,)).fetchone()
+        if key in now and key in then:
+            again = now[key]["card_at"] != then[key].get("card_at") and now[key]["card_model"] != "family"
+        else:  # its row is none of the change's: its card may still be of the words undone
+            again = key not in before.get("document", {}) and card is not None and card["card_model"] != "family" \
+                and (card["card_at"] or "") >= at
+        if again:
+            con.execute("UPDATE main.document SET card_at = NULL WHERE image_id = ?", (paper_id,))
+    for key, was in after.get("photo_back", {}).items():
+        if since["photo_back"][key]["to_write"] != was["to_write"]:
+            front = con.execute("SELECT taken_at, taken_at_source, date_text FROM main.image WHERE id = ?",
+                                (was["front_id"],)).fetchone()
+            con.execute("UPDATE main.photo_back SET to_write = ? WHERE front_id = ?",
+                        (dates.box_text(*front) or None, was["front_id"]))
 
 
 def undo_since(con: sqlite3.Connection, account_id: int, since_id: int) -> tuple[int, list[str]]:
@@ -260,6 +380,18 @@ def undo_since(con: sqlite3.Connection, account_id: int, since_id: int) -> tuple
         except Conflict as e:
             skipped.append(str(e))
     return done, skipped
+
+
+def albums_in(con: sqlite3.Connection, change_ids: list[int]) -> set[int]:
+    """The albums these changes touched: what is in them, or whom they are shared with. Once undone, what each passes
+    on to those it is shared with is worked out again (routes/albums.py, remember_undone)."""
+    found = set()
+    for (saved,) in con.execute("SELECT undo FROM main.change_log WHERE id IN (SELECT value FROM json_each(?))",
+                                (json.dumps(change_ids),)):
+        for side in json.loads(saved or "{}").values():
+            found |= {row["id"] for row in side.get("album", {}).values()}
+            found |= {row.get("album_id") for t in ("album_photo", "share") for row in side.get(t, {}).values()}
+    return found - {None}
 
 
 def recent(con: sqlite3.Connection, limit: int = 300, members_only: bool = False) -> list[dict]:
@@ -298,21 +430,52 @@ def _unchanged(table: str, now: dict | None, then: dict | None) -> bool:
     and score, or a recognized name on a face that no person had named or set aside then, nor since."""
     if now == then:
         return True
+    if table == "paper_person":  # the AI's links are made again with each card (paper_cards.py); a person's stay
+        return all(r is None or r["state"] in ("auto", "suggested") for r in (now, then))
     if now is None or then is None:
         return False
     if table == "paper_page":  # read by the worker since, where no person had written its words then, nor since
         return ("user" not in (now["text_source"], then["text_source"])
                 and {k: v for k, v in now.items() if k not in PAPER_READ}
                 == {k: v for k, v in then.items() if k not in PAPER_READ})
-    if table == "document":  # what the AI said it is, where no person had said so
-        return (now.get("source") == then.get("source") == "auto"
-                and {k: v for k, v in now.items() if k not in PAPER_CARD}
-                == {k: v for k, v in then.items() if k not in PAPER_CARD})
+    if table == "document":  # the AI's card (paper_cards.py), but not one the family wrote since
+        if now.get("card_model") == "family" and then.get("card_model") != "family":
+            return False
+        cards = PAPER_CARD | (PAPER_SAID if then.get("source") == "auto" else set())
+        if then.get("summary") is None:  # where there was none, the AI's (or a person's: _summed_up_by_hand)
+            cards = cards | {"summary"}
+        return _but(now, cards) == _but(then, cards)
+    if table == "photo_back":  # the date waiting to be written into the print's file, until the worker has
+        return _but(now, {"to_write"}) == _but(then, {"to_write"})
     if table != "face":
         return False
     if now["assigned_by"] not in CHOSEN and then["assigned_by"] not in CHOSEN:
         return True
-    return {k: v for k, v in now.items() if k not in WORKERS} == {k: v for k, v in then.items() if k not in WORKERS}
+    return _but(now, WORKERS) == _but(then, WORKERS)
+
+
+def _but(row: dict, columns: set[str]) -> dict:
+    return {k: v for k, v in row.items() if k not in columns}
+
+
+def _only_its_part(con: sqlite3.Connection, before: dict, after: dict) -> None:
+    """The marks people make are kept as lists in the settings (scans said to be dated right, faces named right
+    whatever their age...). When others were marked since, before and after are put as if the change had been made to
+    the list as it is now, so that undoing it takes back its own marks alone. A mark made again or taken away since
+    leaves them as they are: that is a change over it."""
+    for key, then in after.get("settings", {}).items():
+        now = con.execute("SELECT value FROM main.settings WHERE key = ?", json.loads(key)).fetchone()
+        if now is None or now[0] == then["value"]:
+            continue
+        was = before.get("settings", {}).get(key, {"value": "[]"})
+        lists = [json.loads(v) for v in (was["value"], then["value"], now[0])]
+        if not all(isinstance(marks, list) and all(isinstance(m, (int, str)) for m in marks) for marks in lists):
+            continue
+        had, made, have = (set(marks) for marks in lists)
+        if made - had <= have and not (had - made) & have:
+            back = sorted(have - (made - had) | (had - made), key=lambda mark: (isinstance(mark, str), mark))
+            before.setdefault("settings", {})[key] = {**then, "value": json.dumps(back)}
+            after["settings"][key] = {**then, "value": now[0]}
 
 
 def _as_kept(now: dict | None, kept: dict | None) -> dict | None:

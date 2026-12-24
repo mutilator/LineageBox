@@ -4,14 +4,14 @@ import threading
 
 import httpx
 from PIL import Image
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse
 
 from lineagebox import access, catalog, changes, face_years, faces, media, people
 from lineagebox.web.common import (ADMIN, MEMBER, CardNameBody, FacesBody, MergeBody, NameBody, RenameBody,
                                    TogetherBody, added_by, face_to_change, faces_spec, family_spec, from_app,
                                    merge_spec, people_or_404, same_group, seen_people, together_faces)
-from lineagebox.web.deps import con, site, viewer, writer
+from lineagebox.web.deps import con, page, site, viewer, writer
 from lineagebox.web.site import Site
 
 router = APIRouter()
@@ -19,6 +19,7 @@ router = APIRouter()
 # for its turn: a player asks for one picture and the next, so more at once is someone else, or a page reloaded
 LINING_UP = threading.Semaphore(2)
 LINE_UP_WAIT = 10
+KEEPING_CROP = threading.Lock()  # one face's crop is written at a time (face_crop)
 
 ACCESS = {
     "/face/{face_id}": MEMBER,
@@ -37,6 +38,7 @@ ACCESS = {
     "/api/people/{person_id}/remove": ADMIN,
     "/api/people/{person_id}/faces": MEMBER,
     "/api/people/identify": ADMIN,
+    "/people/finding": ADMIN,
 }
 
 
@@ -65,7 +67,10 @@ def face_crop(face_id: int, v=Depends(viewer), s: Site = Depends(site)):
         cx, cy = (f["x1"] + f["x2"]) / 2 * w, (f["y1"] + f["y2"]) / 2 * h
         half = max((f["x2"] - f["x1"]) * w, (f["y2"] - f["y1"]) * h) * 0.75
         crop = im.convert("RGB").crop((cx - half, cy - half, cx + half, cy + half))
-        media.atomic_save(crop.resize((160, 160), Image.Resampling.LANCZOS), path, "JPEG", quality=88)
+        crop = crop.resize((160, 160), Image.Resampling.LANCZOS)
+        with KEEPING_CROP:  # asked for twice at once, written once: on Windows, one replaced as it is sent arrives empty
+            if not path.is_file():
+                media.atomic_save(crop, path, "JPEG", quality=88)
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
@@ -266,4 +271,15 @@ def confirm_faces(person_id: int, body: FacesBody, v=Depends(viewer), c=Depends(
 
 @router.post("/api/people/identify", dependencies=[Depends(from_app)])
 def identify(c=Depends(con)):
-    return {"recognized": people.identify(c), "groups": people.cluster(c)[0]}
+    """Find more photos of the people named: the worker does it (people.find_more), and the page says so meanwhile."""
+    people.ask_find_more(c)
+    return {"reload": True}
+
+
+@router.get("/people/finding", response_class=HTMLResponse)
+def finding(request: Request, c=Depends(con), s: Site = Depends(site)):
+    """Whether the worker is still at it, for the People page to look at every few seconds."""
+    going = people.finding_more(c)
+    if not going:  # the counts kept a while are from before it
+        s.kept.changed()
+    return page(request, "_find_more.html", finding=going, polled=True)

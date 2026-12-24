@@ -28,6 +28,14 @@ def log(con: sqlite3.Connection | None, message: str) -> None:
             con.rollback()
 
 
+def forget_problem(con: sqlite3.Connection, service: str) -> None:
+    """Take a service's problem off the pages because it is switched off, not because it works again."""
+    try:
+        settings.set_problem(con, service, None)
+    except sqlite3.Error:  # busy: taken off on a later pass
+        con.rollback()
+
+
 def note_problem(con: sqlite3.Connection, service: str, message: str | None) -> None:
     """Show a service's problem on the Status and Settings pages, or take it off once it works; logged once."""
     try:

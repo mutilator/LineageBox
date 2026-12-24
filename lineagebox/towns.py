@@ -13,6 +13,7 @@ It is read the first time a name is wanted (a fifth of a second), and kept in me
 import gzip
 import math
 import threading
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -189,6 +190,17 @@ def regions_of(name: str, country: str = "United States") -> dict[str, int]:
         if n == key and t.country == country and t.region:
             out[t.region] = max(out.get(t.region, 0), t.people)
     return out
+
+
+def biggest(name: str) -> Town | None:
+    """The town of this name with the most people, in any country, accents or none: Montreal in Canada."""
+    towns = _towns()
+    if towns is None:
+        return None
+    plain = lambda s: "".join(c for c in unicodedata.normalize("NFD", s) if not unicodedata.combining(c))
+    key = plain(" ".join(name.split()).casefold())
+    return max((towns.towns[i] for i, n in enumerate(towns.names) if (n if n.isascii() else plain(n)) == key),
+               key=lambda t: t.people, default=None)
 
 
 def search(text: str, limit: int = 8) -> list[dict]:

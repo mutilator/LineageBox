@@ -26,6 +26,7 @@ import sqlite3
 from collections import defaultdict
 from datetime import date
 
+from lineagebox import events
 from lineagebox.catalog import VISIBLE
 from lineagebox.faces import usable_faces_sql
 
@@ -33,6 +34,7 @@ CHILD_LOOKS = 15     # a face estimated under this age is a young child's...
 CHILD_AT_MOST = 12   # ...of at most this age then: a year more than the oldest such face measured
 GROWN_UP = 18        # named as someone at least this old then, such a face is likely someone else
 CHILD_DAYS = 2       # days with such a face needed for a birth-year hint: one could be a wrong name
+ABOUT_YEARS = 5      # a birth "about 1950" may have been this many years earlier or later
 OK_KEY = "ages_ok"   # settings: faces an admin said are named right whatever their age says
 # Dates a photo's day can be trusted to: the camera's (or a copy's), a file name's, or one set by hand
 SURE = ("exif", "camera", "filename", "copy")
@@ -65,7 +67,37 @@ def photo_days(row) -> tuple[date, date] | None:
 
 
 def births(con: sqlite3.Connection) -> dict[int, str]:
+    """person -> the date in their birth, for showing it. What it allows ("before 1960", "about 1950") is in
+    birth_spans."""
     return dict(con.execute("SELECT person_id, sort_date FROM event WHERE tag = 'BIRT' AND sort_date IS NOT NULL"))
+
+
+def birth_spans(con: sqlite3.Connection) -> dict[int, tuple[str | None, str | None]]:
+    """person -> the earliest and the latest their birth date allows (ISO, as much as is known, for first_day and
+    last_day); None where it says nothing: someone born before 1960 may have been born any time before."""
+    out = {}
+    for pid, written, born in con.execute("""SELECT person_id, date, sort_date FROM event
+                                             WHERE tag = 'BIRT' AND sort_date IS NOT NULL"""):
+        kind, _, rest = (written or "").partition(" ")
+        first, last = born, born
+        if kind == "BEF":
+            first = None
+        elif kind == "AFT":
+            last = None
+        elif kind in ("ABT", "EST", "CAL"):
+            first, last = (f"{max(1, int(born[:4]) + years):04d}" for years in (-ABOUT_YEARS, ABOUT_YEARS))
+        elif kind in ("BET", "FROM"):
+            try:
+                last = events.exact_date(rest.partition(" AND " if kind == "BET" else " TO ")[2]).sort
+            except events.Problem:
+                last = None
+        out[pid] = first, last
+    return out
+
+
+def earliest_births(con: sqlite3.Connection) -> dict[int, str]:
+    """person -> the earliest they can have been born: they are in no photo taken before."""
+    return {pid: first for pid, (first, _) in birth_spans(con).items() if first}
 
 
 def age_checks(con: sqlite3.Connection, ok: set[int] = frozenset()) -> list[dict]:
@@ -77,7 +109,7 @@ def age_checks(con: sqlite3.Connection, ok: set[int] = frozenset()) -> list[dict
     On a member's connection, the faces and people they see."""
     from lineagebox import scan_dates, settings
 
-    born = births(con)
+    born, spans = births(con), birth_spans(con)
     if not born:
         return []
     dated_right = set(settings.get(con, scan_dates.OK_KEY, []))
@@ -97,18 +129,18 @@ def age_checks(con: sqlite3.Connection, ok: set[int] = frozenset()) -> list[dict
     for r in rows:
         if r["id"] in ok or (days := photo_days(r)) is None:
             continue
-        b = born[r["person_id"]]
+        first, last = spans[r["person_id"]]
         why = None
-        if days[1] < first_day(b):
+        if first and days[1] < first_day(first):
             why = "born after"
-        elif (r["usable"] and r["est_age"] is not None and r["est_age"] < CHILD_LOOKS
-              and (days[0] - last_day(b)).days / 365.25 >= GROWN_UP
+        elif (last and r["usable"] and r["est_age"] is not None and r["est_age"] < CHILD_LOOKS
+              and (days[0] - last_day(last)).days / 365.25 >= GROWN_UP
               and (r["taken_at_source"] == "user" or r["image_id"] in dated_right)):
             why = "child"
         if why:
             out.append({"face_id": r["id"], "image_id": r["image_id"], "person_id": r["person_id"], "name": r["name"],
                         "by": r["assigned_by"], "why": why, "taken_at": r["taken_at"], "camera": r["camera"],
-                        "born": b, "source": r["taken_at_source"]})
+                        "born": born[r["person_id"]], "source": r["taken_at_source"]})
     return sorted(out, key=lambda x: (x["name"].lower(), x["person_id"], x["taken_at"] or "", x["face_id"]))
 
 

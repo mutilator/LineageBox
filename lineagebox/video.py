@@ -16,13 +16,16 @@ every frame).
 A file with sound and no picture (a cassette digitized to MP3, a phone's voice memo, a .3gp voice note) is a
 recording: media 'audio', with a picture of its sound wave as its thumbnail.
 """
+import errno
 import io
 import json
 import math
+import mmap
 import os
 import re
 import shutil
 import struct
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -88,8 +91,19 @@ _MDPM = bytes.fromhex("17ee8c60f84d11d98cd60800200c9a66") + b"MDPM"
 
 
 # What can go wrong with ffmpeg (tools.py): the video is damaged or not one ffmpeg knows (Error), ffmpeg or ffprobe
-# isn't there (Unavailable: nothing is wrong with the video), or it took too long (TimedOut: tried again later)
+# isn't there, or the file can't be read just now (Unavailable: nothing is wrong with the video), or it took too long
+# (TimedOut: tried again later)
 Error, Unavailable, TimedOut = tools.Error, tools.Unavailable, tools.TimedOut
+# How ffmpeg's messages end when the disk or the share failed it, not the video: a share that dropped out, a file moved
+# or renamed meanwhile, a folder it may not write in, a full disk
+FULL = ("No space left on device", "Disk quota exceeded")
+NOT_THE_VIDEO = ("No such file or directory", "Permission denied", "Host is down", "No route to host",
+                 "Stale file handle", "Transport endpoint is not connected", "Connection timed out", "No such device",
+                 "No such device or address", "Read-only file system", *FULL)
+ITS_OWN_BUFFER = "Too many packets buffered"  # ... but what it calls no space left then is inside itself: the video's
+# The disk or share failing too (Windows says the second of one that went away), but some damaged files are answered
+# with them as well
+READ_ERRORS = ("Input/output error", *(("Invalid argument",) if os.name == "nt" else ()))
 
 
 @dataclass
@@ -108,6 +122,7 @@ class Probe:
     # its sound's.
     stream: int = 0
     song: bool = False  # sound alone, tagged as a song from an album (SONG_TAGS)
+    mpeg: bool = False  # MPEG-TS or MPEG-PS (.MTS, .m2ts, .VOB, .mpg), whose times start anywhere (sound_args)
 
     @property
     def sound_only(self) -> bool:
@@ -138,14 +153,68 @@ def available() -> bool:
 READS = "mov,mpegts,mpeg,mpegvideo,avi,asf,matroska,flv,dv,m4v,h264,hevc,mp3,aac,wav,w64,ogg,flac,amr,aiff"
 
 
+def disk_full(e: Exception) -> bool:
+    """Whether something failed because there was no room left to write in: neither the file read nor its disk is at
+    fault."""
+    return str(e).endswith(FULL) or getattr(e, "errno", None) in (errno.ENOSPC, errno.EDQUOT)
+
+
 def source(path: Path) -> list[str]:
     """The arguments that give ffmpeg or ffprobe a stored file to read: from the disk alone, as one of READS."""
     return ["-protocol_whitelist", "file", "-format_whitelist", READS, "-i", str(path)]
 
 
+def readable(path: Path) -> bool:
+    """Whether a stored file can be opened and read just now: a little at its start, its end and in between, as the part
+    read last may still be in memory after its disk was pulled out."""
+    try:
+        with open(path, "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            for at in range(0, size, max(size // 8, 1 << 16)):
+                f.seek(at)
+                f.read(1 << 16)
+            f.seek(max(size - (1 << 16), 0))
+            f.read(1 << 16)
+    except OSError:
+        return False
+    return True
+
+
+def read(path: Path, args: list[str], to=None, **how) -> bytes:
+    """tools.run() for a program that reads a stored file. An Error from here is about the video itself; when the
+    file couldn't be read, or the result couldn't be written, nothing is known to be wrong with the video, and it is
+    Unavailable (tried again later, never recorded as damaged). ffmpeg also ends as if all went well when the disk or
+    share stops answering half way, with only the first part done: that is no result either."""
+    for once_more in (True, False):
+        if to is not None:
+            to.seek(0)
+            to.truncate()
+        said: list[str] = []
+        out, error = b"", None
+        try:
+            out = tools.run(args, to=to, said=said, **how)
+        except (Unavailable, TimedOut):
+            raise
+        except Error as e:
+            error = str(e)
+        # the reason isn't always the last thing it says: on a disk with no room at all, that is "nothing was written"
+        lines = [*said, *([error] if error else [])]
+        not_it = [line for line in lines if line.endswith(NOT_THE_VIDEO)]
+        broke_off = next((line for line in lines if line.endswith((*READ_ERRORS, *NOT_THE_VIDEO))), None)
+        if error is None and broke_off is None:
+            return out
+        if (error and not_it and not any(ITS_OWN_BUFFER in line for line in lines)) or not readable(path):
+            raise Unavailable(not_it[-1] if not_it else error or broke_off)
+        if broke_off is None or not once_more:
+            break  # read again, the same: a damaged file, of which this is what there is
+    if error is not None:
+        raise Error(error)
+    return out
+
+
 def probe(path: Path) -> Probe:
-    out = json.loads(tools.run([tool("ffprobe"), "-v", "error", "-print_format", "json", "-show_format",
-                                "-show_streams", *source(path)], timeout=120))
+    out = json.loads(read(path, [tool("ffprobe"), "-v", "error", "-print_format", "json", "-show_format",
+                                 "-show_streams", *source(path)], timeout=120))
     streams = out.get("streams", [])
     v = next((s for s in streams if s.get("codec_type") == "video" and not _is_cover(s)), None)
     a = next((s for s in streams if s.get("codec_type") == "audio"), None)
@@ -170,7 +239,7 @@ def probe(path: Path) -> Probe:
                  audio_codec=a.get("codec_name") if a else None,
                  interlaced=v.get("field_order") not in (None, "progressive", "unknown"),
                  created=_created(tags.get("creation_time")), gps=_gps(tags), camera=_camera(tags),
-                 stream=int(v.get("index", 0)))
+                 stream=int(v.get("index", 0)), mpeg=fmt.get("format_name") in ("mpegts", "mpeg"))
 
 
 def _sound(fmt: dict, a: dict) -> Probe:
@@ -291,9 +360,9 @@ def keyframes(path: Path, p: Probe) -> list[tuple[float, float, bool]]:
     wide."""
     vf = (f"scale=64:-2,blackframe=amount={BLACK}:threshold=32,select='gte(scene,0)',"
           "metadata=print:file='pipe\\:1'")
-    out = tools.run([tool("ffmpeg"), "-v", "error", "-nostdin", "-skip_frame", "nokey", *source(path),
-                     "-map", f"0:{p.stream}", "-an", "-sn", "-dn", "-vf", vf, "-f", "null", "-"],
-                    timeout=max(1800, (p.duration or 0) * 2), nice=True)
+    out = read(path, [tool("ffmpeg"), "-v", "error", "-nostdin", "-skip_frame", "nokey", *source(path),
+                      "-map", f"0:{p.stream}", "-an", "-sn", "-dn", "-vf", vf, "-f", "null", "-"],
+               timeout=max(1800, (p.duration or 0) * 2), nice=True)
     found, at, score, black = [], None, 0.0, False
     for line in out.decode("utf-8", "replace").splitlines():
         if line.startswith("frame:"):
@@ -338,9 +407,9 @@ def chapters(keys: list[tuple[float, float, bool]], duration: float | None) -> l
 def waveform(path: Path, width: int = 1600, height: int = 600) -> Image.Image:
     """A picture of a recording's sound: its wave, dark on a light ground, as the thumbnail every page shows for it.
     (Its whole sound is read: about a second a minute of it.)"""
-    out = tools.run([tool("ffmpeg"), "-v", "error", "-nostdin", *source(path), "-vn", "-filter_complex",
-                     f"aformat=channel_layouts=mono,showwavespic=s={width}x{height}:colors=0x3d5a80:scale=sqrt",
-                     "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"], timeout=1800, nice=True)
+    out = read(path, [tool("ffmpeg"), "-v", "error", "-nostdin", *source(path), "-vn", "-filter_complex",
+                      f"aformat=channel_layouts=mono,showwavespic=s={width}x{height}:colors=0x3d5a80:scale=sqrt",
+                      "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"], timeout=1800, nice=True)
     if not out:
         raise Error("its sound wave could not be drawn")
     wave = Image.open(io.BytesIO(out))
@@ -360,13 +429,13 @@ def frame(path: Path, at: float, max_side: int, p: Probe) -> Image.Image:
     itself; interlaced camcorder frames are deinterlaced, or every movement shows comb lines."""
     vf = ",".join([*(["yadif"] if p.interlaced else []), "scale='trunc(iw*sar/2)*2':ih", "setsar=1", _fit(max_side)])
     grab = ["-map", f"0:{p.stream}", "-frames:v", "1", "-vf", vf, "-f", "image2pipe", "-c:v", "bmp", "-"]
-    out = tools.run([tool("ffmpeg"), "-v", "error", "-nostdin", "-ss", f"{at:.3f}", *source(path), *grab],
-                    timeout=120)
+    out = read(path, [tool("ffmpeg"), "-v", "error", "-nostdin", "-ss", f"{at:.3f}", *source(path), *grab],
+               timeout=120)
     if len(out) < 54:
         # MPEG-TS has no index: the quick seek can land past the keyframe it needed (camcorders put one every half
         # second, other recorders far fewer). Decoding from the start up to that moment always finds the frame.
-        out = tools.run([tool("ffmpeg"), "-v", "error", "-nostdin", *source(path), "-ss", f"{at:.3f}", *grab],
-                        timeout=900)
+        out = read(path, [tool("ffmpeg"), "-v", "error", "-nostdin", *source(path), "-ss", f"{at:.3f}", *grab],
+                   timeout=900)
     if len(out) < 54:
         raise Error(f"no frame at {at:.1f} s")
     im = Image.open(io.BytesIO(out))
@@ -374,19 +443,37 @@ def frame(path: Path, at: float, max_side: int, p: Probe) -> Image.Image:
     return im.convert("RGB")
 
 
-def audio_wav(path: Path) -> bytes:
+def sound_args(path: Path, p: Probe, rate: int, seconds: float, form: str) -> list[str]:
+    """The command that writes out the first seconds of a stored file's sound, 16-bit mono (form: wav or s16le), each
+    moment of it where the player has it: by itself, ffmpeg leaves out the silence before a sound that starts after the
+    picture (a tape capture's, an edited film's), and that of a gap in it. An MPEG file's times start anywhere, and
+    only its picture says how late its sound is: that is read along with it, into nothing."""
+    along = ["-map", f"0:{p.stream}", "-c", "copy", "-t", str(seconds), "-f", "null", "-"]
+    return [tool("ffmpeg"), "-v", "error", "-nostdin", *source(path), "-map", "0:a:0", "-af",
+            "aresample=async=1:first_pts=0", "-t", str(seconds), "-ac", "1", "-ar", str(rate), "-c:a", "pcm_s16le",
+            "-f", form, "-", *(along if p.mpeg and not p.sound_only else [])]
+
+
+def audio_wav(path: Path, folder: Path | None = None) -> mmap.mmap:
     """The sound as 16 kHz mono 16-bit WAV, what Whisper reads: its first SOUND_SECONDS (a digitized tape can be far
-    longer, and the whole of it would be held in memory)."""
-    wav = bytearray(tools.run([tool("ffmpeg"), "-v", "error", "-nostdin", *source(path), "-vn",
-                               "-t", str(SOUND_SECONDS), "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav",
-                               "-"], timeout=1800, nice=True))
-    # Written to a pipe, ffmpeg cannot go back to fill in the sizes; some readers stop at the bogus ones.
-    data = wav.find(b"data", 12)
-    if wav[:4] != b"RIFF" or data < 0:
-        raise Error("ffmpeg did not write a WAV file")
-    struct.pack_into("<I", wav, 4, len(wav) - 8)
-    struct.pack_into("<I", wav, data + 4, len(wav) - data - 8)
-    return bytes(wav)
+    longer). It is in a temporary file in folder (the system's own temporary folder without one), which goes once
+    nothing uses it any more: two and a half hours are 290 MB, too much to hold in memory on a small board. What is
+    returned reads like bytes, from that file."""
+    p = probe(path)
+    with tempfile.TemporaryFile(dir=folder) as wav:
+        read(path, sound_args(path, p, 16000, SOUND_SECONDS, "wav"), to=wav, timeout=1800, nice=True)
+        # Written to a pipe, ffmpeg cannot go back to fill in the sizes; some readers stop at the bogus ones.
+        size = wav.seek(0, os.SEEK_END)
+        wav.seek(0)
+        head = wav.read(4096)
+        data = head.find(b"data", 12)
+        if head[:4] != b"RIFF" or data < 0:
+            raise Error("ffmpeg did not write a WAV file")
+        for at, length in ((4, size - 8), (data + 4, size - data - 8)):
+            wav.seek(at)
+            wav.write(struct.pack("<I", length))
+        wav.flush()
+        return mmap.mmap(wav.fileno(), 0, access=mmap.ACCESS_READ)
 
 
 def plays_in_browsers(ext: str, p: Probe) -> bool:
@@ -417,7 +504,9 @@ def make_copy(original: Path, taken: str | None, threads: int = 4, target: Path 
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(f".{target.name}.part")
     meta = ["-map_metadata", "0", "-metadata", "comment=" + COPY_COMMENT.format(name=original.name)]
-    if taken:  # .MTS files have no creation_time of their own; players and photo apps sort by it
+    # .MTS files have no creation_time of their own; players and photo apps sort by it. Left out of a film from before
+    # 1970: many read such a time in an MP4 as one 66 years later, and Windows can't turn it into UTC.
+    if taken and taken >= "1970-01-03":
         utc = datetime.fromisoformat(taken).astimezone(timezone.utc)
         meta += ["-metadata", f"creation_time={utc:%Y-%m-%dT%H:%M:%S}.000000Z"]
     # the short side becomes 720 (or stays, if smaller); quoted, as the commas would otherwise separate filters
@@ -435,9 +524,10 @@ def make_copy(original: Path, taken: str | None, threads: int = 4, target: Path 
     try:
         # as long as the video says it is, frames as they come (an MP4 made at a fixed rate would fill gaps of hours
         # with copies of the last frame), and given at most 4 times its length (a small board takes about 1x)
-        tools.run([tool("ffmpeg"), "-v", "error", "-nostdin", "-y", *source(original), "-t", f"{p.duration:.3f}",
-                   *what, *meta, "-movflags", "+faststart", "-threads", str(threads), "-f", "mp4", str(part)],
-                  timeout=min(COPY_HOURS * 3600, max(1800, 4 * p.duration)), nice=True)
+        read(original, [tool("ffmpeg"), "-v", "error", "-nostdin", "-y", *source(original), "-t",
+                        f"{p.duration:.3f}", *what, *meta, "-movflags", "+faststart", "-threads", str(threads),
+                        "-f", "mp4", str(part)],
+             timeout=min(COPY_HOURS * 3600, max(1800, 4 * p.duration)), nice=True)
         os.utime(part, (st.st_atime, st.st_mtime))
         if hasattr(os, "chown") and hasattr(os, "geteuid") and os.geteuid() == 0:
             os.chown(part, st.st_uid, st.st_gid)  # the share's own user can still manage it

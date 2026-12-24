@@ -1,14 +1,17 @@
 """People → Name faces: one face at a time, in the queue's order (asked about, looks like someone, recognized, groups),
 the answers (yes, no, a name, skip, don't know), Check faces' yes, and a member's queue holding nothing from outside
 their part of the family."""
+import dataclasses
 import json
 import re
 
 import pytest
 from fastapi.testclient import TestClient
 
-from lineagebox import catalog, people, settings
+from lineagebox import accounts, catalog, faces, people, settings, worker
 from lineagebox.web import app as webapp
+from lineagebox.web.routes.naming import STEPS
+from lineagebox.web.site import Site
 from tests import family_fixture as fx
 from tests.conftest import LAN, rel
 from tests.test_people import RNG, DIM, A, B, add_face, image, lib, like, unit  # noqa: F401 (lib is a fixture)
@@ -120,6 +123,125 @@ def test_one_step_only_and_the_kept_queue(queue, cfg):
     con.commit()
     assert card_face(client.get("/people/name/next?only=groups").text) is None
     assert card_face(client.get("/people/name/next?only=nonsense").text) == ("face", q["asked"])  # all of them
+
+
+@pytest.mark.parametrize("step", ["groups", "recognized", "suggested"])
+def test_an_undone_answer_is_asked_about_again(queue, cfg, step):
+    q = queue
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    page = lambda: client.get(f"/people/name?only={step}").text
+    count = lambda html: int(re.search(rf">{STEPS[step]} <span>(\d+)</span>", html).group(1))
+    asked = card_face(page())
+    assert count(page()) == 1
+    url, body = {"groups": (f"/api/clusters/5/name?{'&'.join(f'face={f}' for f in q['group'])}", {"name": "Cloe"}),
+                 "recognized": (f"/api/faces/{q['recognized']}/yes", {"person_id": q["owen"]}),
+                 "suggested": (f"/api/faces/{q['brother']}/yes", {"person_id": q["owen"]})}[step]
+    answer = client.post(url, json=body, headers=APP)
+    assert answer.status_code == 200
+    card = client.get(f"/people/name/next?only={step}").text
+    assert card_face(card) is None and count(page()) == 0
+    assert f"""data-naming-left='{{"{step}": 0}}'""" in card  # app.js puts it on the step's button
+    assert client.post(f"/api/changes/{answer.json()['undo']}/undo-own", headers=APP).status_code == 200
+    assert asked is not None and card_face(client.get(f"/people/name/next?only={step}").text) == asked
+    assert card_face(page()) == asked and count(page()) == 1
+
+
+@pytest.mark.parametrize("big", [False, True])
+@pytest.mark.parametrize("step, answer", [("groups", "name"), ("recognized", "yes"), ("recognized", "no"),
+                                          ("suggested", "yes"), ("suggested", "no"), ("suggested", "reject"),
+                                          ("suggested", "not-a-face")])
+def test_an_answer_undone_after_the_queue_was_listed_again_is_asked_about_again(queue, cfg, monkeypatch, step, answer,
+                                                                                big):
+    """The lists kept a while were made after the answer, and lack its face: undoing it has them made again, on a big
+    library too, where who the faces may be is what the worker worked out without it."""
+    q, con = queue, queue["con"]
+    asked = {"groups": ("group", 5), "recognized": ("face", q["recognized"]), "suggested": ("face", q["brother"])}[step]
+    site = lambda: TestClient(webapp.create_app(cfg), client=LAN)
+    card = lambda client: card_face(client.get(f"/people/name/next?only={step}").text)
+    assert card(site()) == asked
+    url, body = {"name": (f"/api/clusters/5/name?{'&'.join(f'face={f}' for f in q['group'])}", {"name": "Cloe"}),
+                 "yes": (f"/api/faces/{asked[1]}/yes", {"person_id": q["owen"]}),
+                 "no": (f"/api/faces/{asked[1]}/no", {"person_id": q["owen"]})}.get(
+                     answer, (f"/api/faces/{asked[1]}/{answer}", None))
+    said = site().post(url, json=body, headers=APP)
+    assert said.status_code == 200
+    people.keep_beside(con)
+    if big:  # too many faces to compare them all while someone waits, but not to compare one
+        monkeypatch.setattr(people, "BESIDE_AT_ONCE", 10)
+        monkeypatch.setattr(Site, "later", lambda *work: None)  # what the site does behind the page isn't done yet
+    client = site()
+    assert card(client) is None
+    assert client.post(f"/api/changes/{said.json()['undo']}/undo-own", headers=APP).status_code == 200
+    assert card(client) == asked
+    assert card_face(client.get("/people/name?only=" + step).text) == asked
+
+
+def test_who_the_faces_may_be_follows_the_photos(queue, cfg):
+    """A photo that is there again, or whose date was put right, has its faces suggested though no face was named."""
+    q, con = queue, queue["con"]
+    likely = lambda: [(face, pid) for face, pid, *_ in people.keep_beside(con)]
+    photo, both = q["lu"][0], [(q["brother"], q["owen"])]
+    assert likely() == both
+    for change, back in (("UPDATE file SET missing = 1 WHERE image_id = ?", "UPDATE file SET missing = 0 WHERE image_id = ?"),
+                         ("UPDATE image SET taken_at = '1980-01-01', taken_at_source = 'exif' WHERE id = ?",
+                          "UPDATE image SET taken_at = '2010-01-01' WHERE id = ?")):
+        con.execute("DELETE FROM event")
+        con.execute("INSERT INTO event(person_id, tag, date, sort_date) VALUES (?, 'BIRT', '2000', '2000')", (q["owen"],))
+        con.execute(change, (photo,))
+        assert likely() == []
+        con.execute(back, (photo,))
+        assert likely() == both
+
+
+def test_two_faces_of_one_photo_are_never_both_suggested_as_one_person(queue, cfg, monkeypatch):
+    """The likelier of the two was set aside when they were compared, and is back: yes to every sure face would else
+    name both of them."""
+    q, con = queue, queue["con"]
+    people.set_aside(con, [q["brother"]])
+    twin = add_face(con, q["lu"][0], unit(A + 1.2 * B), x=0.2)
+    con.commit()
+    assert [f[0] for f in people.keep_beside(con)] == [twin]
+    monkeypatch.setattr(people, "BESIDE_AT_ONCE", 10)
+    con.execute("UPDATE face SET assigned_by = NULL WHERE id = ?", (q["brother"],))
+    con.commit()
+    likely, current = people.kept_beside(con)
+    assert {f[0] for f in likely} == {twin, q["brother"]} and not current
+    assert [[f["id"] for f in g["faces"]] for g in people.together(con, likely)] == [[q["brother"]]]
+
+
+def test_who_the_faces_beside_people_named_may_be_is_kept_ready(queue, cfg, monkeypatch):
+    """Comparing them with every face named takes a while on a big library: the worker keeps the answer, and nobody
+    waits for it again. What was said since is left out of it, and it is brought up to date behind the page."""
+    q, con = queue, queue["con"]
+    monkeypatch.setattr(worker, "detect", lambda *a, **k: faces.FaceStats())  # without the face models
+    worker.run_once(con, dataclasses.replace(cfg, describe_enabled=False))  # nor Ollama
+    compared, likely = [], people.likely_beside
+    monkeypatch.setattr(people, "likely_beside", lambda c: compared.append(1) or likely(c))
+    monkeypatch.setattr(people, "BESIDE_AT_ONCE", 0)  # a big library
+    suggested = lambda site: card_face(site.get("/people/name?only=suggested").text)
+    app = webapp.create_app(cfg)
+    client = TestClient(app, client=LAN)
+    assert suggested(client) == ("face", q["brother"])
+    assert people.keep_beside(con) and compared == []  # nothing changed: kept as it is
+
+    # Owen named by hand in that photo: the face beside him can't be him too, at once
+    him = add_face(con, q["lu"][0], like(A), x=0.8)
+    con.commit()
+    client.post(f"/api/faces/{him}/name", json={"name": "Owen", "name_id": q["owen"]}, headers=APP)
+    assert suggested(client) is None
+
+    # what is behind is shown as it is, less what no longer holds, and brought up to date for the next look
+    newer = add_face(con, q["lu"][1], like(A), x=0.5)
+    con.commit()
+    app = webapp.create_app(cfg)
+    client = TestClient(app, client=LAN)
+    assert suggested(client) is None
+    app.state.site.settle()
+    add_face(con, q["lu"][2], unit(A + 1.1 * B), x=0.5)
+    con.commit()
+    assert compared == [1] and suggested(client) == ("face", newer)
+    app.state.site.settle()
+    assert compared == [1]  # not again after every answer: every few minutes at most
 
 
 def test_yes_and_no_keep_what_people_said(queue, cfg):
@@ -237,10 +359,30 @@ def family(con, cfg, library):
 
 
 def member(cfg, con, account):
-    from lineagebox import accounts
     c = TestClient(webapp.create_app(cfg), client=LAN, follow_redirects=False)
     c.cookies.set(accounts.COOKIE, accounts.new_session(con, account["id"], 30))
     return c
+
+
+def test_a_photo_a_member_no_longer_sees_leaves_the_queue_kept_for_them(family, cfg, con):
+    """The lists are kept a few minutes: what they may see is asked each time."""
+    fam = family
+    bart = con.execute("SELECT embedding FROM face WHERE person_id = ?", (fam["people"]["Bart"],)).fetchone()[0]
+    photo = fam["photos"]["rex.jpg"]
+    face = con.execute("""INSERT INTO face(image_id, x1, y1, x2, y2, det_score, quality, embedding)
+                          VALUES (?, 0.5, 0.1, 0.9, 0.6, 0.9, 25, ?)""", (photo, bart)).lastrowid
+    con.commit()
+    c = member(cfg, con, fam["cora"])
+    assert card_face(c.get("/people/name?only=suggested").text) == ("face", face)
+    assert f"/face/{face}" in c.get("/cleanup/faces?show=together").text
+    admin = TestClient(c.app, client=LAN)
+    sam = con.execute("SELECT id FROM account WHERE role = 'admin'").fetchone()[0]
+    admin.cookies.set(accounts.COOKIE, accounts.new_session(con, sam, 30))
+    assert admin.post(f"/api/images/{photo}/hidden", json={"hidden": True}, headers=APP).status_code == 200
+    assert card_face(c.get("/people/name?only=suggested").text) is None
+    assert f"/face/{face}" not in c.get("/cleanup/faces?show=together").text
+    said = c.post("/api/faces/sure-yes", json={"step": "suggested", "at_least": 50}, headers=APP)
+    assert "No faces" in said.json()["message"] and face_row(con, face) == (None, None)
 
 
 def test_a_members_queue_holds_only_their_part_of_the_family(family, cfg, con):

@@ -6,6 +6,7 @@ import ipaddress
 import logging
 import os
 import re
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
@@ -78,12 +79,23 @@ def create_app(engine: Engine, wyoming_port: int = 0, host: str = "0.0.0.0") -> 
             except ValueError as e:
                 raise HTTPException(400, str(e)) from None
             del body
+            gone = threading.Event()
+            watching = asyncio.create_task(_hung_up(request, gone))
             try:
-                return await run_in_threadpool(engine.transcribe, pcm, language)
+                return await run_in_threadpool(engine.transcribe, pcm, language, gone.is_set)
             except EngineError as e:
                 raise HTTPException(e.status, str(e)) from None
+            finally:
+                watching.cancel()
 
     return app
+
+
+async def _hung_up(request: Request, gone: threading.Event) -> None:
+    """Sets gone once whoever asked has closed the connection (it waited as long as it would, or was stopped)."""
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+    gone.set()
 
 
 def _allowed(host: str) -> bool:

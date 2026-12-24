@@ -203,7 +203,7 @@ code { background: var(--code); padding: 1px 6px; border-radius: 5px; overflow-w
 .top-btn.icon-only { width: 36px; padding: 0; justify-content: center; }
 .pill-count {
   min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
-  background: var(--danger); color: #fff;
+  background: var(--danger); color: var(--on-accent);
   font-size: .72rem; font-weight: 700; display: inline-grid; place-items: center;
 }
 .pill-count[hidden] { display: none; }
@@ -841,7 +841,7 @@ dialog::backdrop { background: rgb(10 12 18 / 55%); backdrop-filter: blur(3px); 
   border-radius: 999px; background: var(--text); color: var(--bg);
   font-size: .9rem; font-weight: 600; box-shadow: var(--shadow-lg);
 }
-#notice.error { background: var(--danger); color: #fff; }
+#notice.error { background: var(--danger); color: var(--on-accent); }
 .drawer-backdrop {
   position: fixed; inset: 0; z-index: 40;
   background: rgb(10 12 18 / 50%); backdrop-filter: blur(2px);

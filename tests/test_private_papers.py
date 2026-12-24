@@ -6,7 +6,7 @@ import re
 
 from fastapi.testclient import TestClient
 
-from lineagebox import outbox, people, private, settings
+from lineagebox import historical, outbox, people, private, settings
 from lineagebox.web import app as webapp
 from tests.conftest import LAN
 from tests.test_face_checks import APP, A, B, face, like, photo
@@ -124,6 +124,17 @@ def test_admins_are_told_of_new_ones_once(con):
     con.execute("UPDATE image SET hidden = 1 WHERE id = ?", (license,))
     con.commit()
     assert outbox.private_papers(con) == 0
+
+
+def test_a_paper_whose_private_page_is_hidden(con):
+    """A historical paper is listed for what any of its pages says, until that page is hidden from family members."""
+    first, card = photo(con, 1, None), photo(con, 2, None)
+    historical.make(con, first, "Letter", "Letters", text="Dear Emma")
+    historical.make(con, card, "Other", "Card", text=f"Number {SSN}")
+    historical.add_pages(con, first, [card])
+    assert [f["id"] for f in private.suggestions(con)] == [first]
+    con.execute("UPDATE image SET hidden = 1 WHERE id = ?", (card,))
+    assert private.suggestions(con) == []
 
 
 def test_members_hide_their_own_uploads(con, cfg, library):

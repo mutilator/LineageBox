@@ -51,10 +51,7 @@
   <span class="hint inline" data-more-left="#people-filter">{% trans named=(named|length - 30)|number %}{{ named }} more{% endtrans %}</span></p>
 {%- endif %}
 {% if viewer.admin %}
-<p>
-  <button type="button" class="primary" data-api="/api/people/identify" data-busy="{{ _('Looking through every face…') }}" data-reload>{% trans %}Find more photos of these people{% endtrans %}</button>
-  <span class="hint inline">{% trans %}Labels unnamed faces that clearly match one named person and no one else. Runs in a few seconds.{% endtrans %}</span>
-</p>
+<p{% if finding %} data-live="/people/finding" data-every="5"{% endif %}>{% include "_find_more.html" %}</p>
 {% endif %}
 {% endif %}
 {%- if total_groups or beside %}

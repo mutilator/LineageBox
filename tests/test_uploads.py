@@ -2,17 +2,21 @@
 photos and folders an admin hides from members."""
 import asyncio
 import io
+import os
 import shutil
+import time
 import zipfile
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from lineagebox import access, accounts, settings, tours, uploads
+from lineagebox import access, accounts, clock, settings, tools, tours, uploads
 from lineagebox.ingest import ingest
 from lineagebox.scan import scan
 from lineagebox.web import app as webapp
+from lineagebox.web.site import ASK_EVERY
 from tests import family_fixture as fx
 from tests.conftest import LAN
 
@@ -69,6 +73,27 @@ def test_uploads_go_into_their_own_folder(site, cfg, con, library):
     ingest(con, cfg)
     page = cora.get("/upload").text
     assert "Uploaded so far" in page and "your uploads folder" in page
+    assert page.index("Which kinds?") < page.index("JPG, ") < page.index("Uploaded so far")
+
+
+def test_the_last_files_of_an_upload_start_a_pass_too(site, cfg, con, library):
+    """The worker is asked at most once a minute, but never forgets an ask: the files that land after the pass the
+    first one started had looked for new ones are read once the minute is over."""
+    app = webapp.create_app(cfg)
+    cora = client(cfg, con, site["who"]["Cora"], app)
+    assert upload(cora, "one.jpg", jpeg("red")).status_code == 200
+    first = settings.get(con, "run_requested")
+    started = clock.now()  # the pass it asked for, which reads one.jpg
+    time.sleep(1.1)  # times are to the second
+    for color in ("blue", "green"):
+        assert upload(cora, f"{color}.jpg", jpeg(color)).status_code == 200
+    assert settings.get(con, "run_requested") == first  # not over again for every file
+    again = app.state.site.asked_worker["again"]
+    again.cancel()
+    assert 0 < again.interval <= ASK_EVERY
+    again.function()  # the minute is over
+    assert settings.get(con, "run_requested") > started  # which starts the next pass (worker.run_forever)
+    assert app.state.site.asked_worker["again"] is None
 
 
 def test_no_uploads_while_the_photo_folder_is_away(site, cfg, con, library):
@@ -94,6 +119,7 @@ def test_uploads_that_are_refused(site, cfg, con, path, data, why):
     cora = client(cfg, con, site["who"]["Cora"])
     r = upload(cora, path, jpeg() if data is None else data)
     assert r.status_code == 400 and why in r.json()["detail"]
+    assert len(r.json()["detail"]) < 150  # one sentence: which kinds are taken is on the page, for whoever asks
     root = cfg.share_root
     assert not list(root.rglob("evil.jpg")) and not list(root.rglob("*.part"))
     assert not [p for p in root.rglob("*") if p.suffix in (".svg", ".html")]
@@ -207,6 +233,24 @@ def test_a_full_disk_or_a_folder_that_cant_be_written(site, cfg, con, monkeypatc
     assert con.execute("SELECT 1 FROM activity WHERE message LIKE '%cora@example.com%Permission denied%'").fetchone()
 
 
+def test_a_disk_that_fills_up_during_an_upload_keeps_none_of_it(tmp_path, monkeypatch):
+    """The free space is looked at again as a big file arrives, not only before it."""
+    async def chunks():
+        for _ in range(5):
+            yield b"\xff\xd8\xff" + b"x" * 1000
+    looked, real = [], shutil.disk_usage
+
+    def usage(folder):
+        looked.append(folder)
+        return real(folder)._replace(free=2**40 if len(looked) < 3 else 0)
+
+    monkeypatch.setattr(uploads, "ROOM_EVERY", 1000)
+    monkeypatch.setattr(uploads.shutil, "disk_usage", usage)
+    with pytest.raises(uploads.Problem, match="nearly full"):
+        asyncio.run(uploads.receive(chunks(), tmp_path / "long.jpg", 10**6))
+    assert len(looked) == 3 and list(tmp_path.iterdir()) == []
+
+
 def test_too_big_and_half_written(cfg, tmp_path):
     async def chunks():
         for _ in range(4):
@@ -215,6 +259,102 @@ def test_too_big_and_half_written(cfg, tmp_path):
     with pytest.raises(uploads.TooBig):
         asyncio.run(uploads.receive(chunks(), target, 2500))
     assert not target.exists() and not list(tmp_path.glob(".*.part"))  # nothing kept
+
+
+def test_photos_of_one_name_sent_at_once_are_all_kept(tmp_path):
+    """An iPhone's files are often all called image.jpg, and the Upload page sends three at a time: each has a .part of
+    its own, one that fails deletes only its own, and each is told the name it was kept under."""
+    target = tmp_path / "Cora" / "image.jpg"
+    photos = [jpeg(c) for c in ("red", "blue", "green")]
+
+    async def go():
+        begun, go_on = [asyncio.Event() for _ in range(4)], asyncio.Event()
+
+        async def body(n, data):
+            yield data[:400]
+            begun[n].set()
+            await go_on.wait()
+            yield data[400:]
+
+        async def cut_off():
+            yield photos[0][:400]
+            begun[3].set()
+            raise ConnectionError("the phone went to sleep")
+        sent = [asyncio.create_task(uploads.receive(body(n, p), target, 10**6)) for n, p in enumerate(photos)]
+        await asyncio.gather(*(b.wait() for b in begun[:3]))
+        with pytest.raises(ConnectionError):
+            await uploads.receive(cut_off(), target, 10**6)
+        go_on.set()
+        return await asyncio.gather(*sent)
+    kept = asyncio.run(asyncio.wait_for(go(), 30))
+    assert [p.read_bytes() for p in kept] == photos
+    assert sorted(p.name for p in target.parent.iterdir()) == ["image (2).jpg", "image (3).jpg", "image.jpg"]
+
+
+def test_two_uploads_of_one_name_are_answered_with_their_own(site, cfg, con, library, monkeypatch):
+    """Both picked their name before either was there."""
+    cora = client(cfg, con, site["who"]["Cora"])
+    monkeypatch.setattr(uploads, "free_name", lambda target: target)
+    folder = f"{library.name}/Family uploads/{site['people']['Cora']}"
+    assert upload(cora, "image.jpg", jpeg()).json() == {"saved": f"{folder}/image.jpg"}
+    assert upload(cora, "image.jpg", jpeg("blue")).json() == {"saved": f"{folder}/image (2).jpg"}
+    assert upload(cora, "image.jpg", jpeg("blue")).json() == {"saved": f"{folder}/image (2).jpg", "already": True}
+    assert (cfg.share_root / folder / "image (2).jpg").read_bytes() == jpeg("blue")
+    monkeypatch.setattr(uploads, "free_name", lambda target: target.with_name("image (2).jpg"))
+    assert upload(cora, "image.jpg", jpeg("green")).json() == {"saved": f"{folder}/image (3).jpg"}
+    assert upload(cora, "image.jpg", jpeg()).json() == {"saved": f"{folder}/image.jpg", "already": True}
+
+
+def test_a_folder_made_by_another_upload_just_then_is_no_reason_to_refuse(tmp_path, monkeypatch):
+    """Windows writes a path another way (\\\\?\\C:\\...) when its folder is made while it is looked up."""
+    real, calls = Path.resolve, []
+
+    def resolve(self, strict=False):
+        calls.append(self)
+        return Path("/elsewhere", *self.parts[1:]) if len(calls) == 2 else real(self, strict)
+    monkeypatch.setattr(Path, "resolve", resolve)
+    target, rel = uploads.destination(tmp_path, "Family uploads/9", "Summer", "image.jpg", {".jpg"})
+    assert target == real(tmp_path) / "Family uploads" / "9" / "Summer" / "image.jpg"
+    assert rel == "Family uploads/9/Summer/image.jpg"
+
+
+def test_an_upload_is_whole_from_the_moment_it_has_its_name(site, cfg, con, library, monkeypatch):
+    """The worker may be reading the folder just then. On a disk without second names (exFAT) its name is taken by an
+    empty file first."""
+    over, replace = [], os.replace
+    monkeypatch.setattr(uploads.os, "replace", lambda src, dst: (over.append(dst), replace(src, dst)))
+    cora = client(cfg, con, site["who"]["Cora"])
+    folder = cfg.share_root / library.name / "Family uploads" / str(site["people"]["Cora"])
+    assert upload(cora, "image.jpg", jpeg()).status_code == 200 and not over
+
+    def refused(*args):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(uploads.os, "link", refused)
+    assert upload(cora, "image.jpg", jpeg("blue")).status_code == 200
+    assert [p.read_bytes() for p in sorted(folder.iterdir())] == [jpeg("blue"), jpeg()]
+
+
+def test_an_upload_is_on_the_disk_before_it_is_said_to_be(site, cfg, con, monkeypatch):
+    """Whoever sent it may delete theirs from the phone then."""
+    synced, folders, real = [], [], os.fsync
+    monkeypatch.setattr(uploads.os, "fsync", lambda fd: (synced.append(os.fstat(fd).st_size), real(fd)))
+    monkeypatch.setattr(tools, "sync_folder", lambda folder: folders.append(folder.name))
+    assert upload(client(cfg, con, site["who"]["Cora"]), "Trip/a.jpg", jpeg()).status_code == 200
+    assert synced == [len(jpeg())] and {"Trip", str(site["people"]["Cora"])} <= set(folders)
+
+
+def test_what_a_restart_left_half_sent_is_deleted_a_day_later(site, cfg, con, library):
+    cora = client(cfg, con, site["who"]["Cora"])
+    upload(cora, "a.jpg", jpeg())
+    folder = library / "Family uploads" / str(site["people"]["Cora"])
+    left, now, other = (folder / f".{name}.part" for name in ("video.mp4.1a2b", "b.jpg.3c4d", "lineagebox-original-c.jpg"))
+    for part in (left, now, other):
+        part.write_bytes(b"half")
+    long_ago = time.time() - uploads.LEFT_OVER - 60
+    os.utime(left, (long_ago, long_ago))
+    os.utime(other, (long_ago, long_ago))  # not an upload's: a photo being written into (writeback.py)
+    assert uploads.clear_leftovers(con, cfg.share_root, f"{library.name}/Family uploads") == 1
+    assert not left.exists() and now.exists() and other.exists() and (folder / "a.jpg").exists()
 
 
 def test_part_files_are_never_scanned(site, cfg, con, library):
@@ -261,6 +401,7 @@ def test_removing_her_own_upload(site, cfg, con):
     image = con.execute("SELECT image_id FROM file WHERE path LIKE '%oops.jpg'").fetchone()[0]
     r = cora.post(f"/api/images/{image}/remove", headers=APP)
     assert r.status_code == 200 and r.json()["moved"] == 1  # her only copy too: it is hers
+    assert r.json()["message"] == "Moved 1 photo to Removed. An admin can put it back."
     assert not (cfg.share_root / r.json().get("path", "lib/Family uploads/9/oops.jpg")).exists()
     assert list(cfg.share_root.glob("lib-Removed/Family uploads/*/oops.jpg"))  # in the Removed folder, to put back
 
@@ -302,7 +443,11 @@ def test_admins_hide_photos_and_folders(site, cfg, con):
     assert cora.get(f"/image/{photo}").status_code == 200
     folder = con.execute("SELECT folder_id FROM file WHERE image_id = ?", (ph["rex.jpg"],)).fetchone()[0]
     parent = con.execute("SELECT parent_id FROM folder WHERE id = ?", (folder,)).fetchone()[0]  # lib/Family
-    admin.post(f"/api/folders/{parent}/hidden", json={"hidden": True}, headers=APP)
+    hid = admin.post(f"/api/folders/{parent}/hidden", json={"hidden": True}, headers=APP).json()
     assert "Hidden from family members" in admin.get(f"/folder/{parent}").text
     assert cora.get(f"/image/{ph['rex.jpg']}").status_code == 404  # in a folder below it
+    recent = admin.get("/cleanup/changes").text  # each is there, to look back at and undo
+    assert "hid a photo from family members" in recent and "showed a photo to family members again" in recent
+    assert admin.post(f"/api/changes/{hid['undo']}/undo", headers=APP).status_code == 200
+    assert cora.get(f"/image/{ph['rex.jpg']}").status_code == 200
     assert cora.post(f"/api/images/{photo}/hidden", json={"hidden": False}, headers=APP).status_code == 404

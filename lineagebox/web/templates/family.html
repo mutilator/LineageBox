@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{% trans %}Family{% endtrans %}{% endblock %}
-{% block body_class %}{% trans %}family-page{% endtrans %}{% endblock %}{# printed without its forms (app.css, app.js) #}
+{% block body_class %}family-page{% endblock %}{# printed without its forms (app.css, app.js) #}
 {% block main %}
 {% from "_family_macros.html" import card, glance with context %}
 {#- the heading, and the ways to see the whole line beside it: the tree comes right after #}
@@ -78,6 +78,10 @@
     {%- endif %}
     <div class="branch"><span class="branch-label">{% if view.partners|length > 1 %}{% trans name=g.name(view.center) %}{{ name }} and partners{% endtrans %}{% elif view.partners %}{% trans name=g.name(view.center) %}{{ name }} and partner{% endtrans %}{% endif %}</span>
       <div class="couple">{{ vcard(view.center) }}{% for p, current in view.partners %}{{ vcard(p, former=current == false) }}{% endfor %}</div></div>
+    {%- if view.beside %}
+    <div class="branch"><span class="branch-label">{% trans %}brothers and sisters{% endtrans %}</span>
+      <div class="couple">{% for p in view.beside %}{{ vcard(p) }}{% endfor %}</div></div>
+    {%- endif %}
     {%- if view.younger %}
     <div class="branch"><span class="branch-label">{% trans %}younger brothers and sisters{% endtrans %}</span>
       <div class="couple">{% for p in view.younger %}{{ vcard(p) }}{% endfor %}</div></div>
@@ -169,8 +173,10 @@ typed by mistake, or someone a reading or an import added who turned out not to 
     <label><input type="checkbox" name="private" value="true"> {% trans %}leave out living people's details{% endtrans %}</label>
     <button type="submit" class="primary">{% trans %}Download{% endtrans %}</button>
   </form>
-  <p class="hint">{% trans %}With portraits, it is a GEDZIP: the GEDCOM file and a photo of each person, cropped to their face.
-  Leaving out living people's details keeps their names to "Living" and their dates and photos out, for sharing.{% endtrans %}</p>
+  <p class="hint">{% trans %}With portraits, it is a GEDZIP: the GEDCOM file, a photo of each person (the whole photo, with where
+  their face is in it), and the documents linked to them or their life events. Papers linked to nobody, and what only
+  admins see, stay out. Leaving out living people's details keeps their names to "Living" and their dates, photos,
+  documents and sources out, for sharing.{% endtrans %}</p>
   {% if viewer.admin %}
   <h3>{% trans %}Import{% endtrans %}</h3>
   <p class="hint">{% trans %}Bring in a family tree from another program. Its people are matched to those here, and nothing

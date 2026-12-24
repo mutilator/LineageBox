@@ -5,6 +5,7 @@ import secrets
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from lineagebox import music, uploads
 from lineagebox.web.common import MEMBER, PRIVATE, from_app
@@ -65,10 +66,16 @@ async def add_track(request: Request, name: str = Query(min_length=1, max_length
         await uploads.receive(request.stream(), part, most, size)
     except uploads.TooBig:
         raise HTTPException(413, f"A track can be up to {music.MOST_MB} MB.") from None
-    with s.own_con() as c:
-        found = music.add(c, s.cfg, v.account_id, name, part)
+    found = await run_in_threadpool(keep_track, s, v.account_id, name, part)
     return {"message": f"{found['name']} is there already." if found["already"]
             else f"Added {found['name']}: it plays behind your slideshows now.", "reload": True}
+
+
+def keep_track(s: Site, account_id: int | None, name: str, part) -> dict:
+    """The track received, looked at and kept: in a thread of its own, as the site answers nobody else meanwhile when
+    it is done where requests are taken in."""
+    with s.own_con() as c:
+        return music.add(c, s.cfg, account_id, name, part)
 
 
 class ChoiceBody(BaseModel):

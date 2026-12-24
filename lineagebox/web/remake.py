@@ -41,8 +41,9 @@ def again(s, sha: str) -> bool:
     with s.own_con() as c:
         img = c.execute(f"SELECT i.id, i.media, i.stage FROM image i WHERE i.sha256 = ? AND {ON_SHARE}",
                         (sha,)).fetchone()
-        paths = [r[0] for r in c.execute("SELECT path FROM file WHERE image_id = ? AND NOT missing ORDER BY path",
-                                         (img["id"],))] if img else []
+        # not from one saved again since it was read: it may hold another picture now, which the worker looks at first
+        paths = [r[0] for r in c.execute("""SELECT path FROM file WHERE image_id = ? AND NOT missing AND NOT changed
+                                            ORDER BY path""", (img["id"],))] if img else []
         frames = [r[0] for r in c.execute("SELECT idx FROM video_frame WHERE image_id = ?",
                                           (img["id"],))] if img else []
     if img is None:  # gone from the share too (removed, or a folder no longer watched): nothing to make it from

@@ -206,7 +206,7 @@ def test_a_few_small_uploads_from_each_address(demo_cfg, con, fam):
     app = webapp.create_app(demo_cfg)
     a = visitor(app)
     page = a.get("/upload").text
-    assert "3 uploads left of the 3 allowed from here" in page and "up to 1 MB a file" in page
+    assert "3 uploads left of the 3 allowed from here" in page and "Up to 1 MB a file" in page
     big = upload(a, "big.jpg", b"\xff\xd8\xff" + b"0" * 2**20)
     assert big.status_code == 413 and "over 1 MB" in big.json()["detail"]
     assert upload(a, "notes.jpg", b"this is not a photo at all").status_code == 400  # refused: doesn't count

@@ -10,8 +10,8 @@ This page is for translators. How to write new text so that it can be translated
 ## What is translated
 
 - **The pages**: every template in `lineagebox/web/templates/`, including the help panel (`lineagebox/web/help.py`).
-- **The scripts' messages**: `app.js`, `map.js` and `frame.js` in `lineagebox/web/static/` (Saved, That didn't work,
-  the upload progress, the map's legend...).
+- **The scripts' messages**: `app.js`, `map.js`, `journey.js` and `frame.js` in `lineagebox/web/static/` (Saved, That
+  didn't work, the upload progress, the map's legend...).
 - **Dates, numbers and sizes**: the order of a date, the names of the months and days, the thousands separator and
   decimal mark, and the units of sizes (MB, GB) are messages of their own, so a translation sets them too.
 

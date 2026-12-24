@@ -6,8 +6,9 @@
 # the page's values win: what is here only gives their starting values. docs/configuration.md lists them all.
 
 # The folder your photo folders are in. Every path in the catalog starts here, so choose it once. The folders to
-# catalog inside it are picked on the Settings page (Watched folders). LineageBox only reads it, except when Cleanup
-# is asked to move photos to a Removed folder.
+# catalog inside it are picked on the Settings page (Watched folders). LineageBox only reads it, except for 720p copies
+# of videos browsers can't play, and for what you ask of it (Cleanup, Reorganize folders, uploads, and the settings and
+# buttons that write into or beside files).
 media_root = "photos"            # e.g. 'C:\Users\you\Pictures' or "/home/you/Pictures"
 
 # The catalog: database, thumbnails and previews, about 0.5 MB per photo. On this machine's own disk, never a share.

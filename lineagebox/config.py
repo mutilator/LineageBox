@@ -382,6 +382,12 @@ def _put(out: dict, section: str, key: str, value, where: str) -> None:
         raise ConfigError(f"{where}: {e}") from None
 
 
+def ollama_name(value: str) -> str:
+    """An Ollama model's name as LineageBox keeps it: "gemma3" and "gemma3:latest" are one model to Ollama, but
+    descriptions are kept by the name they were made with, and a second name would have every photo described again."""
+    return value.strip().removesuffix(":latest")
+
+
 def _convert(field: str, value):
     kind = _TYPES[field]
     if kind is Path:
@@ -398,6 +404,8 @@ def _convert(field: str, value):
         return kind(value)
     if kind is str:
         value = str(value)
+        if field in ("ollama_model", "ollama_embed_model", "ollama_read_model"):
+            return ollama_name(value)
         return value.rstrip("/") if field in ("ollama_url", "whisper_url", "telemetry_url") else value
     if kind == tuple[str, ...]:
         items = [str(v).strip() for v in (value.split(",") if isinstance(value, str) else value)]

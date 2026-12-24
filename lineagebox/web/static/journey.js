@@ -14,11 +14,13 @@ document.addEventListener("DOMContentLoaded", () => {
   const stops = journey.stops || [];
   if (stops.length < 2) return;
 
-  const map = L.map("map", { worldCopyJump: true });
+  const at = wayRound(stops).map((p) => L.latLng(p));
+  // Over the Pacific the way runs on into the next copy of the world (wayRound), which worldCopyJump would leave as
+  // soon as the map is dragged, and the line and the pins with it.
+  const map = L.map("map", { worldCopyJump: at.every((p) => Math.abs(p.lng) <= 180) });
   L.tileLayer(box.dataset.tiles, {
     maxZoom: 18, referrerPolicy: "strict-origin-when-cross-origin", attribution: credit(box.dataset.attribution),
   }).addTo(map);
-  const at = stops.map((s) => L.latLng(s.lat, s.lon));
 
   // The way traveled, as travel maps draw it: each leg a dashed arc bowing out to the next place, drawn once when
   // the page opens, a place at a time. When it is done the dots start running along it (CSS, .journey-flow), and
@@ -64,7 +66,7 @@ document.addEventListener("DOMContentLoaded", () => {
     return out;
   }
 
-  const pins = stops.map((s) => L.marker([s.lat, s.lon], {
+  const pins = stops.map((s, i) => L.marker(at[i], {
     title: `${s.n}. ${s.name}`, alt: `${s.n}. ${s.name}`, riseOnHover: true,
     icon: L.divIcon({ className: "journey-pin", iconSize: [30, 30], iconAnchor: [15, 15], html: `<b>${s.n}</b>` }),
   }).bindPopup(() => bubble(s)));
@@ -160,7 +162,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const from = performance.now();
       const step = (now) => {
         if (!going) return;
-        const part = Math.min(1, (now - from) / long);
+        const part = Math.max(0, Math.min(1, (now - from) / long));  // the first frame may be dated before `from`
         const along = leg.from + (leg.to - leg.from) * part;      // how far along the arc's own points it is
         const k = Math.min(path.length - 1, Math.floor(along)), next = Math.min(path.length - 1, k + 1);
         const over = along - k;

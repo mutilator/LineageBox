@@ -8,9 +8,10 @@ guide, not a promise for other libraries.
 ## Principles
 
 - **The photos are read-only.** All derived data (database, thumbnails, previews, face crops, frames) lives in the
-  catalog folder. Only Cleanup, uploads, 720p copies, confirmed rotations and, once an admin turns them on, XMP
-  sidecars beside the photos write to the photo folders. A photo file itself changes only when someone asks: turning
-  it, or an admin writing the family's names and places into it.
+  catalog folder. Only Cleanup, uploads, 720p copies, confirmed rotations, Reorganize folders and, once an admin
+  turns them on, XMP sidecars beside the photos and Backs of prints write to the photo folders. A photo file's contents
+  change only on turning it, on an admin writing the family's names and places into it or, with Backs of prints on,
+  on a date read from its back.
 - **Read each original once.** Ingest computes the hash, EXIF, perceptual hash, thumbnail and preview from one read.
   Faces, the AI and the web UI work from the local preview, so they don't depend on a slow or sleeping share. 2048 px
   is the size face detection was tested at.
@@ -47,7 +48,8 @@ faces. DeepFace pulls in TensorFlow.
 - **Junk faces** (backs of heads, stuffed toys, a dog) have a low ArcFace embedding norm: a median of 12.1 against 21.5
   overall. A cut-off around 15 drops them and keeps about 90% of faces.
 - **Grouping:** HDBSCAN over unnamed faces, on 128 PCA dimensions. That gave the purest groups when measured. Random
-  samples of the largest groups were each one person.
+  samples of the largest groups were each one person. It is handed the links it groups by (`people._closest_links`):
+  worked out many faces at a time they give the same groups, and 20,000 faces take seconds rather than minutes.
 - **The hard limit:** two brothers as toddlers scored 0.50 against each other, the same as one baby at two different
   events (0.51). No single threshold separates them. So recognition is conservative: the top-3 similarity must be
   ≥ 0.5 and 0.1 ahead of the runner-up, with one person per photo. A person confirms the rest. **Seen together** uses
@@ -157,7 +159,8 @@ dated photo also takes its near-duplicate group's camera date by itself (`dedup.
 
 ## Descriptions: a vision model through Ollama
 
-`ministral-3` (8.9B, Q4_K_M), asked for a JSON-schema answer at temperature 0.1.
+`ministral-3` (8.9B, Q4_K_M), asked for a JSON-schema answer at temperature 0.1. The figures here were measured with
+it; the default model is `qwen3.5:4b` ([choosing a model](models.md)).
 
 - **Image size:** 512 px costs about 830 prompt tokens, and 1024 px about 1,520. It caps around 1,650. 1024 px is
   enough, and the server's default 8k context is plenty.
@@ -236,7 +239,7 @@ looks at the pictures on the LineageBox machine. Words find words when the PC is
 
 ## The web UI
 
-FastAPI with Jinja2 templates and a few hundred lines of plain JavaScript. There is no Node build step. Pages rendered
+FastAPI with Jinja2 templates and a few thousand lines of plain JavaScript. There is no Node build step. Pages rendered
 in 16–130 ms on the development PC, including a folder of over a thousand photos and a year of several thousand, and
 in 36–350 ms on the ARM board.
 
@@ -504,11 +507,20 @@ the hairline to the chin or just around the eyes, so the same face's boxes overl
   TYPE, which imports still read.
   An attribute with no value is written with its place, else its name ("Lived in"), and those are read back as no
   value, so a round trip doesn't make a second event.
+- GEDCOM says of a couple only that they married or divorced, and any two parents of a child are a family (FAM). The
+  extension `_BOND` says the rest: a couple going out together, a former couple who never married, a couple together
+  again after a divorce, and parents nobody has said are a couple, who would otherwise come back as partners.
+- What a family tree says of someone is paired with what is here before anything is added (`gedcom_import.pair_events`):
+  someone has one birth, whatever dates a file gives for it, but can have two homes of one date in two places. Brought
+  in again, a file adds nothing.
 - 5.5.1 cuts long text into CONC lines of 200 characters, never beside a space (a line's last space is lost: other
   programs strip it, and so does the export) and doubling each @ within its own line (cut between the two of a
-  doubled @, it came back as two; both were found on 2026-11-07, checking long notes). Files are read as UTF-8, as
-  UTF-16 when they start with its byte order mark (5.5.1's "UNICODE"), else as Windows' ANSI; ANSEL, the 5.5 character
-  set, isn't decoded, so its accented letters come out wrong.
+  doubled @, it came back as two; both were found on 2026-11-07, checking long notes). CONC lines are one level under
+  the structure they go on with, beside its CONT lines, never under a CONT: programs that follow the levels drop those.
+  Files are read as UTF-8, as UTF-16 when they start with its byte order mark (5.5.1's "UNICODE"), and the lines that
+  aren't UTF-8 as Windows' ANSI: one letter cut in two by a program that cuts lines by bytes (put together again)
+  doesn't cost a UTF-8 file every accent. ANSEL, the 5.5 character set, isn't decoded, so its accented letters come
+  out wrong.
 - A tree's date in a year no calendar has (0000, or 9999 that some programs write for "not known") is kept as written
   but given no sort date: ages, the life by age and Ages to check work from the sort date, and there is no day in
   those years to count from (the person's page failed on them before 2026-11-07).

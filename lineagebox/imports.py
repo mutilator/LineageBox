@@ -20,7 +20,8 @@ How each comes in, below anything set here, which is never overwritten:
 - a caption becomes the photo's caption if it has none (cameras' own words, like "OLYMPUS DIGITAL CAMERA", are not
   captions);
 - a date replaces only a date from the file's time or a folder's name (or, from XMP and IPTC, the file's name), as
-  taken_at_source 'import'; a date set by hand stays;
+  taken_at_source 'import'; a date set by hand stays. The day the file was made (xmp:CreateDate: for an old print, the
+  day it was scanned) replaces only the file's time, when nothing says when the photo was taken;
 - a place goes where the photo has no GPS, as GPS would.
 
 Boxes: apps disagree on whether a box is drawn on the picture as stored or as shown (turned upright by its EXIF
@@ -28,6 +29,7 @@ orientation), so both are tried, and the one that covers more of the faces found
 
 Everything brought in is a row of imported, which Settings → Other programs counts.
 """
+import errno
 import json
 import os
 import re
@@ -83,17 +85,17 @@ class Reader:
         self.contacts: dict[Path, dict[str, str]] = {}
 
     def listing(self, folder: Path) -> dict[str, str]:
-        """The folder's file names, by their lowercase: a name is looked for whatever case another app gave it."""
+        """The folder's file names, by their lowercase: a name is looked for whatever case another app gave it. An
+        OSError when the folder can't be read just now."""
         if folder not in self.listings:
-            try:
-                self.listings[folder] = {e.name.lower(): e.name for e in os.scandir(folder) if e.is_file()}
-            except OSError:
-                self.listings[folder] = {}
+            with os.scandir(folder) as entries:
+                self.listings[folder] = {e.name.lower(): e.name for e in entries if e.is_file()}
         return self.listings[folder]
 
     def read(self, rel: str, photo: bool) -> list[tuple[str, xmp.Found, int]]:
         """(source, what it holds, the file's orientation) for one file of a photo, from each place that has
-        something."""
+        something. An OSError when the share can't be read just now: nothing found then says nothing, and each photo is
+        read once."""
         path = self.cfg.source_path(rel)
         out = []
         orientation = 1
@@ -102,6 +104,8 @@ class Reader:
             if not found.ours and not found.empty():
                 out.append(("xmp", found, orientation))
         names = self.listing(path.parent)
+        if path.name.lower() not in names:  # a video isn't opened here: is it there? (a share gone: an empty folder)
+            raise FileNotFoundError(errno.ENOENT, "not in its folder now", str(path))
         stem = path.name.rsplit(".", 1)[0]
         for side in dict.fromkeys((f"{path.name}.xmp".lower(), f"{stem}.xmp".lower())):
             if side in names:
@@ -174,7 +178,10 @@ class Reader:
         found: dict[str, str] = {}
         here = folder
         while True:
-            names = self.listing(here)
+            try:
+                names = self.listing(here)
+            except OSError:  # a folder above that can't be read: whatever it holds isn't this photo's
+                names = {}
             if "contacts.xml" in names:
                 found = _contacts(here / names["contacts.xml"])
                 break
@@ -233,16 +240,22 @@ def takeout_json(name: str, names: dict[str, str]) -> str | None:
     """The Takeout JSON of a photo among a folder's files (lowercase -> as named), or None. Takeout names it after the
     photo (IMG_1234.JPG.json, or since 2024 IMG_1234.JPG.supplemental-metadata.json), shortens the whole name to 51
     characters, puts the number of a second photo of that name after the extension (IMG_1234(1).JPG ->
-    IMG_1234.JPG(1).json), and gives an edited copy (IMG_1234-edited.JPG) the original's."""
+    IMG_1234.JPG(1).json), and gives an edited copy (IMG_1234-edited.JPG, or IMG_1234-edited(1).JPG of the second) the
+    original's. A number is never let go of: without it, it is another photo's."""
     low = name.lower()
     stem, dot, ext = low.rpartition(".")
-    tries = [low]
-    if dot and (m := re.match(r"^(.*)(\(\d+\))$", stem)):  # IMG_1234(1).jpg -> IMG_1234.jpg + (1)
-        tries.append((f"{m[1]}.{ext}", m[2]))
-    if dot and "-" in stem:  # IMG_1234-edited.jpg (the suffix is in Google's language)
-        tries.append(f"{stem.rsplit('-', 1)[0]}.{ext}")
-    for t in tries:
-        base, number = (t, "") if isinstance(t, str) else t
+    tries = [(low, "")]  # a photo's name and the number after it, as its JSON may have them
+    if dot:
+        plain, number = m.groups() if (m := re.match(r"^(.*?)(\(\d+\))$", stem)) else (stem, "")
+        if number:  # IMG_1234(1).jpg -> IMG_1234.jpg + (1)
+            tries.append((f"{plain}.{ext}", number))
+        original, dash, suffix = plain.rpartition("-")
+        # IMG_1234-edited.jpg: the suffix is a word, in Google's language ("beach-2.jpg" is a photo of its own)
+        if dash and original and suffix and not any(c.isdigit() for c in suffix):
+            tries.append((f"{original}.{ext}", number))
+            if not number and (m := re.match(r"^(.*?)(\(\d+\))$", original)):  # IMG_1234(1)-edited.jpg
+                tries.append((f"{m[1]}.{ext}", m[2]))
+    for base, number in tries:
         for kind in (".supplemental-metadata", ""):
             full = f"{base}{kind}{number}.json"
             if full in names:
@@ -287,10 +300,17 @@ def bring_in(con: sqlite3.Connection, image_id: int, image, found: list[tuple[st
     that gave something. Doesn't commit."""
     now = datetime.now().isoformat(timespec="seconds")
     known = {r[0].casefold() for r in con.execute("SELECT name FROM person")}
-    names, keywords, used = set(), set(), []
+    # a photo another program saved again is read again (ingest._carry_on): what came in before, and may have been
+    # changed or taken off here since, doesn't come in twice
+    before = {"name": set(), "tag": set(), "caption": set()}
+    for kind, value in con.execute("SELECT kind, value FROM imported WHERE image_id = ? AND kind IN ('name', 'tag', "
+                                   "'caption')", (image_id,)):
+        before[kind].add(value if kind == "tag" else value.casefold())
+    names, keywords, used = before["name"], before["tag"], []
     caption_done = con.execute("SELECT 1 FROM comment WHERE image_id = ? AND kind = 'caption'",
                                (image_id,)).fetchone() is not None
     date_done = place_done = False
+    made: tuple[str, str] | None = None  # when the file was made, and who says so
 
     def note(kind, value, source, **more):
         cols = {"image_id": image_id, "kind": kind, "value": value, "source": source, "at": now, **more}
@@ -322,7 +342,7 @@ def bring_in(con: sqlite3.Connection, image_id: int, image, found: list[tuple[st
                                    WHERE source NOT IN ('user', 'not')""", (image_id, tag_id)).rowcount
             if given:
                 note("tag", tag, source)
-        if f.caption and not caption_done:
+        if f.caption and not caption_done and f.caption[:300].casefold() not in before["caption"]:
             # the start of a longer one: a caption here is a memory (comments.MOST), and set_caption refuses more
             comments.set_caption(con, image_id, f.caption[:comments.MOST], None)
             caption_done = True
@@ -333,10 +353,15 @@ def bring_in(con: sqlite3.Connection, image_id: int, image, found: list[tuple[st
                         (f.taken_at, image_id))
             date_done = True
             note("date", f.taken_at, source)
+        elif f.made_at and made is None:
+            made = f.made_at, source
         if f.gps and not place_done and image["gps_lat"] is None:
             con.execute("UPDATE image SET gps_lat = ?, gps_lon = ? WHERE id = ?", (f.gps[0], f.gps[1], image_id))
             place_done = True
             note("place", f"{f.gps[0]:.6f},{f.gps[1]:.6f}", source)
+    if made and not date_done and image["taken_at_source"] == "mtime":
+        con.execute("UPDATE image SET taken_at = ?, taken_at_source = 'import' WHERE id = ?", (made[0], image_id))
+        note("date", *made)
     return used
 
 
@@ -375,7 +400,7 @@ def read_new(con: sqlite3.Connection, cfg: Config, until: float, stop: Callable[
         retry.done(con, STAGE, [image["id"]])
         if used:
             folders = folders or FolderIndex(con)
-            search.index_image(con, image["id"], folders)
+            search.index_group(con, image["id"], folders)
             stats.found += 1
         con.commit()
         stats.read += 1
@@ -391,7 +416,7 @@ def name_faces(con: sqlite3.Connection, cfg: Config) -> int:
     for image_id in ids:
         total += _name_photo(con, image_id)
         folders = folders or FolderIndex(con)
-        search.index_image(con, image_id, folders)
+        search.index_group(con, image_id, folders)
         con.commit()
     return total
 

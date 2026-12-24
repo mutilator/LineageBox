@@ -46,11 +46,11 @@ def portrait(con: sqlite3.Connection, pid: int) -> dict | None:
 
 
 def years(con: sqlite3.Connection, pid: int) -> str:
-    """Born and died, in words: "1931–2012", "born 1990", or ""."""
+    """Born and died, in words: "1931–2012", "1870–after 1910", "born 1990", or ""."""
     born = died = None
     for e in con.execute("SELECT tag, date, sort_date FROM event WHERE person_id = ? AND tag IN ('BIRT', 'DEAT')",
                          (pid,)):
-        y = (e["sort_date"] or "")[:4]
+        y = events.year_words(e["date"], e["sort_date"])
         if e["tag"] == "BIRT":
             born = y or None
         else:
@@ -63,26 +63,27 @@ def years(con: sqlite3.Connection, pid: int) -> str:
 
 
 def life(con: sqlite3.Connection, pid: int) -> list[dict]:
-    """Their life events, in date order, in words: what, when, where, and with whom (a marriage's partner)."""
-    out = []
-    for e in events.for_person(con, pid):
-        names = events.COUPLE_EVENTS if e["person_id"] is None else events.PERSON_EVENTS
-        what = e["type"] if e["tag"] == "EVEN" and e["type"] else names.get(e["tag"], e["tag"])
-        if e["type"] and e["tag"] in events.ATTRIBUTES:  # its value is what it says: "Worked as Teacher"
-            what = f"{what} {e['type']}"
-        out.append({"what": what, "when": events.show_date(e["date"]), "where": e["place"] or "",
-                    "with": e["partner"] or "", "note": e["note"] or ""})
-    return out
+    """Their life events, in date order, in words: what (and with whom: a marriage's partner), when and where."""
+    return [{"what": events.label(e), "when": events.show_date(e["date"]), "where": e["place"] or "",
+             "note": e["note"] or ""} for e in events.for_person(con, pid)]
 
 
 def kin(g: family.Graph, con: sqlite3.Connection, pid: int) -> list[tuple[str, list[str]]]:
-    """Their family as the book lists it: parents, partners, brothers and sisters, children, each with their years."""
+    """Their family as the book lists it: parents, partners, brothers and sisters, children, each with their years, and
+    what they are when it isn't that whole and by birth: adopted, foster, half."""
     links = family.links(g, pid)
-    named = lambda q: f"{g.name(q)}" + (f" ({y})" if (y := years(con, q)) else "")  # noqa: E731
-    out = [("Parents", [named(p["id"]) for p in links["parents"]]),
+
+    def named(q: int, how: str = "") -> str:
+        said = ", ".join(x for x in (years(con, q), how) if x)
+        return f"{g.name(q)} ({said})" if said else g.name(q)
+
+    parent = {"adopted": "adoptive", "foster": "foster"}
+    out = [("Parents", [named(p["id"], parent.get(p["how"], "")) for p in links["parents"]]),
            ("Partners", [named(q["id"]) + ("" if q["current"] else ", former") for q in links["partners"]]),
-           ("Brothers and sisters", [named(s["id"]) for s in links["siblings"]]),
-           ("Children", [named(c["id"]) for c in links["children"]])]
+           ("Brothers and sisters", [named(s["id"], "foster" if s["foster"] else "half" if s["half"] else
+                                           "step" if s["step"] else "")
+                                     for s in links["siblings"]]),
+           ("Children", [named(c["id"], "" if c["how"] == "birth" else c["how"]) for c in links["children"]])]
     return [(label, names) for label, names in out if names]
 
 
@@ -119,39 +120,41 @@ def chapter(con: sqlite3.Connection, g: family.Graph, pid: int, per_year: int, m
 
 def descendants(g: family.Graph, pid: int, most: int = BRANCH_MOST) -> list[tuple[int, int]]:
     """pid and everyone descended from them, as (person, generations below pid): a generation at a time, each by
-    birth date, then name; at most `most` people (the nearest generations)."""
-    out, seen, now = [], {pid}, [pid]
-    depth = 0
+    birth date, then name; at most `most` people (the nearest generations). From the stand-in parent of brothers and
+    sisters with none entered (family.shared_parents), those are the first generation."""
+    seen, now = {pid}, [pid]
+    if pid < 0:
+        now = sorted(_children(g, pid), key=g.by_birth)
+        seen |= set(now)
+    out, depth = [], 0
     while now and len(out) < most:
         out += [(p, depth) for p in now][:most - len(out)]
-        nxt = []
-        for p in now:
-            for c in g.effective_children.get(p, ()):
-                if c > 0 and c in g.people and c not in seen:
-                    seen.add(c)
-                    nxt.append(c)
-        now = sorted(nxt, key=lambda c: (g.people[c]["birth_date"] or "9999", g.name(c).lower()))
+        nxt = {c for p in now for c in _children(g, p)} - seen
+        seen |= nxt
+        now = sorted(nxt, key=g.by_birth)
         depth += 1
     return out
 
 
-def book(con: sqlite3.Connection, pid: int, branch: bool = False) -> dict:
-    """A person's book, or with branch, theirs and their descendants': chapters in order, and a contents list."""
+def _children(g: family.Graph, pid: int) -> list[int]:
+    return [c for c in g.effective_children.get(pid, ()) if c in g.people]
+
+
+def book(con: sqlite3.Connection, pid: int, branch: bool = False) -> dict | None:
+    """A person's book, or with branch, theirs and their descendants': chapters in order, and a contents list. A
+    branch may start from the stand-in parent of brothers and sisters (a negative id), and is named after those then.
+    None when there is nobody to tell of. left_out: how many descendants don't fit; more_in: those here, but the first,
+    whose own branch's book has some of them."""
     g = family.load(con)
+    if pid not in g.people and not (branch and pid < 0 and _children(g, pid)):
+        return None
     people = descendants(g, pid) if branch else [(pid, 0)]
     per_year, most = (BRANCH_PER_YEAR, BRANCH_PHOTOS) if branch else (PER_YEAR, MOST_PHOTOS)
     chapters = [{**chapter(con, g, p, per_year, most), "depth": depth} for p, depth in people]
-    more = sum(1 for _ in _all_descendants(g, pid)) - len(people) if branch else 0
-    return {"title": chapters[0]["name"], "branch": branch, "chapters": chapters, "left_out": max(more, 0),
+    here = {p for p, _ in people}
+    everyone = len(descendants(g, pid, len(g.people))) if branch else 1
+    first = [ch["name"] for ch in chapters if ch["depth"] == 0]
+    return {"title": first[0] if len(first) == 1 else f"{', '.join(first[:-1])} and {first[-1]}",
+            "branch": branch, "chapters": chapters, "left_out": everyone - len(people),
+            "more_in": [p for p, _ in people if p != pid and not here.issuperset(_children(g, p))] if branch else [],
             "made": date.today()}
-
-
-def _all_descendants(g: family.Graph, pid: int):
-    seen, todo = {pid}, [pid]
-    while todo:
-        p = todo.pop()
-        yield p
-        for c in g.effective_children.get(p, ()):
-            if c > 0 and c in g.people and c not in seen:
-                seen.add(c)
-                todo.append(c)

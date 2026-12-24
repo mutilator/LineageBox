@@ -23,6 +23,7 @@ Turning a photo writes its orientation tag (writeback.py), so other programs sho
 itself is turned (png_turn.py), as many programs ignore that tag in one.
 """
 import io
+import json
 import random
 import sqlite3
 from collections import Counter, defaultdict
@@ -30,13 +31,17 @@ from collections import Counter, defaultdict
 import numpy as np
 from PIL import Image
 
-from lineagebox import settings, writeback
+from lineagebox import media, retry, settings, writeback
 from lineagebox.catalog import VISIBLE
 from lineagebox.config import Config
 from lineagebox.faces import FOUND_TURNED_KEY, usable_faces_sql
+from lineagebox.llm import OllamaError
 
 OK_KEY = "turn_ok"   # settings: photos marked fine as they are
-AI_KEY = "turn_ai"   # settings: image id -> what the AI said: "turned" or "fine"
+AI_KEY = "turn_ai"   # settings: image id -> what the AI said: "turned", "fine", or "unsure" (both ways, or neither)
+GIVE_UP = 3          # photos the AI can't answer about, with none it could, before it is left for the next pass
+STAGE = "turned"     # retry.py: photos it couldn't answer about
+retry.STAGES[STAGE] = "photos to ask which way up they are"
 TILT = 30            # degrees from a quarter turn that still count as it; more is a head tilted, which says nothing
 # EXIF orientation <-> (mirrored, degrees clockwise the picture is turned to be shown)
 _TAGS = {1: (False, 0), 6: (False, 90), 3: (False, 180), 8: (False, 270),
@@ -107,12 +112,15 @@ def suggestions(con: sqlite3.Connection, level: str) -> list[dict]:
 
 def check_with_ai(con: sqlite3.Connection, cfg: Config, ollama, level: str, stop=None) -> int:
     """Show the AI each photo the faces say is turned, as it is and turned, and keep which it says is the right way
-    up. Each photo is asked about once. Returns how many were asked."""
+    up. Each photo is asked about once; one it can't answer about keeps no other waiting, and is asked about again
+    later (retry.py). Returns how many were asked."""
     said = settings.get(con, AI_KEY, {})
-    asked = 0
+    asked = failed = 0
     found = candidates(con, 1)  # one face alone needs the AI to agree before it is listed as sure
+    ready = {i for (i,) in con.execute(f"""SELECT i.id FROM image i WHERE i.id IN (SELECT value FROM json_each(?))
+                                           AND {retry.waiting(STAGE)}""", (json.dumps(list(found)),))}
     for image_id, (turn, _) in sorted(found.items(), key=lambda kv: (-kv[1][1], kv[0])):  # most faces first
-        if str(image_id) in said or level not in ("sure", "more"):
+        if str(image_id) in said or image_id not in ready or level not in ("sure", "more"):
             continue
         if stop is not None and stop():
             break
@@ -127,11 +135,22 @@ def check_with_ai(con: sqlite3.Connection, cfg: Config, ollama, level: str, stop
         turned_first = random.Random(image_id).random() < 0.5  # either order, so a habit of picking one says nothing
         if turned_first:
             pictures.reverse()
-        answer, _ = ollama.chat_json("You judge which way up photos are.", ASK, ANSWER, [_jpeg(p) for p in pictures])
+        try:
+            answer, _ = ollama.chat_json("You judge which way up photos are.", ASK, ANSWER,
+                                         [_jpeg(p) for p in pictures])
+        except (ValueError, OllamaError) as e:  # an answer that isn't JSON, or an error about this photo
+            retry.later(con, STAGE, image_id, str(e))
+            failed += 1
+            if failed == GIVE_UP and not asked:  # it can't do any of them
+                raise
+            continue
         if answer.get("upright") in ("first", "second"):
             said[str(image_id)] = "turned" if (answer["upright"] == "first") == turned_first else "fine"
-            settings.put(con, AI_KEY, said)
-            asked += 1
+        else:  # it can't tell (a tilted head, a photo from above): an answer too, or it would be asked every pass
+            said[str(image_id)] = "unsure"
+        retry.done(con, STAGE, [image_id])
+        settings.put(con, AI_KEY, said)
+        asked += 1
     return asked
 
 
@@ -141,6 +160,7 @@ def _jpeg(im: Image.Image) -> bytes:
     return out.getvalue()
 
 
+@writeback.again_if_changed
 def turn(con: sqlite3.Connection, cfg: Config, image_id: int, degrees: int) -> None:
     """Turn a photo clockwise by 90, 180 or 270 degrees, in its file and in the catalog: by its orientation tag, or a
     PNG by its picture. Raises writeback.Problem."""
@@ -150,18 +170,16 @@ def turn(con: sqlite3.Connection, cfg: Config, image_id: int, degrees: int) -> N
     if kind is not None and kind[0] in writeback.PICTURE_TURNED:
         writeback.turn_picture(con, cfg, image_id, degrees % 360)
         return
-    row = con.execute("SELECT path FROM file WHERE image_id = ? AND NOT missing ORDER BY id LIMIT 1",
-                      (image_id,)).fetchone()
-    if row is None:
-        raise writeback.Problem("Its file is no longer in the photo folders.")
-    try:  # its orientation now: the tag in the file, as the previews read it
-        with Image.open(cfg.source_path(row[0])) as im:
-            now = im.getexif().get(0x0112, 1)
-    except OSError:
-        now = 1
-    mirrored, shown = _TAGS.get(now, (False, 0))
-    tag = next(t for t, v in _TAGS.items() if v == (mirrored, (shown + degrees) % 360))
-    writeback.write(con, cfg, image_id, [f"-Orientation#={tag}"], turn=degrees % 360)
+
+    def tag(path) -> list[str]:
+        try:  # its orientation now: the tag in the file, as the previews read it
+            with media.open_picture(path) as im:
+                now = im.getexif().get(0x0112, 1)
+        except OSError:
+            now = 1
+        mirrored, shown = _TAGS.get(now, (False, 0))
+        return [f"-Orientation#={next(t for t, v in _TAGS.items() if v == (mirrored, (shown + degrees) % 360))}"]
+    writeback.write(con, cfg, image_id, tag, turn=degrees % 360)
 
 
 def mark_fine(con: sqlite3.Connection, image_ids: list[int]) -> None:

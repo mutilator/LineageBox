@@ -155,6 +155,14 @@ def remember(s: Site, w, album: dict) -> None:
         s.viewers.changed()
 
 
+def remember_undone(s: Site, w, change_ids: list[int]) -> None:
+    """After changes are undone: what the shared albums they touched pass on now. A photo taken out again is closed to
+    those the album is shared with, and one put back is open to them, without waiting for the album to be opened."""
+    for album_id in sorted(changes.albums_in(w, change_ids)):
+        if album := albums.get(w, album_id):
+            remember(s, w, album)
+
+
 def _track(w, v: access.Viewer, summary: str, album_ids):
     """changes.tracking of what a change does to albums (the albums, their photos, whom they are shared with and
     what they pass on), so that it can be undone. album_ids: those it touches; one it makes is above `top`."""
@@ -339,9 +347,9 @@ def add_to_album(body: AddBody, v=Depends(viewer), c=Depends(con), w=Depends(wri
             a = albums.get(w, albums.create(w, body.album, v.account_id))
         added = albums.add(w, a["id"], ids)
     remember(s, w, a)
-    there = len(ids) - added
-    message = (f"Added {added} to “{a['name']}”" + (f" ({there} already in it)" if there else "")
-               if added else f"{'It is' if len(ids) == 1 else 'They are'} in “{a['name']}” already")
+    there, into = len(ids) - added, albums.called(w, a, v)
+    message = (f"Added {added} to {into}" + (f" ({there} already in it)" if there else "")
+               if added else f"{'It is' if len(ids) == 1 else 'They are'} in {into} already")
     return {"message": message + ".", "undo": kept.id, "album_id": a["id"]}
 
 

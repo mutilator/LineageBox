@@ -3,7 +3,8 @@
 # LineageBox; the models are downloaded into /data when it first starts (about 600 MB with the default one).
 # Built from the project's root (docker build -f whisper_service/Dockerfile .), for LICENSE: Dockerfile.dockerignore
 # next to this file says what the builder is sent.
-FROM python:3.12-slim AS build
+# The base by its digest, as in the Dockerfile in the root.
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS build
 ARG WHISPER_CPP=v1.9.5
 # ON: tuned to the processor it is built on, which is where compose runs it. OFF for an image to run elsewhere.
 ARG NATIVE=ON
@@ -37,13 +38,15 @@ RUN mkdir /out/licenses \
           /out/licenses/yarn.txt \
  && for f in /out/licenses/*; do grep -qi "permission\|public domain" "$f" || { echo "no license in $f"; exit 1; }; done
 
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+COPY whisper_service/requirements.txt /tmp/requirements.txt
 # packages.txt: every Debian package in the image and its version, for their sources (snapshot.debian.org) and
 # /usr/share/doc/<package>/copyright; python-packages.txt the same for Python's
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libgomp1 \
  && rm -rf /var/lib/apt/lists/* \
- && pip install --no-cache-dir --disable-pip-version-check fastapi==0.162.0 uvicorn==0.54.0 httpx==0.28.1 \
+ && pip install --no-cache-dir --disable-pip-version-check --no-deps --require-hashes --only-binary :all: \
+      -r /tmp/requirements.txt \
  && mkdir -p /opt/whisper \
  && dpkg-query -W > /opt/whisper/packages.txt \
  && pip freeze --all --disable-pip-version-check > /opt/whisper/python-packages.txt

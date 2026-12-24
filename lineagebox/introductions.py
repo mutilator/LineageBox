@@ -19,6 +19,7 @@ date in an earlier year first that day. Only papers with words to read, and none
 """
 import json
 import sqlite3
+from collections.abc import Iterator
 from datetime import date, datetime, timedelta
 
 from lineagebox import clock, family, paper_cards, private
@@ -105,7 +106,7 @@ def _kind_rank(kind: str) -> int:
 
 def _people_of(con: sqlite3.Connection, ids: list[int]) -> dict[int, list[int]]:
     """Who each paper is about or names: linked by the card or by hand (paper_person), cited by it, or named on a
-    face of one of its pages or added to it by hand. The most about it first."""
+    face of one of its pages or added to one by hand. The most about it first."""
     out: dict[int, list[int]] = {}
     ids_json = json.dumps(ids)
     for paper_id, pid in con.execute("""
@@ -115,14 +116,15 @@ def _people_of(con: sqlite3.Connection, ids: list[int]) -> dict[int, list[int]]:
               LEFT JOIN event e ON e.id = c.event_id WHERE c.image_id IN (SELECT value FROM json_each(:ids))
             UNION ALL SELECT coalesce(i.page_of, i.id), f.person_id FROM face f JOIN image i ON i.id = f.image_id
               WHERE f.assigned_by IN ('user', 'auto') AND coalesce(i.page_of, i.id) IN (SELECT value FROM json_each(:ids))
-            UNION ALL SELECT image_id, person_id FROM image_person WHERE image_id IN (SELECT value FROM json_each(:ids))""",
+            UNION ALL SELECT coalesce(i.page_of, i.id), l.person_id FROM image_person l
+              JOIN image i ON i.id = l.image_id WHERE coalesce(i.page_of, i.id) IN (SELECT value FROM json_each(:ids))""",
                                   {"ids": ids_json}):
         if pid is not None and pid not in out.setdefault(paper_id, []):
             out[paper_id].append(pid)
     return out
 
 
-def candidates(c: sqlite3.Connection, v, only: list[int] | None = None) -> list[dict]:
+def candidates(c: sqlite3.Connection, v, only: list[int] | None = None) -> Iterator[dict]:
     """The papers the viewer may be introduced to (on their own connection: those they see), not opened by them,
     with words to read and not private: [{id, kind, title, written, written_from, written_to, summary, sha256,
     folder_id, skipped_at, offered_at}]. only: of these papers alone."""
@@ -137,14 +139,11 @@ def candidates(c: sqlite3.Connection, v, only: list[int] | None = None) -> list[
         WHERE {VISIBLE} AND d.unreadable IS NULL
           AND d.image_id NOT IN (SELECT paper_id FROM paper_seen WHERE account_id = :me)
           AND EXISTS (SELECT 1 FROM paper_page p WHERE p.paper_id = d.image_id AND trim(coalesce(p.text, '')) != '')
-          {narrowed}""", {"me": key(v), "only": json.dumps(only or [])}).fetchall()
+          {narrowed}""", {"me": key(v), "only": json.dumps(only or [])})
     ok = {int(i) for i in private.ok_ids(c)}
-    out = []
     for r in rows:
-        if r["id"] not in ok and private.paper_private(r["kind"], r["words"], r["written_to"]):
-            continue
-        out.append({k: r[k] for k in r.keys() if k != "words"} | {"opening": _opening(r["words"])})
-    return out
+        if r["id"] in ok or not private.paper_private(r["kind"], r["words"], r["written_to"]):
+            yield {k: r[k] for k in r.keys() if k != "words"} | {"opening": _opening(r["words"])}
 
 
 def _opening(words: str | None, most: int = 220) -> str:
@@ -161,7 +160,7 @@ def ranked(c: sqlite3.Connection, everything: sqlite3.Connection, v, today: date
     ego, roots = who_for(everything, v)
     if ego is None and not roots:
         return []
-    found = candidates(c, v, only)
+    found = list(candidates(c, v, only))
     if not found:
         return []
     today = today or date.today()
@@ -207,6 +206,8 @@ def offer(c: sqlite3.Connection, everything: sqlite3.Connection, w: sqlite3.Conn
     current = ranked(c, everything, v, today, only=[last[0]]) if last else []
     if current:
         chosen = current[0]
+        if (chosen["offered_at"] or "")[:10] < clock.now()[:10]:  # offered again today: the menu's mark goes out
+            _note_offer(w, v, chosen["id"])
     else:
         found = ranked(c, everything, v, today)
         if not found:
@@ -282,17 +283,13 @@ def _period_start(every: str, now: datetime) -> str:
 
 
 def waiting_mark(c: sqlite3.Connection, v, every: str, now: datetime | None = None) -> bool:
-    """Whether the menu marks Historical for them: a paper they haven't opened has words to read, and nothing was
-    offered to them since this day (or week) began. Never with introduce_every "never"; cheap: no ranking."""
-    if every not in ("day", "week"):
+    """Whether the menu marks Historical for them: a paper they may be introduced to is waiting (candidates), and
+    nothing was offered to them since this day (or week) began. Never for someone who gets no introductions, nor with
+    introduce_every "never"; cheap: no ranking."""
+    if every not in ("day", "week") or who_for(c, v) == (None, []):
         return False
     since = _period_start(every, now or clock.now_datetime())
     if c.execute("SELECT 1 FROM paper_offer WHERE account_id = ? AND offered_at >= ? LIMIT 1",
                  (key(v), since)).fetchone():
         return False
-    return c.execute(f"""SELECT EXISTS (SELECT 1 FROM document d JOIN image i ON i.id = d.image_id
-                                       WHERE {VISIBLE} AND d.unreadable IS NULL
-                                         AND d.image_id NOT IN (SELECT paper_id FROM paper_seen WHERE account_id = ?)
-                                         AND EXISTS (SELECT 1 FROM paper_page p WHERE p.paper_id = d.image_id
-                                                     AND trim(coalesce(p.text, '')) != ''))""",
-                     (key(v),)).fetchone()[0] == 1
+    return any(True for _ in candidates(c, v))

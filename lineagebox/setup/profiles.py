@@ -12,7 +12,7 @@ FILE = Path(__file__).with_name("nas.toml")
 TEXTS = ("docker_app", "install_dir", "photos_example", "share_parent", "network_path", "docker_socket", "ssh_how",
          "model_from", "summary")
 LISTS = ("compose_how", "ids_how", "share_how", "permissions_how", "detect", "notes")
-SWITCHES = ("sudo", "quota", "host_network", "rootless", "windows")
+SWITCHES = ("sudo", "quota", "host_network", "rootless", "docker_desktop", "windows")
 KINDS = ("nas", "computer", "other")
 ARCHES = ("amd64", "arm64", "armv7", "armv5", "i686")
 ID = re.compile(r"[a-z0-9][a-z0-9-]*")

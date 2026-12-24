@@ -7,7 +7,7 @@ from datetime import date
 
 from fastapi.testclient import TestClient
 
-from lineagebox import access, accounts, db, tagging, tour_suggestions
+from lineagebox import access, accounts, catalog, db, tagging, tour_suggestions
 from lineagebox.web import app as webapp
 from lineagebox.web import site as site_module
 from tests.conftest import LAN
@@ -54,6 +54,20 @@ def test_counts_are_kept_until_something_is_changed_on_the_site(site, cfg, con):
     assert "lighthouse" in page and "pier" in page
     assert sam.get("/tags?q=light").text.count('href="/tag/') == 1  # the filter picks from the kept list
     assert {"lighthouse", "pier"} <= set(sam.get("/api/tags/names").json())
+
+
+def test_the_family_pages_use_the_list_of_people_already_worked_out(site, cfg, con, monkeypatch):
+    """Everyone's photos and portraits aren't gone through again for each visit to the Family page and the tree."""
+    asked = []
+    real = catalog.people
+    monkeypatch.setattr(catalog, "people", lambda c, everyone=False: asked.append(everyone) or real(c, everyone))
+    sam, cora = on_one_app(cfg, con, site["who"]["Sam"], site["who"]["Cora"])
+    for _ in range(2):
+        assert sam.get("/people").status_code == sam.get("/family").status_code == 200
+        assert sam.get("/family/tree").status_code == 200
+    assert sorted(asked) == [False, True]
+    assert cora.get("/family").status_code == 200  # hers is her own
+    assert sorted(asked) == [False, True, True]
 
 
 def test_what_is_kept_is_each_viewers_own(site, cfg, con):
@@ -144,3 +158,8 @@ def test_worked_out_once_however_many_ask_at_once(site, cfg, con, monkeypatch):
     assert len(worked) == 1 and answers == [["Ann", "Bob"]] * 8
     kept.changed()
     assert kept.get(("names",), 60, names) == ["Ann", "Bob"] and len(worked) == 2
+    through = lambda mark: kept.get(("queue",), 60, names, through_changes=True, mark=mark)
+    for mark, times in (("1", 3), ("1", 3), ("2", 4), ("2", 4)):  # what it goes by changed: worked out again
+        through(mark)
+        kept.changed()
+        assert len(worked) == times

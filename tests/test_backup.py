@@ -10,7 +10,8 @@ from datetime import datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from lineagebox import accounts, backup, cli, db, documents, export, people, settings, tagging, worker
+from lineagebox import (accounts, backup, cli, db, documents, export, historical, music, people, settings, tagging,
+                        worker)
 from lineagebox.ingest import ingest
 from lineagebox.scan import scan
 from lineagebox.web import app as webapp
@@ -179,6 +180,59 @@ def test_the_worker_makes_one_a_day(known, con, cfg):
     assert not backup.due(con, dataclasses.replace(quiet, backup_enabled=False), datetime.now() + timedelta(days=1))
 
 
+def test_the_familys_own_slideshow_music_is_copied_too(known, con, cfg, tmp_path, monkeypatch):
+    """It is in the data folder, not in the catalog, and can't be made again: a catalog put back would list tracks
+    that aren't there."""
+    monkeypatch.setattr(music.video, "available", lambda: False)  # what is in the file isn't looked at then
+    added = []
+    for name in ("Ann's waltz.mp3", "Ben's march.mp3"):
+        part = tmp_path / "upload"
+        part.write_bytes(name.encode() * 500)
+        (cfg.data_dir / "music").mkdir(exist_ok=True)
+        added.append(music.track(con, music.add(con, cfg, None, name, part)["id"]))
+    backup.make(con, cfg)
+    beside = nightly(cfg) / "music"
+    assert {p.name: p.read_bytes() for p in beside.iterdir()} == {
+        r["file"]: music.path_of(cfg, r).read_bytes() for r in added}
+    # taken away for good: gone from beside the next copy. No room for another: said, and the catalog's copy stands
+    con.execute("DELETE FROM music WHERE id = ?", (added[0]["id"],))
+    con.commit()
+    backup.make(con, cfg)
+    assert [p.name for p in beside.iterdir()] == [added[1]["file"]]
+    (beside / added[1]["file"]).unlink()
+    size = backup._size(con)
+    monkeypatch.setattr(backup.shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(
+        2**40, 0, backup.RESERVE + (5 if path == beside else size + 5)))
+    assert backup.make(con, cfg)["failed"] is None
+    assert list(beside.iterdir()) == []
+    assert "slideshow music could not all be copied" in con.execute(
+        "SELECT group_concat(message, ' ') FROM activity").fetchone()[0]
+
+
+def test_whatever_else_is_in_the_backup_folder_is_never_deleted(known, con, cfg, tmp_path, monkeypatch):
+    """The folder is one someone picked, on a NAS say: its own music and stories folders may be the family's, with
+    years of songs and letters in them. Only what LineageBox put there goes, once the catalog no longer has it."""
+    monkeypatch.setattr(music.video, "available", lambda: False)
+    share = tmp_path / "nas"
+    cfg = dataclasses.replace(cfg, backup_folder=str(share))
+    theirs = [share / "music" / "Dad's waltz.mp3", share / "music" / "Choir 1988" / "01 Hymn.flac",
+              share / "stories" / "Grandma" / "letters.docx"]
+    for path in theirs:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"the family's")
+    (cfg.data_dir / "music").mkdir(exist_ok=True)
+    (cfg.data_dir / "stories").mkdir(exist_ok=True)
+    part = tmp_path / "upload"
+    part.write_bytes(b"a march" * 500)
+    track = music.track(con, music.add(con, cfg, None, "march.mp3", part)["id"])
+    backup.make(con, cfg)
+    assert (share / "music" / track["file"]).is_file() and all(p.is_file() for p in theirs)
+    con.execute("DELETE FROM music")
+    con.commit()
+    backup.make(con, cfg)
+    assert not (share / "music" / track["file"]).exists() and all(p.is_file() for p in theirs)
+
+
 def test_status_says_when_there_has_been_no_copy_for_days(known, con, cfg):
     made = backup.make(con, cfg)["last"]["file"]
     client = TestClient(webapp.create_app(cfg), client=LAN)
@@ -255,7 +309,7 @@ def test_the_export_holds_the_tree_and_what_the_family_said(known, con, cfg, tmp
     assert blue["people"] == [known["ada"]] and blue["tags"] == ["beach"]
     assert blue["document"] == {"kind": "certificate", "title": "Ada's birth certificate", "records": [
         {"event": {"tag": "BIRT", "date": "3 MAR 1950", "place": "Portland, Oregon", "person": known["ada"]}},
-        {"person": known["ada"]}]}
+        {"person": known["ada"]}], "by_hand": True, "pages": [{"page": 1, "sha256": blue["sha256"]}]}
     assert counts.pop("sidecars") == len([n for n in z.namelist() if n.startswith("xmp/")])
     assert counts.pop("stories") == 0  # recorded stories: tests/test_stories.py
     assert counts.pop("sources") == 0  # written sources: tests/test_life_story.py
@@ -358,6 +412,37 @@ def test_what_a_copy_that_is_no_catalog_says(tmp_path, monkeypatch, known, con, 
     assert r.status_code == 409 and "PUID" in r.json()["detail"]
     assert backup.nightly(con, cfg) is None  # the worker's: noted for the Status page, and the pass goes on
     assert "PUID" in settings.problems(con)["backup"]["message"]
+
+
+def test_the_export_holds_what_the_familys_papers_say(known, con, cfg, tmp_path):
+    """The words typed or corrected page by page, the scans a paper is made of in their order, its date and writer as
+    it says them, and whom it names, those said not to be in it too."""
+    letter, later = image_of(con, rel("transparent.png")), known["zoo"]
+    historical.make(con, letter, "Letter", "A letter", text="Dear Ada, the harvest is in.", model="m")
+    historical.add_pages(con, letter, [later])
+    historical.set_text(con, letter, 2, "Your brother, Emil")
+    historical.set_details(con, letter, historical.Details("Letter", "Emil's letter", "3 June 1931", "Uncle Emil", "Ada"))
+    con.executemany("""INSERT INTO paper_person(paper_id, person_id, role, name, state, at, pages)
+                       VALUES (?, ?, ?, ?, ?, '2026-12-01', ?)""",
+                    [(letter, known["ada"], "received", "Ada", "user", "[1]"), (letter, known["owen"], "named", "Owen",
+                                                                               "not", None)])
+    pdf = known["blue"]  # a file with words of its own, which stay in the file, but for the page someone put right
+    con.execute("UPDATE image SET media = 'document' WHERE id = ?", (pdf,))
+    con.execute("DELETE FROM paper_page WHERE paper_id = ?", (pdf,))
+    con.executemany("INSERT INTO paper_page(paper_id, n, text, text_source) VALUES (?, ?, ?, ?)",
+                    [(pdf, 1, "The file's own words", "file"), (pdf, 2, "Put right by hand", "user")])
+    con.commit()
+    export.write(con, cfg, tmp_path / "export.zip")
+    with zipfile.ZipFile(tmp_path / "export.zip") as z:
+        photos = {p["sha256"]: p for p in json.loads(z.read("photos.json"))["photos"]}
+    sha = lambda i: con.execute("SELECT sha256 FROM image WHERE id = ?", (i,)).fetchone()[0]  # noqa: E731
+    assert photos[sha(letter)]["document"] == {
+        "kind": "Letter", "title": "Emil's letter", "records": [], "by_hand": True, "written": "3 June 1931",
+        "sender": "Uncle Emil", "recipient": "Ada", "not_people": [known["owen"]],
+        "people": [{"person": known["ada"], "role": "received", "name": "Ada", "pages": [1], "named_by": "hand"}],
+        "pages": [{"page": 1, "sha256": sha(letter), "words": "Dear Ada, the harvest is in.", "words_by": "ai"},
+                  {"page": 2, "sha256": sha(later), "words": "Your brother, Emil", "words_by": "hand"}]}
+    assert photos[sha(pdf)]["document"]["pages"] == [{"page": 2, "words": "Put right by hand", "words_by": "hand"}]
 
 
 def test_the_export_writes_every_field_its_format_describes(known, con, cfg, tmp_path):

@@ -9,9 +9,11 @@ them over the photos in between, as a clock that drifted; before the first pin a
 amount holds. Photos with someone named in them before they were born (face_ages) are marked, as the usual sign.
 
 The stretches are kept (camera_clock): a photo of that camera read again later, or copied in again, is moved too
-(ingest calls apply_new), and a stretch can run on to every later photo, those read later too. image.camera_taken_at
-keeps what the camera wrote, so a stretch changed works from that and never moves a photo twice. A date set by hand is
-the person's and stays; its automatic date, to go back to, is moved. Undoable on Recent changes like any change (the
+(ingest calls apply_new), and a stretch can run on to every later photo, those read later too. Once its clock is set
+right again, such a stretch would put the photos taken since in the future: the first one read says when that was
+(right_at), and the photos from it on keep the camera's dates. image.camera_taken_at keeps what the camera wrote, so a
+stretch changed works from that and never moves a photo twice. A date set by hand is the person's and stays; its
+automatic date, to go back to, is moved. Undoable on Recent changes like any change (the
 routes keep it with changes.tracking; undoing calls redate).
 """
 import calendar
@@ -32,7 +34,7 @@ FIRST_PHOTO_YEAR = 1826  # the oldest photograph known: a date before it is a ty
 PER_PAGE = 300  # a month's photos shown at once
 REINDEX_AT_ONCE = 200  # photos searched again at once; more wait for the worker's next pass (search_stale)
 _EPOCH = datetime(1970, 1, 1)
-_COLUMNS = ("i.id, i.sha256, i.media, i.dup_group_id, i.taken_at, i.taken_at_source, i.auto_taken_at, "
+_COLUMNS = ("i.id, i.sha256, i.media, i.dup_group_id, i.taken_at, i.taken_at_source, i.date_text, i.auto_taken_at, "
             "i.auto_taken_at_source, i.camera_taken_at")
 
 
@@ -93,9 +95,24 @@ def stretch(con: sqlite3.Connection, stretch_id: int) -> dict | None:
     return _stretch(row) if row else None
 
 
+def holds(s: dict, own: str) -> bool:
+    """Whether a date the camera wrote is one of the stretch's: not once its clock was set right again (right_at)."""
+    return s["first"] <= own <= s["last"] and not (s.get("right_at") and own >= s["right_at"])
+
+
 def holding(camera_stretches: list[dict], own: str) -> dict | None:
     """The stretch a date the camera wrote is in, or None."""
-    return next((s for s in camera_stretches if s["first"] <= own <= s["last"]), None)
+    return next((s for s in camera_stretches if holds(s, own)), None)
+
+
+def _over(s: dict, first: str, last: str) -> bool:
+    """Whether the stretch has some of the dates from first to last."""
+    return s["first"] <= last and first <= s["last"] and not (s["right_at"] and first >= s["right_at"])
+
+
+def _soon() -> str:
+    """A photo can't have been taken after this (a day's grace for time zones)."""
+    return (datetime.now() + timedelta(days=1)).isoformat(timespec="seconds")
 
 
 def date_for(camera_stretches: list[dict], own: str) -> str:
@@ -152,7 +169,7 @@ def real_date(day: str, at: str, own: str) -> str:
     real = datetime.combine(d, t.replace(microsecond=0, tzinfo=None))
     if real.year < FIRST_PHOTO_YEAR:
         raise Problem("That's before any photo was taken: check the year.")
-    if real > datetime.now() + timedelta(days=1):
+    if real.isoformat(timespec="seconds") > _soon():
         raise Problem("That day hasn't come yet: check the year.")
     return real.isoformat(timespec="seconds")
 
@@ -163,22 +180,22 @@ def _check(con: sqlite3.Connection, new: dict) -> None:
     if new["last"] < new["first"]:
         raise Problem("The last photo comes before the first.")
     for other in stretches(con, new["camera"]):
-        if other["id"] != new.get("id") and other["first"] <= new["last"] and new["first"] <= other["last"]:
+        if other["id"] != new.get("id") and _over(other, new["first"], new["last"]):
             raise Problem("Some of these photos are put right already, with others: change those instead, or put them "
                           "back first.")
     pins = new["pins"]
     if not pins:
         raise Problem("Say when one of its photos was really taken.")
-    if any(not new["first"] <= p["at"] <= new["last"] for p in pins):
+    if any(not holds(new, p["at"]) for p in pins):
         raise Problem("That photo isn't one of these.")
     for a, b in zip(pins, pins[1:]):
         if b["real"] < a["real"]:
             raise Problem(f"The camera took that one after the photo dated {a['real'][:16].replace('T', ' ')}, so it "
                           "can't have been taken before it: a clock only runs forward.")
-    soon = (datetime.now() + timedelta(days=1)).isoformat(timespec="seconds")
+    soon = _soon()
     for r in con.execute(f"SELECT {_COLUMNS} FROM image i WHERE i.camera = ?", (new["camera"],)):
         own = own_date(r)
-        if own and new["first"] <= own <= new["last"] and moved(own, offset(pins, own)) > soon:
+        if own and holds(new, own) and moved(own, offset(pins, own)) > soon:
             raise Problem(f"That would put a photo the camera dated {own[:10]} in the future: check the date, or end "
                           "the wrong dates sooner.")
 
@@ -203,15 +220,15 @@ def create(con: sqlite3.Connection, camera: str, first_id: int, last_id: int | N
 
 def _kept(con: sqlite3.Connection, s: dict) -> None:
     _check(con, s)
-    con.execute("UPDATE camera_clock SET first = ?, last = ?, pins = ? WHERE id = ?",
-                (s["first"], s["last"], json.dumps(s["pins"]), s["id"]))
+    con.execute("UPDATE camera_clock SET first = ?, last = ?, pins = ?, right_at = ? WHERE id = ?",
+                (s["first"], s["last"], json.dumps(s["pins"]), s["right_at"], s["id"]))
     _apply(con, s["camera"])
 
 
 def pin(con: sqlite3.Connection, s: dict, image_id: int, day: str, at: str) -> None:
     """One more of the stretch's photos said to have been taken on day at a time (or its date said again). Commits."""
     p = _photo(con, s["camera"], image_id)
-    if not s["first"] <= p["own"] <= s["last"]:
+    if not holds(s, p["own"]):
         raise Problem("That photo isn't one of these.")
     real = real_date(day, at, p["own"])
     pins = [q for q in s["pins"] if q["image"] != image_id and q["at"] != p["own"]]  # a photo taken the same second
@@ -240,7 +257,8 @@ def bounds(con: sqlite3.Connection, s: dict, first_id: int | None = None, last_i
     pins = [q for q in s["pins"] if first <= q["at"] <= last]
     if not pins:
         raise Problem("Keep at least one of the photos you dated in it, or put them all back instead.")
-    _kept(con, {**s, "first": first, "last": last, "pins": pins})
+    right_at = None if to_end or last_id is not None else s["right_at"]  # where it ends was said again
+    _kept(con, {**s, "first": first, "last": last, "pins": pins, "right_at": right_at})
     return len(s["pins"]) - len(pins)
 
 
@@ -256,7 +274,7 @@ def count(camera_photos: list[dict], first: str, last: str) -> int:
 
 def _apply(con: sqlite3.Connection, camera: str) -> None:
     """Every photo of the camera dated from what it wrote and its stretches, then their copies and the search."""
-    changed = _redate(con, stretches(con, camera), con.execute(
+    changed = _redate(con, camera, con.execute(
         f"SELECT {_COLUMNS} FROM image i WHERE i.camera = ?", (camera,)).fetchall())
     con.commit()
     from lineagebox import dedup  # copies of these photos take their new dates
@@ -266,27 +284,41 @@ def _apply(con: sqlite3.Connection, camera: str) -> None:
 
 def apply_new(con: sqlite3.Connection, image_id: int, camera: str | None) -> None:
     """A photo just read (ingest): moved as the camera's stretches say. Doesn't commit."""
-    if not camera:
-        return
-    if camera_stretches := stretches(con, camera):
-        _redate(con, camera_stretches, con.execute(f"SELECT {_COLUMNS} FROM image i WHERE i.id = ?",
-                                                   (image_id,)).fetchall())
+    if camera:
+        _redate(con, camera, con.execute(f"SELECT {_COLUMNS} FROM image i WHERE i.id = ?", (image_id,)).fetchall())
 
 
 def redate(con: sqlite3.Connection, camera: str) -> int:
     """Every photo of the camera dated again from what it wrote and the stretches kept: once a change is undone
     (Recent changes puts back only the photos it moved), the photos read since, which apply_new moved, go back too.
     Commits. Returns how many photos' dates changed."""
-    changed = _redate(con, stretches(con, camera), con.execute(
+    changed = _redate(con, camera, con.execute(
         f"SELECT {_COLUMNS} FROM image i WHERE i.camera = ?", (camera,)).fetchall())
     con.commit()
     _search_again(con, changed)
     return len(changed)
 
 
-def _redate(con: sqlite3.Connection, camera_stretches: list[dict], rows) -> list[int]:
-    """Date each photo from what its camera wrote and the stretches. Returns the photos whose date changed."""
+def _set_right(con: sqlite3.Connection, camera: str, rows) -> list[dict]:
+    """The camera's stretches, once the one that runs on to every later photo ends (right_at) at the first of these
+    photos it would put in the future: the camera's clock was right again by then."""
+    camera_stretches = stretches(con, camera)
+    soon = _soon()
+    for s in camera_stretches:
+        if s["last"] != END:
+            continue
+        ahead = min((own for r in rows if (own := own_date(r)) and holds(s, own)
+                     and moved(own, offset(s["pins"], own)) > soon), default=None)
+        if ahead:
+            s["right_at"] = ahead
+            con.execute("UPDATE camera_clock SET right_at = ? WHERE id = ?", (ahead, s["id"]))
+    return camera_stretches
+
+
+def _redate(con: sqlite3.Connection, camera: str, rows) -> list[int]:
+    """Date each of the camera's photos from what it wrote and its stretches. Returns those whose date changed."""
     changed = []
+    camera_stretches = _set_right(con, camera, rows)
     for r in rows:
         own = own_date(r)
         if own is None:
@@ -347,13 +379,15 @@ def amount(seconds: int, at: str = "") -> list[tuple[int, str]]:
 
 def described(s: dict, camera_photos: list[dict]) -> dict:
     """A stretch for the page: its first and last photo, how many it holds, how far they move (at its start and end,
-    which differ when its clock drifted) and its pins with their photos."""
-    inside = [p for p in camera_photos if s["first"] <= p["own"] <= s["last"]]
+    which differ when its clock drifted) and its pins with their photos. One whose clock was set right again since
+    (right_at) is shown to its last photo before that."""
+    inside = [p for p in camera_photos if holds(s, p["own"])]
     start = offset(s["pins"], inside[0]["own"] if inside else s["first"])
     end = offset(s["pins"], inside[-1]["own"] if inside else s["pins"][-1]["at"])
     by_id = {p["id"]: p for p in inside}
     return {**s, "count": len(inside), "first_photo": inside[0] if inside else None,
             "last_photo": inside[-1] if inside else None, "open": s["last"] == END,
+            "until": inside[-1]["own"] if inside and s["right_at"] else s["last"],
             "move": start, "drift": end - start,
             "pinned": [{**q, "photo": by_id.get(q["image"])} for q in s["pins"]]}
 
@@ -452,5 +486,5 @@ def _draft(camera_photos: list[dict], camera_stretches: list[dict], start: dict 
     first, last = start["own"], END if to == "end" else end["own"] if end else None
     return {"from": start, "to": end, "open": to == "end", "first": first, "last": last,
             "count": count(camera_photos, first, last) if last else None,
-            "over": next((s for s in camera_stretches if last and s["first"] <= last and first <= s["last"]), None)}
+            "over": next((s for s in camera_stretches if last and _over(s, first, last)), None)}
 

@@ -3,8 +3,8 @@
 {% block main %}
 <nav class="crumbs"><a href="/family">{% trans %}Family{% endtrans %}</a><span class="sep">/</span><h1>{% trans %}Names to check{% endtrans %}</h1></nav>
 <p class="meta">{% trans done=done|number %}Family tree programs keep given names and surnames apart, and whether a surname is a birth (maiden) or
-married name. Each name was split at its last word; a surname with a spouse counts as married. Fix what's wrong and
-press Save, or accept every one as shown. {{ done }} checked so far.{% endtrans %}</p>
+married name. Each name was split at its last word, without a Jr. or III after it, and counts as a birth name until
+another birth name is added. Fix what's wrong and press Save, or accept every one as shown. {{ done }} checked so far.{% endtrans %}</p>
 {% if rows %}
 <p><button type="button" class="primary" data-api="/api/family/names/confirm" data-reload
   data-confirm="{{ _('Accept all %(rows)s names as they are shown?', rows=rows|length) }}">{% trans rows=rows|length %}Accept all {{ rows }} as shown{% endtrans %}</button></p>

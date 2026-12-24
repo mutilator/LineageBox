@@ -6,7 +6,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from lineagebox import catalog, changes, describe, llm, progress, search, settings, tagging
+from lineagebox import catalog, changes, describe, llm, progress, retry, search, settings, tagging
 from lineagebox.access import EVERYONE
 from lineagebox.describe import _record
 from lineagebox.folders import FolderIndex
@@ -94,6 +94,16 @@ def test_described_again_as_asked_keeping_what_people_said(lib, cfg, seeing):
     assert describe.requests(con)[0]["model"] is None
 
 
+def test_the_same_model_by_its_longer_name_describes_nothing_again(lib, cfg):
+    con, now = lib, settings.save(lib, cfg, {"ollama_model": "gemma3"})
+    for r in describe.pending(con, now.ollama_model):
+        _record(con, r["id"], now.ollama_model, {"caption": "A day out."}, FolderIndex(con))
+    con.commit()
+    now = settings.save(con, cfg, {"ollama_model": "gemma3:latest", "ollama_embed_model": "nomic-embed-text:latest"})
+    assert (now.ollama_model, now.ollama_embed_model) == ("gemma3", "nomic-embed-text")
+    assert describe.count_pending(con, now.ollama_model) == 0
+
+
 def test_ticked_photos_described_again_and_a_model_that_cant(lib, cfg, seeing):
     con = lib
     blue, zoo = image_of(con, BLUE), image_of(con, ZOO)
@@ -115,6 +125,16 @@ def test_ticked_photos_described_again_and_a_model_that_cant(lib, cfg, seeing):
     assert off.describe_enabled is False
     r = web.post(f"/api/images/{blue}/describe-again", headers=APP)
     assert r.status_code == 409 and "switched off" in r.json()["detail"]
+
+
+def test_a_photo_that_failed_before_is_described_as_soon_as_asked(lib, cfg, seeing):
+    con, blue = lib, image_of(lib, BLUE)
+    for _ in range(4):  # the answers about it weren't JSON: not tried again for days
+        retry.later(con, "describe", blue, "ValueError: not JSON")
+    web = TestClient(webapp.create_app(cfg), client=LAN)
+    assert web.post(f"/api/images/{blue}/describe-again", json={"ai_model": "gemma3:12b"}, headers=APP).is_success
+    assert describe.count_requests(con) == 1  # shown on the Status page, and done on the next pass
+    assert describe.describe_requests(con, cfg).done == 1
 
 
 def test_members_ask_with_the_usual_model_for_their_own_photos(con, cfg, library, seeing):

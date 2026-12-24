@@ -44,6 +44,9 @@
   </div>
 {%- endmacro %}
 
+{%- if counts and not one %}
+<span hidden data-naming-left='{{ counts|tojson }}'></span>
+{%- endif %}
 {%- if card is none %}
 <section class="naming-card naming-done">
   <div class="naming-ask">

@@ -275,6 +275,29 @@ def test_events_are_kept_ninety_days(con, cfg):
     assert con.execute("SELECT count(*) FROM outbox WHERE at = ?", (old,)).fetchone()[0] == 0
 
 
+def test_what_comes_after_events_went_away_is_new(fam, con, cfg):
+    """An event's number is never given to a later one: after a quiet season's events were all cleared, or the newest
+    went with its photo, the next is as new as any, though the mark of what was seen stays where it was."""
+    cora, photo = access.compute(con, fam["who"]["Cora"]), fam["photos"]["cora_bart.jpg"]
+    for _ in range(3):
+        outbox.add(con, "new_photos", data={"ids": [photo]})
+    con.commit()
+    outbox.mark_seen(con, cora, 3)
+    assert outbox.unseen(con, cora) == 0
+    con.execute("UPDATE outbox SET at = ?", ((datetime.now() - timedelta(days=outbox.KEEP_DAYS + 1)).isoformat(),))
+    con.commit()
+    outbox.after_pass(con, cfg)
+    con.execute("DELETE FROM outbox")  # and what this pass told
+    latest = outbox.add(con, "new_photos", data={"ids": [photo]})
+    con.commit()
+    assert outbox.unseen(con, cora) == 1
+    outbox.mark_seen(con, cora, con.execute("SELECT max(id) FROM outbox").fetchone()[0])
+    con.execute("DELETE FROM outbox")
+    assert outbox.add(con, "new_photos", data={"ids": [photo]}) != latest
+    con.commit()
+    assert outbox.unseen(con, cora) == 1
+
+
 def test_without_accounts_the_house_has_one_list(con, cfg, library):
     scan(con, cfg)
     ingest(con, cfg)

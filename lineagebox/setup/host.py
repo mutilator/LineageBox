@@ -6,6 +6,9 @@ was started from and the one place it may write, is on the machine.
 Every path given or shown is the machine's own (/volume1/photo), never the container's (/host/volume1/photo).
 Symbolic links are followed as the machine would, inside /host: QNAP's /share/Photos is a link to
 /share/CACHEDEV1_DATA/Photos, which the container would otherwise look for in its own root.
+
+On Docker Desktop (Windows, a Mac), the machine's root is that of Docker's own small Linux, not the person's computer.
+Its name, time zone, users and folders say nothing of the computer, so none of them is told (docker_desktop).
 """
 import glob
 import os
@@ -53,6 +56,11 @@ class Host:
     def available(self):
         """Whether the machine's root is there to look at."""
         return (self.root / "etc").is_dir()
+
+    @property
+    def docker_desktop(self):
+        """Whether /host is Docker Desktop's own small Linux, which names itself so, and not the person's computer."""
+        return "docker desktop" in self.read("/etc/os-release").lower()
 
     @property
     def can_save(self):
@@ -147,15 +155,22 @@ class Host:
 
     def detect(self, systems):
         """What can be told of the machine: the nas.toml entry and model, its name, processor, memory, graphics cards,
-        Docker's socket, time zone, users, and compose.yaml's folder."""
-        found = next((s for s in systems.values() if s.get("detect") and any(self.matches(d) for d in s["detect"])),
-                     None)
+        Docker's socket, time zone, users, and compose.yaml's folder. Of Docker Desktop's small Linux, only which kind of
+        computer it is on and compose.yaml's folder there: the page and nas.toml say the rest."""
+        desktop = self.docker_desktop
+        found = next((s for s in systems.values() if bool(s.get("docker_desktop")) == desktop and s.get("detect")
+                      and any(self.matches(d) for d in s["detect"])), None)
+        if desktop:
+            return {"docker_desktop": True, "system": found["id"] if found else "", "model": "", "host_name": "",
+                    "socket": "", "tz": "", "users": [], "install_owner": None, "can_save": self.can_save,
+                    "install_dir": self.install_dir() if self.install.is_dir() else None}
         model = self.model(found["model_from"]) if found and found.get("model_from") else ""
         # this machine's own app users below 1000 too (Unraid's nobody, TrueNAS's apps); root is a choice of its own
         ours = (found or {}).get("users", [])
         also = {u["uid"] for u in ours} - {0}
         name = (self.read("/etc/hostname").strip().splitlines() or [""])[0].strip()
         return {
+            "docker_desktop": False,
             "system": found["id"] if found else "",
             "model": model,
             "host_name": name if re.fullmatch(r"[A-Za-z0-9_.\-]{1,63}", name) else "",
@@ -230,8 +245,8 @@ class Host:
                 {g: info["name"] for g, info in self.groups().items()})
 
     def look(self, path, uid=None, gid=None, names=None):
-        """A folder of the machine: there or not, its owner, whether user uid in group gid could write it (by its
-        permissions; ACLs, as a Synology's shared folders have, may let more in), on a network share or not."""
+        """A folder of the machine: there or not, its owner, whether user uid in group gid could read and write it (by
+        its permissions; ACLs, as a Synology's shared folders have, may let more in), on a network share or not."""
         here = self.inside(path)
         out = {"path": path, "exists": False}
         try:
@@ -243,7 +258,7 @@ class Host:
                    user=users.get(st.st_uid, ""), group=groups.get(st.st_gid, ""),
                    network=self.fs_type(path) if self.is_network(path) else "")
         if uid is not None and gid is not None:
-            out["writable"] = writable(st, uid, gid)
+            out["readable"], out["writable"] = readable(st, uid, gid), writable(st, uid, gid)
         return out
 
     def browse(self, path, uid=None, gid=None):
@@ -278,7 +293,8 @@ class Host:
 
     def install_dir(self):
         """/install's path on the machine, found by matching its mount with one under /host and checking it is the
-        same folder; None when it can't be told (Docker Desktop, say): the page asks then."""
+        same folder; None when it can't be told: the page asks then. Docker Desktop has the computer's folders in
+        several places of its Linux: the one that gives the computer's own path counts."""
         all_ = mounts(self._mountinfo())
         mine = [m for m in all_ if m["point"] == self.install.as_posix()]
         if not mine:
@@ -300,7 +316,9 @@ class Host:
                 there = os.stat(self.inside(path))
             except (OSError, TypeError):
                 continue
-            if (there.st_dev, there.st_ino) == (st.st_dev, st.st_ino):
+            if (there.st_dev, there.st_ino) != (st.st_dev, st.st_ino):
+                continue
+            if path := computers(path) if self.docker_desktop else path:
                 return path
         return None
 
@@ -311,12 +329,33 @@ class Host:
             return ""
 
 
+def computers(path):
+    """The computer's own path for one of Docker Desktop's small Linux, where its drives and folders are: C:/lineagebox
+    for /mnt/host/c/lineagebox, /Users/anna for /host_mnt/Users/anna. None for a folder of that Linux itself (or of a
+    WSL one), which the computer has no such path for."""
+    m = re.fullmatch(r"(?:/run/desktop)?/(?:mnt/host|host_mnt)/(.+)", path)
+    if not m:
+        return None
+    first, _, rest = m.group(1).partition("/")
+    if re.fullmatch(r"[A-Za-z]", first):
+        return f"{first.upper()}:/{rest}"
+    return "/" + m.group(1) if path.startswith("/host_mnt/") else None
+
+
 def writable(st, uid, gid):
     """Whether a container running as uid:gid could write a folder of this stat. Docker gives a numeric user: "uid:gid"
     no other groups, so only the owner's, that group's and everyone's permissions count."""
+    return _allowed(st, uid, gid, stat.S_IWUSR | stat.S_IXUSR)
+
+
+def readable(st, uid, gid):
+    """The same for reading it: listing what is in it, and opening that."""
+    return _allowed(st, uid, gid, stat.S_IRUSR | stat.S_IXUSR)
+
+
+def _allowed(st, uid, gid, need):
     if uid == 0:
         return True   # root: with the wizard's root choice, DAC_OVERRIDE lets it
-    need = stat.S_IWUSR | stat.S_IXUSR
     if st.st_uid == uid:
         return st.st_mode & need == need
     if st.st_gid == gid:

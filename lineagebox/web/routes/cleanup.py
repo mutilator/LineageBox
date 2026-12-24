@@ -15,6 +15,7 @@ from lineagebox import private  # Cleanup → Private papers' count
 from lineagebox import removal  # Cleanup → Suggested for removal's count
 from lineagebox.web.common import ADMIN, MEMBER, ImageIds, SameBody, UndoSinceBody, from_app, merge_spec, moved_answer
 from lineagebox.web.deps import con, page, paging, site, viewer, writer
+from lineagebox.web.routes.albums import remember_undone
 from lineagebox.web.site import Site
 
 router = APIRouter()
@@ -35,6 +36,7 @@ ACCESS = {
     "/api/same/different": ADMIN,
     "/cleanup/copies": ADMIN,
     "/cleanup/similar": MEMBER,  # a member: of the photos they see, to suggest for removal (listed)
+    "/api/similar/remove": ADMIN,
     "/api/similar/remove-all": ADMIN,
     "/cleanup/blurry": MEMBER,  # a member: of the photos they see
     "/cleanup/reference/{kind}": MEMBER,  # a member: of the photos they see
@@ -202,18 +204,20 @@ def cleanup_family_page(request: Request, v=Depends(viewer), c=Depends(con), w=D
 
 
 @router.get("/cleanup/damaged", response_class=HTMLResponse)
-def damaged_page(request: Request, c=Depends(con)):
-    """Files a disk spoilt (check.py), to remove or to keep; how far the checking is."""
-    return page(request, "cleanup_damaged.html", nav="cleanup", files=check.damaged(c), p=check.progress(c))
+def damaged_page(request: Request, c=Depends(con), s: Site = Depends(site)):
+    """Files a disk damaged (check.py), to remove or to keep; how far the checking is."""
+    return page(request, "cleanup_damaged.html", nav="cleanup", files=check.damaged(c, s.cfg), p=check.progress(c))
 
 
 @router.post("/api/damaged/remove", dependencies=[Depends(from_app)])
 def remove_damaged(body: ImageIds, c=Depends(con), s: Site = Depends(site)):
     """The ticked damaged files (their file ids, sent as image_ids by the tick-photos form) to the Removed folder,
-    the only copy of a photo too: a damaged copy is no copy."""
+    the only copy of a photo too: a damaged copy is no copy. Not the first page of a document whose other pages,
+    which may be fine, would go with it."""
     ids = [r[0] for r in c.execute("""SELECT id FROM file WHERE damage IS NOT NULL AND NOT missing
                                        AND id IN (SELECT value FROM json_each(?))""", (json.dumps(body.image_ids),))]
-    return moved_answer(cleanup.remove_files(c, s.live(c), ids, body.reason, keep_last_copy=False))
+    return moved_answer(cleanup.remove_files(c, s.live(c), ids, body.reason, keep_last_copy=False,
+                                             pages_in=None))
 
 
 @router.post("/api/damaged/ok", dependencies=[Depends(from_app)])
@@ -236,27 +240,31 @@ def recent_changes_page(request: Request, members: bool = False, c=Depends(con))
 
 
 @router.post("/api/changes/{change_id}/undo", dependencies=[Depends(from_app)])
-def undo_change(change_id: int, c=Depends(con)):
+def undo_change(change_id: int, c=Depends(con), s: Site = Depends(site)):
     try:
         summary = changes.undo(c, change_id)
     except changes.Conflict as e:
         raise HTTPException(409, str(e)) from None
+    remember_undone(s, c, [change_id])
     return {"message": f"Undone: {summary}", "reload": True}
 
 
 @router.post("/api/changes/{change_id}/undo-own", dependencies=[Depends(from_app)])
-def undo_own_change(change_id: int, v=Depends(viewer), w=Depends(writer)):
+def undo_own_change(change_id: int, v=Depends(viewer), w=Depends(writer), s: Site = Depends(site)):
     """The Undo shown just after a change: a member's own, for a while; anything, for an admin."""
     try:
         summary = changes.undo_own(w, v, change_id)
     except changes.Conflict as e:
         raise HTTPException(409, str(e)) from None
+    remember_undone(s, w, [change_id])
     return {"message": f"Undone: {summary}", "reload": True}
 
 
 @router.post("/api/changes/undo-since", dependencies=[Depends(from_app)])
-def undo_changes_since(body: UndoSinceBody, c=Depends(con)):
+def undo_changes_since(body: UndoSinceBody, c=Depends(con), s: Site = Depends(site)):
     done, skipped = changes.undo_since(c, body.account_id, body.since)
+    remember_undone(s, c, [r[0] for r in c.execute("SELECT id FROM change_log WHERE account_id = ? AND id >= ?",
+                                                   (body.account_id, body.since))])
     return {"message": f"Undid {done} change{'' if done == 1 else 's'}."
                        + (f" {len(skipped)} were changed again since and left as they are." if skipped else ""),
             "reload": True}
@@ -299,26 +307,35 @@ def not_the_same(body: SameBody, c=Depends(con)):
 def copies_page(request: Request, pg: int = Query(1, alias="page", ge=1), per: str | None = None,
                 c=Depends(con)):
     p = paging(request, "copies", pg, per, "25")
-    pairs, p.total = cleanup.copy_pairs(c, p.offset, p.size)
+    pairs = p.fill(lambda offset, size: cleanup.copy_pairs(c, offset, size))
     return page(request, "cleanup_copies.html", pairs=pairs, total=p.total, paging=p)
 
 
 @router.get("/cleanup/similar", response_class=HTMLResponse)
 def similar_page(request: Request, kind: str = "all", keep: str = "raw", pg: int = Query(1, alias="page", ge=1),
-                 per: str | None = None, v=Depends(viewer), c=Depends(con)):
+                 per: str | None = None, v=Depends(viewer), c=Depends(con), s: Site = Depends(site)):
     """Groups of similar shots to clear; a member's of the photos they see, to suggest for removal, without Keep (the
     library's lists are the admins') and without clearing every group at once."""
     if kind not in cleanup.SIMILAR_KINDS:
         raise HTTPException(404)
     p = paging(request, "similar", pg, per, "25")
     own = listed(c, v)
-    groups, p.total = cleanup.similar_groups(c, kind, keep != "jpeg", p.offset, p.size, own)
+    members = cleanup.similar_members(c, own)
+    # how many of each kind, kept a minute as the Cleanup page's numbers are: paging through them counts nothing again
+    counts = s.keep(v, ("cleanup", "similar kinds"), COUNTS_FOR, lambda: cleanup.similar_counts(c, members=members))
     bulk = kind in cleanup.COPY_KINDS and not v.limited
+    ticked = len(cleanup.similar_ticked(c, kind, keep != "jpeg", members)) if bulk else 0
+    groups = p.fill(lambda offset, size: cleanup.similar_groups(c, kind, keep != "jpeg", offset, size, members=members))
     return page(request, "cleanup_similar.html", groups=groups, total=p.total, paging=p,
                 kind=kind, keep=keep, kinds=cleanup.SIMILAR_KINDS,
-                hint=cleanup.SIMILAR_HINTS[kind], counts=cleanup.similar_counts(c, own),
-                bulk=bulk, ticked=len(cleanup.similar_ticked(c, kind, keep != "jpeg")) if bulk else 0,
+                hint=cleanup.SIMILAR_HINTS[kind], counts=counts, bulk=bulk, ticked=ticked,
                 page_query={"kind": kind, "keep": keep} if kind == "raw" else {"kind": kind})
+
+
+@router.post("/api/similar/remove", dependencies=[Depends(from_app)])
+def remove_ticked_similar(body: ImageIds, c=Depends(con), s: Site = Depends(site)):
+    """The ticked photos of Similar shots; one stays when those left of its group are damaged or gone from the disk."""
+    return moved_answer(cleanup.remove_images(c, s.live(c), body.image_ids, body.reason, similar=True))
 
 
 @router.post("/api/similar/remove-all", dependencies=[Depends(from_app)])
@@ -334,7 +351,8 @@ def blurry_page(request: Request, pg: int = Query(1, alias="page", ge=1), per: s
     """Photos with almost no sharp detail, worst first; a member's of the photos they see, to suggest for removal."""
     p = paging(request, "blurry", pg, per, "100")
     below = s.live(c).blurry_below
-    images, p.total = cleanup.blurry(c, below, p.offset, p.size, listed(c, v))
+    own = listed(c, v)
+    images = p.fill(lambda offset, size: cleanup.blurry(c, below, offset, size, own))
     return page(request, "cleanup_list.html", title="Blank and blurry", images=images, total=p.total, paging=p,
                 reason="blank or blurry", kind="blurry",
                 unmeasured=0 if v.limited else cleanup.summary(c, below, {"unmeasured"})["unmeasured"])
@@ -384,4 +402,4 @@ def kept_page(request: Request, c=Depends(con)):
 
 @router.post("/api/cleanup/copies", dependencies=[Depends(from_app)])
 def remove_copies(remove_from: int = Query(), keep_in: int = Query(), c=Depends(con), s: Site = Depends(site)):
-    return moved_answer(cleanup.remove_copies(c, s.live(c), remove_from, keep_in))
+    return moved_answer(cleanup.remove_copies(c, s.live(c), remove_from, keep_in), files=True)

@@ -9,8 +9,9 @@ API covers all of it.
 
 An app works **as the account that let it in**, and never does more than that account could. A family member's app
 sees only their part of the family, and only admins' apps do what only admins do (choose folders for files, import
-trees, merge people, make backups). Every change it makes is listed on **Cleanup → Recent changes** with an Undo, the
-same as a change made by hand.
+trees, merge people, make backups). Changes to people, life events, family links and papers are listed on **Cleanup →
+Recent changes** with an Undo, the same as changes made by hand. An import, an uploaded file and a tree problem marked
+fine are not listed and can't be undone: make a backup before an import.
 
 - [Connecting an AI assistant](#connecting-an-ai-assistant)
 - [What an app may do](#what-an-app-may-do)
@@ -46,11 +47,15 @@ and then brings you back to it.
 
 ## What an app may do
 
-- **Look only** lets it read the family tree, the historical papers and what is known about the photos (their files,
-  dates and who is in them). It can't change anything.
+- **Look only** lets it read the family tree, the historical papers, the photos' files (their paths and ids) and how
+  many photos each person is in. It can't change anything.
 - **Look and make changes** lets it also add and change people, life events, family links and papers, and add files.
-  Each change shows on **Cleanup → Recent changes**, where it can be undone. Each answer that made a change includes
-  its `undo` id, which the app can undo itself with `undo_change`.
+  Changes to people, life events, family links and papers show on **Cleanup → Recent changes**, where they can be
+  undone. The answer to each includes its `undo` id, which the app can undo itself with `undo_change` (a member's app
+  for 30 minutes; after that an admin can undo it on that page).
+- Bringing in an import (`apply_import`), putting a file in the library (`upload_file`) and marking a tree problem fine
+  (`family_check_ok`) have no undo. The way back from an import is a backup made before it (`make_backup`), which also
+  loses everything done since.
 - It sees and changes only what the account does. A member's app sees their part of the family
   ([access control](access-control.md)), and a member's files go into their own uploads folder. The admins' tools
   (folders, imports, merges, removals, backups, the worker's queue) are hidden from members' apps.
@@ -95,30 +100,30 @@ the body for a `POST`. The MCP endpoint lists each tool with its JSON schema, an
 |---|---|---|---|
 | `about` | `GET /api/v1/me` | looks | Who the app acts as, what its token may do, how much it sees |
 | `find_people` | `GET /api/v1/people` | looks | People by words of any of their names (`q`), or by a GEDCOM `uid` |
-| `get_person` | `GET /api/v1/people/{person_id}` | looks | Names, events (with the papers cited), parents, partners, siblings, children, papers and pages |
+| `get_person` | `GET /api/v1/people/{person_id}` | looks | Names, events (with the papers cited), parents, partners, siblings, children, papers and pages, life story and notes |
 | `add_person` | `POST /api/v1/people` | changes | Someone new, even when someone else has the name (with their file's `uid`, taken from someone they were mistaken for) |
-| `update_person` | `POST /api/v1/people/{person_id}` | changes | Their name, how it splits, sex, life story, notes |
+| `update_person` | `POST /api/v1/people/{person_id}` | changes | Their name, how it splits, sex, life story, notes (`add_to_notes` adds to them) |
 | `add_name` | `POST /api/v1/people/{person_id}/names` | changes | A birth, married or other name, kept whole |
 | `remove_name` | `POST /api/v1/names/{name_id}/remove` | changes | Take another name off |
 | `merge_people` | `POST /api/v1/people/{person_id}/merge` | changes, admins | Two who are one: everything goes to `into` |
 | `remove_person` | `POST /api/v1/people/{person_id}/remove` | changes, admins | Someone added by mistake |
-| `save_event` | `POST /api/v1/people/{person_id}/events` | changes | A life event, by GEDCOM tag, cited to a paper with `paper_id` |
+| `save_event` | `POST /api/v1/people/{person_id}/events` | changes | A life event, by GEDCOM tag, cited to a paper with `paper_id`; or, with its `id` (or a second birth or death), a change to one that is there |
 | `delete_event` | `POST /api/v1/events/{event_id}/remove` | changes | Delete a life event |
 | `move_event` | `POST /api/v1/events/{event_id}/move` | changes | Give a life event to someone else (people an import took for one) |
 | `link_family` | `POST /api/v1/people/{person_id}/family` | changes | `other_id` is their father, wife, adopted son, friend... |
 | `unlink_family` | `POST /api/v1/family/unlink` | changes | Take a family link off |
 | `set_parent_kind` | `POST /api/v1/family/kind` | changes | Born to, adopted by or fostered by |
 | `family_checks` | `GET /api/v1/family/checks` | looks | Cleanup → Family tree's problems: impossible dates, loops, one parent, maybe twice... |
-| `family_check_ok` | `POST /api/v1/family/checks/ok` | changes, admins | A problem that is fine as it is |
+| `family_check_ok` | `POST /api/v1/family/checks/ok` | changes, admins | A problem that is fine as it is (no undo) |
 | `find_files` | `GET /api/v1/files` | looks | Files under a folder, with their photo ids once the worker has read them |
 | `upload_file` | `POST /api/v1/files` | changes | A file into the library (admins pick the folder: `into`) |
 | `check_for_new_files` | `POST /api/v1/worker/check` | changes | Ask the worker to look for new files now |
 | `worker_status` | `GET /api/v1/status` | looks, admins | What the worker has left, stage by stage |
 | `find_papers` | `GET /api/v1/papers` | looks | Papers whose words match, with the lines that do; or all of a kind |
-| `get_paper` | `GET /api/v1/papers/{paper_id}` | looks | What a paper is, its pages and their words, who it names and on which pages |
+| `get_paper` | `GET /api/v1/papers/{paper_id}` | looks | What a paper is, its pages and their words (`from_page` to `to_page`), who it names and on which pages |
 | `make_paper` | `POST /api/v1/papers` | changes | A paper made of scans, in order, with each page's words |
 | `update_paper` | `POST /api/v1/papers/{paper_id}` | changes | Its kind, title, date, writer, recipient, summary |
-| `set_page` | `POST /api/v1/papers/{paper_id}/pages/{n}` | changes | One page's words, or that it is blank |
+| `set_page` | `POST /api/v1/papers/{paper_id}/pages/{n}` | changes | One page's words (empty clears them), or that it is blank (`false`: it isn't, and the AI reads it again) |
 | `add_paper_pages` | `POST /api/v1/papers/{paper_id}/pages` | changes | More scans after its last page |
 | `link_people_to_paper` | `POST /api/v1/papers/{paper_id}/people` | changes | Who it tells of, and the pages each is on |
 | `unlink_person_from_paper` | `POST /api/v1/papers/{paper_id}/people/{person_id}/remove` | changes | It isn't about them |
@@ -127,9 +132,13 @@ the body for a `POST`. The MCP endpoint lists each tool with its JSON schema, an
 | `start_import` | `POST /api/v1/imports` | changes, admins | Read a GEDCOM file and match its people (changes nothing yet) |
 | `get_import` | `GET /api/v1/imports/{import_id}` | looks, admins | Its matches, and the checks to settle before it comes in |
 | `choose_in_import` | `POST /api/v1/imports/{import_id}/choices` | changes, admins | Who they are here; doubts and clashes settled |
-| `apply_import` | `POST /api/v1/imports/{import_id}/apply` | changes, admins | Bring it in |
+| `apply_import` | `POST /api/v1/imports/{import_id}/apply` | changes, admins | Bring it in (no undo: make a backup first) |
 | `undo_change` | `POST /api/v1/changes/{change_id}/undo` | changes | Put back what one change did |
 | `make_backup` | `POST /api/v1/backups` | changes, admins | A checked copy of the catalog, now |
+
+The tools that change something that is there (`update_person`, `save_event`, `update_paper`, `link_people_to_paper`)
+change only what they are given. What is left out stays as it is, and an empty text (or an empty list of pages: the whole
+paper) clears it. A new `name` is split into given names and surname at its last word, unless they are sent too.
 
 `get_import`'s answer explains its choices. Each is a key and a value:
 
@@ -179,9 +188,11 @@ lb.post(f"/people/{john['id']}/events", json={"tag": "IMMI", "date": "1851", "pl
                                               "note": "came over from Bremen", "paper_id": chapter})
 ```
 
-Words given for a page are kept as the family's: the AI reading of papers never reads that page again. A paper given
-a summary (or `card_done`) is not summed up by the AI either, nor are its people guessed. A file sent twice is kept
-once, and the answer says `already`.
+Words given for a page are kept as the family's: the AI reading of papers never reads that page again. A new paper given
+a summary, or any paper given `card_done`, is not summed up by the AI either, nor are its people guessed. When giving an
+existing paper a summary with `update_paper`, send `card_done` with it. A summary holds 1,000 characters. A paper is made
+of up to 500 scans at once, and `add_paper_pages` puts more after them. A file sent twice is kept once, and the answer
+says `already`.
 
 ## How apps sign in
 
@@ -190,7 +201,8 @@ themselves. This is what MCP clients expect, so they need nothing set up by hand
 
 - An API or MCP request without a good token is answered `401` with
   `WWW-Authenticate: Bearer resource_metadata="https://photos.example.com/.well-known/oauth-protected-resource/mcp"`
-  ([RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)).
+  ([RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)). That is the MCP endpoint's; for an API request the address ends
+  at `oauth-protected-resource`, without `/mcp`.
 - `GET /.well-known/oauth-protected-resource` (and `.../mcp`) names the authorization server: LineageBox itself.
   `GET /.well-known/oauth-authorization-server` ([RFC 8414](https://www.rfc-editor.org/rfc/rfc8414)) lists its
   endpoints, and the scopes `read` and `write`.
@@ -200,12 +212,13 @@ themselves. This is what MCP clients expect, so they need nothing set up by hand
   (`javascript:`, `data:` and the like) are refused. An app that nobody lets in within a day is forgotten.
 - `GET /oauth/authorize` with `response_type=code`, `client_id`, `redirect_uri`, `code_challenge`,
   `code_challenge_method=S256`, `state` and `scope` is the page where the person signs in and lets the app in. They
-  go back to `redirect_uri` with `code`, `state` and `iss`, or with `error=access_denied`.
+  go back to `redirect_uri` with `code`, `state` and `iss`, or with `error=access_denied`, `state` and `iss`.
 - `POST /oauth/token` (a form, or JSON) trades the code with `grant_type=authorization_code`, `code`,
   `redirect_uri`, `client_id` and `code_verifier`. A code works once, within 10 minutes. The answer has an
   `access_token` (`lba_...`, good for 8 hours) and a `refresh_token` (`lbr_...`). With
   `grant_type=refresh_token`, `refresh_token` and `client_id`, it gives new ones, and the refresh token sent is then
-  used up. A refresh token lasts 60 days from when it was last used.
+  used up. A used one sent again after half a minute ends the app's access, because someone else may have a copy: the
+  person connects the app again. A refresh token lasts 60 days from when it was last used.
 - Registering, and trading codes and refresh tokens, are limited to 60 an hour from one address.
 
 LineageBox keeps only SHA-256 hashes of codes and tokens. A token is looked up on every request, so one taken back
@@ -220,8 +233,9 @@ answered with JSON: `initialize`, `ping`, `tools/list` and `tools/call`. Notific
 
 `tools/list` lists only the tools the token may use. Each tool has its JSON schema, and `readOnlyHint` and
 `destructiveHint` annotations for assistants that ask before a change. A tool's answer is JSON, both as text and as
-`structuredContent`. A refusal (something not found, not allowed, or that doesn't fit) is a result with `isError` and
-the reason. A request from a page on another site (an `Origin` that isn't LineageBox's own) is refused.
+`structuredContent`. A refusal (something not found, not allowed, that doesn't fit, or a catalog that is busy) is a
+result with `isError` and the reason. A request from a page on another site (an `Origin` that isn't LineageBox's own)
+is refused.
 
 ## The API
 
@@ -242,4 +256,12 @@ LineageBox.
   the upload limit on Settings. Through MCP, it takes the file in base64 (`content_base64`), which suits smaller
   files.
 - A GEDCOM file for `start_import` is sent as text in JSON (`{"gedcom": "0 HEAD ..."}`), up to 100 MB.
-- Lists answer with at most 500 at once (`limit`). `find_files` also takes `offset`.
+- `get_person` answers with at most 20,000 characters of someone's notes. `notes_length` says how long they are, and
+  `notes_next`, when there are more, is what to send as `notes_from` to go on.
+- `find_people`, `find_files`, `find_papers` and `find_moments` answer with `limit` at once, at most 500. `found` is how
+  many there are in all, and `next_offset`, when there are more, is what to send as `offset` to go on. `family_checks`
+  and `get_import` answer with everything unless given a `limit`, and then go on the same way. `start_import` and
+  `choose_in_import` take a `limit` for the checks they answer with too.
+- `get_paper` answers with every page unless given `from_page` and `to_page`. `page_count` is how many pages the paper
+  has, and `next_page`, when there are more, the one to go on from. Ask for a book in parts: an assistant can't take in
+  all its words at once.

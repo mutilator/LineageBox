@@ -3,39 +3,48 @@ words the AI read off photos, the text of documents, and the captions and commen
 (people together, years, a place, photos or videos, faces to name, no date) that work with words or without them.
 
 search_fts.rowid is the image id, so one image's row can be replaced without scanning the index. Search shows one
-photo of each group of near-duplicates, so a photo's row carries the family's words and the documents' text of every
-copy in its group: a caption written on any of them finds the one shown.
+photo of each group of near-duplicates, so a photo's row carries what is known of every copy in its group: the family's
+words, the documents' text, and the people and tags given to any of them find the one shown.
 """
 import difflib
 import json
+import math
 import re
 import sqlite3
 import unicodedata
-from collections import defaultdict
-from dataclasses import dataclass, replace
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from urllib.parse import parse_qs, urlencode
 
-from lineagebox import catalog, dates, family
+from lineagebox import catalog, dates, events, family, retry
 from lineagebox.faces import usable_faces_sql
-from lineagebox.folders import NO_CONTEXT_KINDS, FolderIndex
+from lineagebox.folders import NO_CONTEXT_KINDS, Context, FolderIndex
 
-_SPLIT = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])|[\\/_.\-]+")
+_SEPARATOR = re.compile(r"[\\/_.\-]+")
+_SPLIT = re.compile(rf"(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])|{_SEPARATOR.pattern}")
 # bm25 column weights: image_id, caption, tags, people, place_event, folder_text, date_text, speech, comments,
 # seen_text, document. What the family wrote (comments) counts above the AI's caption: they were there.
 _WEIGHTS = "0.0, 3.0, 2.0, 5.0, 3.0, 1.5, 1.0, 1.5, 4.0, 2.0, 1.0"
+_NAMED = 1.77  # what bm25 makes of one name in people, times how rare it is, in a photo with as many words as most
 COMMIT_EVERY = 25  # photos re-indexed per write: each write is short, so the web app never waits long
 RESULTS = 5000     # results a search shows at most; the photo page's ←/→ walk the same ones
 PARTIAL = 3        # letters from which the last word typed also finds the words it starts ("birthd": birthday)
 MOST_PEOPLE = 10   # people a search can ask for together
+STAGE = "search"   # retry.py
+retry.STAGES[STAGE] = "photos to add to the search"
 
 MEDIA = {"photos": "photo", "videos": "video", "recordings": "audio"}
 SORTS = ("best", "newest", "oldest")
 
 
 def folder_words(path: str) -> str:
-    """'DCIM/2015/TomsPirateParty' -> 'DCIM 2015 Toms Pirate Party'"""
-    return " ".join(_SPLIT.sub(" ", path).split())
+    """A folder's names as they are searched: cut into words where they run together, and then those that were cut, as
+    they are written: 'DCIM/2015/TomsPirateParty' -> 'DCIM 2015 Toms Pirate Party TomsPirateParty'. '21st Birthday' and
+    'McDonald wedding' are found by what they say as well as by 'Pirate'."""
+    words = _SPLIT.sub(" ", path).split()
+    whole = [w for w in _SEPARATOR.sub(" ", path).split() if w not in words]
+    return " ".join([*words, *dict.fromkeys(whole)])
 
 
 # ---- the index -----------------------------------------------------------------------------------------------------
@@ -64,16 +73,20 @@ def index_image(con: sqlite3.Connection, image_id: int, folders: FolderIndex) ->
         tags += ["document", "paper"]
     if renamed := _aliases(con):  # tags renamed, merged or taken off every photo, as they are now (tagging.rename)
         tags = [renamed.get(catalog.tag_name(t), t) if t and catalog.tag_name(t) in renamed else t for t in tags]
-    by_hand = con.execute("""SELECT t.name, it.source FROM image_tag it JOIN tag t ON t.id = it.tag_id
-                             WHERE it.image_id = ? AND it.source IN ('user', 'not')""", (image_id,)).fetchall()
-    if off := {name for name, source in by_hand if source == "not"}:  # tags taken off the photo by hand
+    if off := {r[0] for r in con.execute("""SELECT t.name FROM image_tag it JOIN tag t ON t.id = it.tag_id
+                                            WHERE it.image_id = ? AND it.source = 'not'""", (image_id,))}:
+        # tags taken off the photo by hand
         tags = [t for t in tags if t and catalog.tag_name(t) not in off]
-    tags += [name for name, source in by_hand if source == "user"]
+    # those given by hand, to this photo or to any copy in its group: search shows one of them
+    tags += [r[0] for r in con.execute(f"""SELECT DISTINCT t.name FROM image_tag it JOIN tag t ON t.id = it.tag_id
+                                           WHERE it.source = 'user' AND it.image_id IN ({_GROUP}) ORDER BY t.name""",
+                                       {"i": image_id})]
     speech = con.execute("SELECT text FROM transcript WHERE image_id = ?", (image_id,)).fetchone()
-    people = [r[0] for r in con.execute("""SELECT p.name FROM face f JOIN person p ON p.id = f.person_id
-                                           WHERE f.image_id = :i AND f.assigned_by IN ('user', 'auto')
-                                           UNION SELECT p.name FROM image_person l JOIN person p ON p.id = l.person_id
-                                           WHERE l.image_id = :i""", {"i": image_id})]
+    # (+: found by their photo, never by going through every named face there is, which SQLite took for less work)
+    people = [r[0] for r in con.execute(f"""SELECT p.name FROM face f JOIN person p ON p.id = f.person_id
+                                            WHERE f.image_id IN ({_GROUP}) AND +f.assigned_by IN ('user', 'auto')
+                                            UNION SELECT p.name FROM image_person l JOIN person p ON p.id = l.person_id
+                                            WHERE l.image_id IN ({_GROUP})""", {"i": image_id})]
     # the caption first, then the comments as they were written, of every copy in the group
     comments = [r[0] for r in con.execute(f"""SELECT text FROM comment WHERE image_id IN ({_GROUP})
                                              ORDER BY kind = 'caption' DESC, at, id""", {"i": image_id})]
@@ -87,16 +100,7 @@ def index_image(con: sqlite3.Connection, image_id: int, folders: FolderIndex) ->
     document += [r[0] for r in con.execute(f"""SELECT CASE WHEN state = 'ready' THEN title || ' ' ELSE '' END || text
                                               FROM family_reading WHERE image_id IN ({_GROUP}) ORDER BY id""",
                                            {"i": image_id})]
-    date_text = ""
-    if img["taken_at_source"] == "user" and img["date_from"]:  # set by hand: every year it may be, and as it was said
-        first, last = int(img["date_from"][:4]), int(img["date_to"][:4])
-        date_text = " ".join([*map(str, range(first, min(last, first + 40) + 1)), img["date_text"]])
-        if img["date_from"][:7] == img["date_to"][:7]:
-            dt = datetime.fromisoformat(img["date_from"])
-            date_text += f" {dt:%B} {dates.season_of(dt.month, dt.year, dates.south(con))[0]}"
-    elif img["taken_at"] and img["taken_at_source"] != "mtime":  # file times say when a copy was made
-        dt = datetime.fromisoformat(img["taken_at"])
-        date_text = f"{dt.year} {dt:%B} {dates.season_of(dt.month, dt.year, dates.south(con))[0]}"
+    date_text = _date_words(con, img, ctx)
     con.execute("DELETE FROM search_fts WHERE rowid = ?", (image_id,))
     con.execute("""INSERT INTO search_fts(rowid, image_id, caption, tags, people, place_event, folder_text, date_text,
                                          speech, comments, seen_text, document)
@@ -107,6 +111,30 @@ def index_image(con: sqlite3.Connection, image_id: int, folders: FolderIndex) ->
                  "\n".join(comments), raw.get("text_visible") or "", "\n".join(document)))
     from lineagebox import paper_search  # it needs this module first
     paper_search.index_paper(con, image_id)  # a historical paper's words, page by page, in an index of their own
+
+
+def _date_words(con: sqlite3.Connection, img: sqlite3.Row, ctx: Context) -> str:
+    """A photo's date as it is searched, as far as it is known: the year, the month's name and its season, and the day
+    or the month as one word of digits (20250419, 202504), which a date typed whole is looked for by (_typed_dates):
+    4 or 19 alone doesn't find every photo of an April or a 19th."""
+    words, day_known = [], True
+    if img["taken_at_source"] == "user" and img["date_from"]:  # set by hand: every year it may be, and as it was said
+        first, last = int(img["date_from"][:4]), int(img["date_to"][:4])
+        words = [*map(str, range(first, min(last, first + 40) + 1)), img["date_text"]]
+        if img["date_from"][:7] != img["date_to"][:7]:
+            return " ".join(words)
+        dt, day_known = datetime.fromisoformat(img["date_from"]), img["date_from"] == img["date_to"]
+    elif img["taken_at"] and img["taken_at_source"] != "mtime":  # file times say when a copy was made
+        dt = datetime.fromisoformat(img["taken_at"])
+        words = [str(dt.year)]
+        if img["taken_at_source"] == "folder":  # a folder that says only the year: its photos are kept as January 1
+            if ctx.month != dt.month:
+                return words[0]
+            day_known = ctx.day == dt.day
+    else:
+        return ""
+    season = dates.season_of(dt.month, dt.year, dates.south(con))[0]
+    return " ".join([*words, f"{dt:%B}", season, dt.strftime("%Y%m%d" if day_known else "%Y%m")])
 
 
 def _aliases(con: sqlite3.Connection) -> dict[str, str | None]:
@@ -124,24 +152,42 @@ def index_group(con: sqlite3.Connection, image_id: int, folders: FolderIndex) ->
         con.execute("DELETE FROM search_stale WHERE image_id = ?", (image_id,))
 
 
+def with_copies(con: sqlite3.Connection, image_ids) -> list[int]:
+    """These photos and every copy in their groups, each once: all that are searched by a name or a tag given to one of
+    them."""
+    return [r[0] for r in con.execute("""WITH asked AS (SELECT value AS id FROM json_each(?))
+                                         SELECT id FROM asked
+                                         UNION SELECT c.id FROM asked JOIN image i ON i.id = asked.id
+                                                                      JOIN image c ON c.dup_group_id = i.dup_group_id
+                                         ORDER BY 1""", (json.dumps(sorted(set(image_ids))),))]
+
+
 def index_new(con: sqlite3.Connection) -> int:
     """Index images that are not in the index yet (new photos, or all of them after the index is made again), and
     those whose captions, comments or documents changed (search_stale, which the catalog's triggers fill: migration
-    023), committing as it goes so the web app never waits."""
+    023), committing as it goes so the web app never waits. One that can't be indexed (something odd in what is known
+    of it) is tried again later (retry.py), and the others go on. Returns how many were indexed."""
     folders = FolderIndex(con)
-    ids = [r[0] for r in con.execute(f"""SELECT i.id FROM image i WHERE {catalog.VISIBLE}
-                                         AND i.id NOT IN (SELECT rowid FROM search_fts)""")]
-    for n, image_id in enumerate(ids, 1):
-        index_image(con, image_id, folders)
-        if n % COMMIT_EVERY == 0:
-            con.commit()
-    stale = [r[0] for r in con.execute("SELECT image_id FROM search_stale ORDER BY image_id")]
-    for n, image_id in enumerate(stale, 1):
-        index_group(con, image_id, folders)
-        if n % COMMIT_EVERY == 0:
-            con.commit()
-    con.commit()
-    return len(ids) + len(stale)
+    done = 0
+    for index, sql in (
+            (index_image, f"""SELECT i.id FROM image i WHERE {catalog.VISIBLE} AND {retry.waiting(STAGE)}
+                              AND i.id NOT IN (SELECT rowid FROM search_fts)"""),
+            (index_group, f"SELECT image_id FROM search_stale s WHERE {retry.waiting(STAGE, 's.image_id')} "
+                          f"ORDER BY image_id")):
+        for n, (image_id,) in enumerate(con.execute(sql).fetchall(), 1):
+            try:
+                index(con, image_id, folders)
+                retry.done(con, STAGE, [image_id])
+                done += 1
+            except sqlite3.OperationalError:  # the catalog, not this photo: busy, or its disk full
+                raise
+            except Exception as e:
+                retry.note(con, STAGE, image_id, f"{type(e).__name__}: {e}")
+                con.execute("INSERT OR IGNORE INTO search_stale(image_id) VALUES (?)", (image_id,))
+            if n % COMMIT_EVERY == 0:
+                con.commit()
+        con.commit()
+    return done
 
 
 def rebuild(con: sqlite3.Connection) -> int:
@@ -201,13 +247,13 @@ class Filters:
     def from_params(cls, params) -> "Filters":
         """From the address's parameters (anything with .get), leaving out what makes no sense."""
         def year(name):
-            value = (params.get(name) or "").strip()
-            return int(value) if value.isdecimal() and 1800 <= int(value) <= 2200 else None
+            value = number(params.get(name) or "")
+            return value if value is not None and 1800 <= value <= 2200 else None
 
         people = []
         for part in (params.get("people") or "").split(","):
-            if part.strip().isdecimal() and int(part) not in people:
-                people.append(int(part))
+            if (pid := number(part)) is not None and pid not in people:
+                people.append(pid)
         first, last = year("from"), year("to")
         if first and last and first > last:
             first, last = last, first
@@ -217,6 +263,13 @@ class Filters:
                    place=" ".join((params.get("place") or "").split())[:200],
                    media=media if media in MEDIA else "", unnamed=_on(params.get("unnamed")),
                    undated=_on(params.get("undated")), sort=sort if sort in SORTS else "best")
+
+
+def number(text: str) -> int | None:
+    """A whole number written in an address (an id, a year), or None: also for one longer than any id is, which the
+    catalog can't look up (SQLite's numbers end at 19 digits)."""
+    text = text.strip()
+    return int(text) if text.isdecimal() and len(text) <= 18 else None
 
 
 def _on(value) -> bool:
@@ -263,17 +316,18 @@ def context_ids(con: sqlite3.Connection, ctx: str, meaning=None) -> list[int]:
         return [r["id"] for r in catalog.tag_images(con, value)]
     if kind == "photos":
         return [r["id"] for r in catalog.category_images(con, value)]
-    if not value.isdecimal():
+    n = number(value)
+    if n is None:
         return []
     if kind == "person":
-        return [r["id"] for r in catalog.person_images(con, int(value))]
+        return [r["id"] for r in catalog.person_images(con, n)]
     if kind == "folder":
-        return [r["id"] for r in catalog.folder_images(con, int(value))]
+        return [r["id"] for r in catalog.folder_images(con, n)]
     if kind == "year":
-        return [r["id"] for r in catalog.year_images(con, int(value))]
+        return [r["id"] for r in catalog.year_images(con, n)]
     if kind == "album":  # in the album's own order (albums.py), of the photos the connection sees
         from lineagebox import albums
-        return albums.photo_ids(con, int(value))
+        return albums.photo_ids(con, n)
     return []
 
 
@@ -282,11 +336,42 @@ class _Words:
     """The family's words for people (family.word_index) on one connection, worked out once for several searches."""
     g: family.Graph
     index: dict[str, set[int]]
+    photos: dict[str, str] = field(default_factory=dict)  # word -> with_people, once asked for
 
     @classmethod
     def of(cls, con: sqlite3.Connection) -> "_Words":
         g = family.load(con)
-        return cls(g, family.word_index(con, g))
+        index = family.word_index(con, g)
+        for word in [w for w in index if fold(w) != w]:  # "renee" for Renée, whose photos are found without accents too
+            index[fold(word)] = index.get(fold(word), set()) | index[word]
+        return cls(g, index)
+
+    def as_written(self) -> "_Words":
+        """The same words, each only as it is written, not as the people it means."""
+        return _Words(self.g, dict.fromkeys(self.index, set()))
+
+    def with_people(self, con: sqlite3.Connection, key: str) -> str:
+        """The photos the people a word means are in, on any copy, by a face or added by hand, and how well each
+        matches, as JSON {photo: score} (lower is better, as bm25's). By who is in them rather than by their names in
+        the index: "family" is a thousand names in a large tree, which take seconds to look for, and a namesake is not
+        family. Scored as bm25 scores a name found: the more of them in a photo, and the fewer photos each is in, the
+        better."""
+        if key not in self.photos:
+            shown_as = dict(con.execute("SELECT id, dup_group_id FROM image WHERE dup_group_id IS NOT NULL").fetchall())
+            found = {(pid, shown_as.get(image_id, image_id)) for pid, image_id in con.execute("""
+                WITH p(id) AS (SELECT value FROM json_each(?))
+                SELECT person_id, image_id FROM face WHERE person_id IN (SELECT id FROM p)
+                                                           AND assigned_by IN ('user', 'auto')
+                UNION ALL SELECT person_id, image_id FROM image_person WHERE person_id IN (SELECT id FROM p)""",
+                (json.dumps(sorted(self.index.get(key, ()))),))}
+            total = con.execute("SELECT count(*) FROM main.image").fetchone()[0]
+            rare = {pid: max(1e-6, math.log(max(total - n, 0) + 0.5) - math.log(n + 0.5))
+                    for pid, n in Counter(pid for pid, _ in found).items()}
+            scores: dict[int, float] = defaultdict(float)
+            for pid, image_id in found:
+                scores[image_id] -= _NAMED * rare[pid]
+            self.photos[key] = json.dumps(scores)
+        return self.photos[key]
 
 
 def terms(con: sqlite3.Connection, text: str, words: _Words | None = None) -> list[tuple[str, str]]:
@@ -295,9 +380,9 @@ def terms(con: sqlite3.Connection, text: str, words: _Words | None = None) -> li
     return family.search_terms(text, set(words.index))
 
 
-def _match(con: sqlite3.Connection, text: str, words: _Words | None = None) -> tuple[str | None, list]:
-    """The FTS5 MATCH for the words (None for none), and the words as read. Every word must match somewhere; the
-    last one, typed partly, also finds the words it starts ("birthd": birthday), but a whole word counts more."""
+def word_matches(con: sqlite3.Connection, text: str, words: _Words | None = None) -> tuple[list[str], list]:
+    """An FTS5 MATCH for each of the words, and the words as read. The last one, typed partly, also finds the words it
+    starts ("birthd": birthday), but a whole word counts more."""
     words = words or _Words.of(con)
     found = terms(con, text, words)
     parts = []
@@ -309,7 +394,42 @@ def _match(con: sqlite3.Connection, text: str, words: _Words | None = None) -> t
             names = " OR ".join(_phrase(words.g.name(p)) for p in sorted(words.index[key]))
             word = f"(people : ({names}) OR {word})"
         parts.append(word)
-    return " AND ".join(parts) or None, found
+    return parts, found
+
+
+def _typed_dates(con: sqlite3.Connection, found: list[tuple[str, str]]) -> list[tuple[int, int, str]]:
+    """The days and months typed whole among a search's words (terms), as the photos' pages and folders write them:
+    "Apr 19, 2025", "4/19/2025", "2025-04-19", "april 2025": [(its first word, the one after its last, how the index
+    has it: '20250419' or '202504')]."""
+    typed, out, i = [t for _, t in found], [], 0
+    while i < len(typed):
+        for k in (3, 2):
+            if len(typed) - i >= k and (known := _day_or_month(con, typed[i:i + k])):
+                out.append((i, i + k, known))
+                i += k
+                break
+        else:
+            i += 1
+    return out
+
+
+def _day_or_month(con: sqlite3.Connection, part: list[str]) -> str | None:
+    """'20250419' for the words of a day ("April 19th, 2025" too), '202504' for those of a month, None for any other
+    words."""
+    part = [re.sub(r"^(\d{1,2})(?:st|nd|rd|th)$", r"\1", w) for w in part]
+    words = [w for w in part if not w.isdecimal()]
+    if len(words) > 1 or any(w[:3].upper() not in events.MONTHS for w in words) or not any(len(w) == 4 for w in part):
+        return None
+    if not words and len(part) == 2 and [len(w) for w in part] != [4, 2]:  # two numbers are a month only as 2025-04
+        return None
+    between = " " if words else "-" if len(part[0]) == 4 else "/"
+    try:
+        span = dates.photo_date(between.join(part), dates.south(con), events.day_first(con))
+    except dates.Problem:
+        return None
+    if span.exact:
+        return f"{span.first:%Y%m%d}"
+    return f"{span.first:%Y%m}" if f"{span.first:%Y%m}" == f"{span.last:%Y%m}" else None
 
 
 # a photo one of the people is in: on any copy in its group (search shows one of each), by a face or added by hand
@@ -327,19 +447,40 @@ _UNDATED = "(i.taken_at IS NULL OR i.taken_at_source = 'mtime')"
 def _select(con: sqlite3.Connection, text: str, f: Filters, words: _Words | None = None):
     """(FROM and WHERE, their arguments, ORDER BY) for a search, or None when it asks for nothing."""
     f = checked(con, f)
-    match, found = _match(con, text, words)
+    words = words or _Words.of(con)
+    named, found = word_matches(con, text, words)
+    written, _ = word_matches(con, text, words.as_written())
+    needed, in_date = [], set()  # what must match: each word as it is written, a date also as the photo's own
+    for first, after, known in _typed_dates(con, found):
+        in_date |= set(range(first, after))
+        needed.append(f"(date_text : {known}* OR ({' AND '.join(named[first:after])}))")
+    people = [n for n, (key, _) in enumerate(found) if words.index.get(key) and n not in in_date]
+    needed += [part for n, part in enumerate(written) if n not in in_date and n not in people]
     if f.place and re.search(r"\w", f.place):
-        place = f"place_event : {_phrase(f.place)}"
-        match = f"{match} AND {place}" if match else place
-    if match is None and not f.narrowed:
+        needed.append(f"place_event : {_phrase(f.place)}")
+    if not needed and not people and not f.narrowed:
         return None
     # historical papers are found by paper_search, in a section of their own
     where, args = ["(i.dup_group_id IS NULL OR i.dup_group_id = i.id)", catalog.VISIBLE, catalog.NOT_PAPER], []
-    source = "image i"
-    if match:
-        source = "search_fts s JOIN image i ON i.id = s.rowid"
+    source, best = "image i", None
+    if people:  # a word for people: they are in the photo, or it says the word itself. A photo needs one for each
+        says = f"SELECT rowid, bm25(search_fts, {_WEIGHTS}), %d FROM search_fts WHERE search_fts MATCH ?"
+        parts = []
+        for n in people:
+            parts += [f"SELECT CAST(key AS INTEGER), value, {n} FROM json_each(?)", says % n]
+            args += [words.with_people(con, found[n][0]), written[n]]
+        if needed:
+            parts.append(says % -1)
+            args.append(" AND ".join(needed))
+        source = f"""(WITH found(id, score, word) AS ({' UNION ALL '.join(parts)})
+                      SELECT id, sum(score) AS score FROM found GROUP BY id
+                      HAVING count(DISTINCT word) = {len(people) + bool(needed)}) s
+                     CROSS JOIN image i ON i.id = s.id"""  # CROSS: each of these looked up, not the other way round
+        best = "s.score"
+    elif needed:
+        source, best = "search_fts s JOIN image i ON i.id = s.rowid", f"bm25(search_fts, {_WEIGHTS})"
         where.insert(0, "search_fts MATCH ?")
-        args.append(match)
+        args.append(" AND ".join(needed))
     for pid in f.people:
         where.append(_WITH_PERSON)
         args += [pid, pid]
@@ -359,11 +500,11 @@ def _select(con: sqlite3.Connection, text: str, f: Filters, words: _Words | None
         where.append(_UNDATED)
     if f.sort == "newest":
         order = "i.taken_at IS NULL, i.taken_at DESC, i.id DESC"
-    elif f.sort == "oldest" or not match:
+    elif f.sort == "oldest" or not best:
         order = "i.taken_at IS NULL, i.taken_at, i.id"
     else:  # asking for videos puts them first: photos of a video game or a video call say 'video' more often
         videos_first = "i.media = 'video' DESC, " if {"video", "videos"} & {typed for _, typed in found} else ""
-        order = f"{videos_first}bm25(search_fts, {_WEIGHTS}), i.taken_at"
+        order = f"{videos_first}{best}, i.taken_at"
     return f"FROM {source} WHERE {' AND '.join(where)}", args, order
 
 
@@ -399,7 +540,7 @@ BLEND = 10  # how far down the lists a rank still counts (reciprocal rank fusion
 def _with_meaning(con: sqlite3.Connection, rows: list, text: str, f: Filters, words: _Words, meaning,
                   limit: int) -> list:
     """The word matches with the photos the words mean blended in. Words that name someone (a name, a relationship
-    word), and years, are not about what a photo shows: a photo found by meaning must still match them, as the
+    word), and dates, are not about what a photo shows: a photo found by meaning must still match them, as the
     filters (and the viewer's own photos: con) must hold. The rest of the words is what is read for its meaning. Best
     match first: each photo counts by its place in both lists (reciprocal rank fusion), so one found both ways comes
     first, and the closest by meaning mix with the best word matches; or newest or oldest first, as asked."""
@@ -408,11 +549,13 @@ def _with_meaning(con: sqlite3.Connection, rows: list, text: str, f: Filters, wo
     names = set()
     for (name,) in con.execute("SELECT name FROM person UNION SELECT name FROM person_name"):
         names.update(fold(w) for w in re.findall(r"\w+", name))
-    must, about = [], []
-    for key, typed in terms(con, text, words):
-        (must if words.index.get(key) or fold(typed) in names or typed.isdecimal() else about).append(typed)
+    must, about, read = [], [], terms(con, text, words)
+    in_date = {n for first, after, _ in _typed_dates(con, read) for n in range(first, after)}
+    for n, (key, typed) in enumerate(read):
+        named = words.index.get(key) or fold(typed) in names
+        (must if named or typed.isdecimal() or n in in_date else about).append(typed)
     q = meaning(" ".join(about)) if about else None
-    near = embeddings.nearest(con, q) if q is not None else []
+    near = [i for i, _ in embeddings.nearest(con, q)] if q is not None else []
     if not near:
         return rows
     found = _select(con, " ".join(must), f, words)
@@ -421,13 +564,18 @@ def _with_meaning(con: sqlite3.Connection, rows: list, text: str, f: Filters, wo
                      f"AND {catalog.NOT_PAPER}"), []
     else:
         sql, args, _ = found
-    meant = {r["id"]: r for r in con.execute(
-        f"""SELECT i.id, i.sha256, i.taken_at, i.taken_at_source, i.media, i.duration {sql}
-            AND i.id IN (SELECT value FROM json_each(?))""", (*args, json.dumps([i for i, _ in near])))}
+    meant = {}
+    # the closest, which is enough when all of them may be shown; else of all of them, those that may
+    for ids in (near[:embeddings.MOST], near[embeddings.MOST:]):
+        if ids and len(meant) < embeddings.MOST:
+            meant |= {r["id"]: r for r in con.execute(
+                f"""SELECT i.id, i.sha256, i.taken_at, i.taken_at_source, i.media, i.duration {sql}
+                    AND i.id IN (SELECT value FROM json_each(?))""", (*args, json.dumps(ids)))}
     if not meant:
         return rows
     by_words = {r["id"]: n for n, r in enumerate(rows)}
-    by_meaning = {i: n for n, i in enumerate(i for i, _ in near if i in meant)}
+    by_meaning = {i: n for n, i in enumerate([i for i in near if i in meant][:embeddings.MOST])}
+    meant = {i: meant[i] for i in by_meaning}
     every = {r["id"]: r for r in rows} | meant
     if f.sort in ("newest", "oldest"):  # as _select orders them: by date, those without one last
         dated = sorted((r for r in every.values() if r["taken_at"]), key=lambda r: (r["taken_at"], r["id"]),
@@ -452,19 +600,20 @@ def count(con: sqlite3.Connection, text: str, filters: Filters | None = None, wo
 
 def people_matching(con: sqlite3.Connection, text: str, limit: int = 48) -> list[int]:
     """The people a search is about, for the top of the results: everyone whose name, other names or groups hold every
-    word typed, or whom the words mean ('nephews', 'teachers', a maiden name)."""
-    g = family.load(con)
-    index = family.word_index(con, g)
-    terms = family.search_terms(text, set(index))
-    if not terms:
+    word typed, or whom the words mean ('nephews', 'teachers', a maiden name). With or without accents, as photos."""
+    words = _Words.of(con)
+    g, index = words.g, words.index
+    read = terms(con, fold(text), words)
+    if not read:
         return []
     texts: dict[int, list[str]] = {p: [r["name"]] for p, r in g.people.items()}
-    for pid, name in con.execute("SELECT person_id, name FROM person_name UNION ALL SELECT person_id, name FROM person_group"):
+    for pid, name in con.execute("""SELECT person_id, name FROM person_name
+                                    UNION ALL SELECT person_id, name FROM person_group"""):
         texts.setdefault(pid, []).append(name)
     out = []
     for pid, names in texts.items():
-        hay = " ".join(names).lower()
-        if all(typed in hay or pid in index.get(key, ()) for key, typed in terms):
+        hay = fold(" ".join(names))
+        if all(typed in hay or pid in index.get(key, ()) for key, typed in read):
             out.append(pid)
     return sorted(out, key=lambda p: g.name(p).lower())[:limit]
 

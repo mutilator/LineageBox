@@ -46,7 +46,6 @@ def suggested_page(request: Request, pg: int = Query(1, alias="page", ge=1), per
     found = removal.waiting(c)
     p = paging(request, "suggested", pg, per, "100")
     p.total = len(found)
-    p.pg = min(p.pg, p.pages)  # past the end (the last ones were just removed): its last page
     names = {a["id"]: a["person_name"] or a["email"] for a in accounts.everyone(c)}
     return page(request, "cleanup_suggested.html", nav="cleanup", photos=found[p.offset:p.offset + p.size],
                 paging=p, names=names, people=len({b["account_id"] for f in found for b in f["by"]}))

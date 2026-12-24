@@ -2,7 +2,7 @@
 {% set nav = "people" %}
 {% import "_macros.html" as m %}
 {% block title %}{{ person.name }}{% endblock %}
-{% block body_class %}{% trans %}person-page{% endtrans %}{% endblock %}{# printed as a page about them (app.css, app.js) #}
+{% block body_class %}person-page{% endblock %}{# printed as a page about them (app.css, app.js) #}
 {% block main %}
 {#- A page about them that is read first: every way to add to it in one menu (+ Add to …'s page), the few things most
     worth adding asked as questions under their facts, their family as cards with an empty box where a parent is
@@ -13,15 +13,15 @@
 {%- set birth = life|selectattr("tag", "equalto", "BIRT")|first %}
 {%- set death = life|selectattr("tag", "equalto", "DEAT")|first %}
 {%- set by_birth = fam.parents|selectattr("how", "equalto", "birth")|list %}
-{%- set need_parent = by_birth|length < 2 and not fam.parents|rejectattr("entered")|list %}
-{#- the parent a missing one would be: the other of the one entered, by sex #}
-{%- set one = fam.parents|first %}
-{%- set missing_word = "parent" if not fam.parents else ("mother" if g.sex(one.id) == "male" else "father" if g.sex(one.id) == "female" else "parent") %}
+{%- set need_parent = by_birth|length < 2 %}
+{#- the parent a missing one would be: the other of the one entered (for them or for a brother or sister), by sex #}
+{%- set one = (by_birth or fam.parents|rejectattr("how", "equalto", "foster")|list)|first %}
+{%- set missing_word = "parent" if not one else ("mother" if g.sex(one.id) == "male" else "father" if g.sex(one.id) == "female" else "parent") %}
 
 {#- what is most worth adding, as questions, most useful first: three are shown #}
 {%- set gaps = [] %}
 {%- if not (birth and birth.date) and not born_hint %}{% set _g = gaps.append((_("When was %(name)s born?", name=first), "#edit", "[name=birth_date]", "")) %}{% endif %}
-{%- if need_parent %}{% set _g = gaps.append((_("Who were %(name)s's parents?", name=first) if not fam.parents else _("Who was %(name)s's other parent?", name=first), "#add-relative", "", missing_word if fam.parents else "")) %}{% endif %}
+{%- if need_parent %}{% set _g = gaps.append((_("Who were %(name)s's parents?", name=first) if not one else _("Who was %(name)s's other parent?", name=first), "#add-relative", "", missing_word if one else "")) %}{% endif %}
 {%- if birth and birth.date and not birth.place %}{% set _g = gaps.append((_("Where was %(name)s born?", name=first), "#ev%d"|format(birth.id), "[name=place]", "")) %}{% endif %}
 {%- if person.deceased and not (death and death.date) %}{% set _g = gaps.append((_("When did %(name)s die?", name=first), "#ev%d"|format(death.id) if death else "#add-event", "[name=date]", "")) %}{% endif %}
 {%- if not person.biography %}{% set _g = gaps.append((_("Write %(name)s's life story", name=first), "#add-story", "", "")) %}{% endif %}
@@ -32,10 +32,10 @@
 
 <div class="person-bar">
 <nav class="crumbs"><a href="/people">{% trans %}People{% endtrans %}</a><span class="sep">/</span><h1>{{ person.name }}</h1>
-  {%- if timeline.birth or timeline.death %}<span class="life-years">
-    {%- if timeline.birth and timeline.death %}{{ timeline.birth[:4]|int }}–{{ timeline.death[:4]|int }}
-    {%- elif timeline.birth %}{{ _("%(year)s–?", year=timeline.birth[:4]|int) if person.deceased else _("born %(year)s", year=timeline.birth[:4]|int) }}
-    {%- else %}{{ _("died %(year)s", year=timeline.death[:4]|int) }}{% endif %}</span>{% endif %}
+  {%- if timeline.born or timeline.died %}<span class="life-years">
+    {%- if timeline.born and timeline.died %}{{ timeline.born }}–{{ timeline.died }}
+    {%- elif timeline.born %}{{ _("%(year)s–?", year=timeline.born) if person.deceased else _("born %(year)s", year=timeline.born) }}
+    {%- else %}{{ _("died %(year)s", year=timeline.died) }}{% endif %}</span>{% endif %}
   {%- if ego == person.id %}<span class="kin-badge">{% trans %}you{% endtrans %}</span>{% elif kin %}<span class="kin-badge">{% trans label=kin.label %}your {{ label }}{% endtrans %}</span>{% endif %}</nav>
 {#- every way to add to their page, in one list: each opens its form in its place #}
 <details class="add-menu" id="add-menu">
@@ -113,7 +113,7 @@
         {%- if person.sex == "male" %}{% trans %}Male{% endtrans %}{% elif person.sex == "female" %}{% trans %}Female{% endtrans %}
         {%- else %}<span class="hint inline">{% if suggested_sex %}{% trans %}not set: the faces look {{ suggested_sex }}{% endtrans %}{% else %}{% trans %}not set{% endtrans %}{% endif %}</span>{% endif %}</dd>
     </dl>
-    <p class="meta">{% trans photo_count=photo_count|number, confirmed_count=confirmed_count|number, auto_count=auto_count|number, person_id=person.id, name=person.name %}{{ photo_count }} photos · {{ confirmed_count }} faces named by you · {{ auto_count }} recognized automatically
+    <p class="meta">{{ ngettext("%(n)s photo", "%(n)s photos", photo_count, n=photo_count|number) }} · {{ ngettext("%(n)s face named by hand", "%(n)s faces named by hand", confirmed_count, n=confirmed_count|number) }} · {% trans auto_count=auto_count|number, person_id=person.id, name=person.name %}{{ auto_count }} recognized automatically
       · <a href="/person/{{ person_id }}/faces" data-key="k">Check faces</a><span class="hint inline">take out faces that aren't {{ name }}</span>{% endtrans %}</p>
     {%- if gaps %}
     {#- the three things most worth adding, asked: each opens its form; the rest are in the menu above #}
@@ -132,7 +132,7 @@
       <a class="button quiet" href="/family/tree?root={{ tree_root }}&amp;person={{ person.id }}" data-key="t" title="{{ _('The whole line down from their ancestor, on a page of its own') }}">{% trans %}Show in the family tree{% endtrans %}</a>
       <a class="button quiet" href="/book/person/{{ person.id }}" title="{{ _('Their portrait, life, family, documents and best photos, to print or save as a PDF') }}">{% trans name=first %}A book of {{ name }}{% endtrans %}</a>
       <details class="person-edit" id="edit" data-keep-open>
-        <summary class="button quiet"><span class="closed">{% trans %}✎ Edit{% endtrans %}</span><span class="opened">{% trans %}Done{% endtrans %}</span></summary>
+        <summary class="button quiet"><span class="closed">{% trans %}✎ Edit{% endtrans %}</span><span class="opened">{% trans %}Close{% endtrans %}</span></summary>
         <div class="facts">
         <span class="label">{% trans %}Shown as{% endtrans %}</span>
         <form class="inline-facts" data-api="/api/people/{{ person.id }}/rename" data-go="/person/">
@@ -286,7 +286,7 @@
       {%- endcall %}
       {%- endfor %}
       {%- if need_parent %}
-      {%- if fam.parents %}{{ ghost(missing_word, _(missing_word)) }}{% else %}{{ ghost("mother", _("mother")) }}{{ ghost("father", _("father")) }}{% endif %}
+      {%- if one %}{{ ghost(missing_word, _(missing_word)) }}{% else %}{{ ghost("mother", _("mother")) }}{{ ghost("father", _("father")) }}{% endif %}
       {%- endif %}
     </div>
     {%- endif %}
@@ -304,7 +304,7 @@
       <span class="kin-divider" aria-hidden="true"></span>
       {%- for s in fam.siblings %}
       {%- set word = (_("brother"), _("sister"))[word_of[g.sex(s.id)]] if g.sex(s.id) in word_of else _("sibling") %}
-      {%- call kcard(s.id, _("half-%(word)s", word=word) if s.half else _("foster %(word)s", word=word) if s.foster else word) %}{% if s.entered %}{{ remove("sibling", person.id, s.id) }}{% endif %}{% endcall %}
+      {%- call kcard(s.id, _("half-%(word)s", word=word) if s.half else _("foster %(word)s", word=word) if s.foster else _("step%(word)s", word=word) if s.step else word) %}{% if s.entered %}{{ remove("sibling", person.id, s.id) }}{% endif %}{% endcall %}
       {%- endfor %}
     {%- endif %}
     </div>
@@ -389,7 +389,7 @@
         {%- if idx <= 9 %} data-key="{{ idx }}" data-key-label="{{ _('Change a life event, by its place in the list') }}"{% endif %}></label>
       <label>{% trans %}Place{% endtrans %} <input name="place" value="{{ ev.place or '' }}" placeholder="{{ _('Portland, Oregon, USA') }}" class="wide"></label>
       {%- if ev.tag == "EVEN" or ev.tag in attributes %}<label>{% trans %}What{% endtrans %} <input name="type" value="{{ ev.type or '' }}"{% if ev.tag == "EVEN" %} required{% endif %}></label>{% endif %}
-      <label>{% trans %}Note{% endtrans %} <input name="note" value="{{ ev.note or '' }}" class="wide"></label>
+      <label>{% trans %}Note{% endtrans %} <textarea name="note" rows="2" cols="40">{{ ev.note or '' }}</textarea></label>
       <button type="submit">{% trans %}Save{% endtrans %}</button>
       <button type="button" class="quiet" data-api="/api/events/{{ ev.id }}/delete" data-reload data-confirm="{{ _('Remove this event?') }}">{% trans %}Remove{% endtrans %}</button>
       <button type="button" class="quiet" data-close>{% trans %}Cancel{% endtrans %}</button>
@@ -424,10 +424,16 @@
           {%- for tag, label in kinds %}<option value="{{ tag }}">{{ label }}</option>{% endfor %}
         </optgroup>
       </select></label>
-      <label data-show-if="tag=marr,div,enga,even">{% trans %}with{% endtrans %} <select name="partner" aria-label="{{ _('With whom') }}">
+      {%- if fam.partners %}
+      <label data-show-if="tag={{ couple_events|reject('equalto', 'EVEN')|map('lower')|join(',') }}">{% trans %}with{% endtrans %} <select name="partner" aria-label="{{ _('With whom') }}">
+        {%- if fam.partners|length > 1 %}<option value="">{{ _("pick who") }}</option>{% endif %}
+        {%- for q in fam.partners %}<option value="{{ q.id }}">{{ g.name(q.id) }}</option>{% endfor %}
+      </select></label>
+      <label data-show-if="tag=even">{% trans %}with{% endtrans %} <select name="together" aria-label="{{ _('With whom') }}">
         <option value="">{% trans name=person.name %}{{ name }} alone{% endtrans %}</option>
         {%- for q in fam.partners %}<option value="{{ q.id }}">{{ g.name(q.id) }}</option>{% endfor %}
       </select></label>
+      {%- endif %}
       <label data-show-if="tag=even,{{ attributes|map('lower')|sort|join(',') }}">{% trans %}What{% endtrans %} <input name="type" placeholder="{{ _('moved to Oregon, a teacher, Methodist…') }}"></label>
       <label>{% trans %}Date{% endtrans %} <input name="date" placeholder="{{ _('1984-06-12, June 1984, about 1950') }}"></label>
       <label>{% trans %}Place{% endtrans %} <input name="place" placeholder="{{ _('Portland, Oregon, USA') }}"></label>
@@ -436,7 +442,7 @@
     <p class="hint">{% trans %}Dates can be as exact as you know them: 1984-06-12, June 1984, 1984, about 1950, before 1960,
     between 1950 and 1955. Weddings and divorces go with the partner they were with. It goes in its place below.{% endtrans %}</p>
   </details>
-  {%- if not timeline.birth %}<p class="hint">{% trans name=person.name %}With a birth date (above), photos and life events are grouped by how old {{ name }} was.{% endtrans %}</p>{% endif %}
+  {%- if not timeline.born %}<p class="hint">{% trans name=person.name %}With a birth date (above), photos and life events are grouped by how old {{ name }} was.{% endtrans %}</p>{% endif %}
   {%- set all_open = photo_count <= 60 %}
   {%- if timeline.periods %}
   {%- if select %}<form class="select-form" data-select-api="/api/images/remove" data-reason="person: {{ person.name }}">{% endif %}
@@ -524,7 +530,7 @@
       <label>{% trans %}Where in it{% endtrans %} <input name="page" maxlength="300" placeholder="{{ _("page 12, line 4, or the record's web address") }}" class="wide"></label>
       <label>{% trans %}For{% endtrans %} <select name="target" aria-label="{{ _('What it bears out') }}">
         <option value="p:{{ person.id }}">{{ person.name }}</option>
-        {%- for e in life %}<option value="e:{{ e.id }}">{{ e.type if e.tag == "EVEN" and e.type else (couple_events if e.partner else person_events).get(e.tag, e.tag) }}{% if e.partner %} {% trans partner=e.partner %}with {{ partner }}{% endtrans %}{% endif %}{% if e.date %}, {{ e.date|gdate }}{% endif %}</option>{% endfor %}
+        {%- for e in life %}<option value="e:{{ e.id }}">{{ event_label(e) }}{% if e.date %}, {{ e.date|gdate }}{% endif %}</option>{% endfor %}
       </select></label>
       <details class="more-fields"><summary>{% trans %}More about the source{% endtrans %}</summary>
         <label>{% trans %}By{% endtrans %} <input name="author" maxlength="120" placeholder="{{ _('who wrote it') }}"></label>

@@ -5,11 +5,11 @@ from collections import defaultdict
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from lineagebox import accounts, address, passkeys, settings
+from lineagebox import accounts, address, catalog, changes, music, passkeys, settings
 from lineagebox.web.common import (ADMIN, MEMBER, SEE_AS, AccountBody, AccountChange, CodeBody, MeBody, RuleBody,
                                    SeeAsBody, delete_cookie, from_app, person_named, recently_signed_in, redirect_uri,
                                    set_cookie, uploads_root)
-from lineagebox.web.deps import con, page, site
+from lineagebox.web.deps import con, page, site, viewer
 from lineagebox.web.site import Site
 
 router = APIRouter()
@@ -89,9 +89,12 @@ def change_account(account_id: int, request: Request, body: AccountChange, c=Dep
 
 
 @router.post("/api/accounts/{account_id}/delete", dependencies=[Depends(from_app)])
-def delete_account(account_id: int, c=Depends(con)):
+def delete_account(account_id: int, c=Depends(con), s: Site = Depends(site)):
+    tracks = music.files_of_account(c, account_id)
     accounts.remove(c, account_id)
     c.commit()
+    music.sweep(c, s.cfg, tracks)
+    s.suggested.pop(account_id, None)
     return {"reload": True}
 
 
@@ -144,22 +147,35 @@ def remove_local_code(account_id: int, c=Depends(con)):
     return {"reload": True}
 
 
+def _exception(c, v, summary: str, account_id: int, person_id: int):
+    """changes.tracking of an exception to whom an account sees."""
+    return changes.tracking(c, v, "accounts", summary, lambda new: [
+        ("access_rule", "account_id = ? AND person_id = ?", (account_id, person_id))])
+
+
 @router.post("/api/accounts/{account_id}/rules", dependencies=[Depends(from_app)])
-def add_rule(account_id: int, body: RuleBody, c=Depends(con)):
-    if accounts.get(c, account_id) is None:
+def add_rule(account_id: int, body: RuleBody, v=Depends(viewer), c=Depends(con)):
+    account = accounts.get(c, account_id)
+    if account is None:
         raise HTTPException(404, "No such account")
     pid = person_named(c, body.name, body.name_id)
-    c.execute("INSERT OR REPLACE INTO access_rule(account_id, person_id, show, branch) VALUES (?, ?, ?, ?)",
-              (account_id, pid, int(body.show), int(body.branch)))
-    c.commit()
-    return {"reload": True}
+    who = f"{catalog.person(c, pid)['name']}{' and their family' if body.branch else ''}"
+    with _exception(c, v, f"{'Showed' if body.show else 'Hid'} {who} {'to' if body.show else 'from'} "
+                          f"{account['email']}", account_id, pid) as kept:
+        c.execute("INSERT OR REPLACE INTO access_rule(account_id, person_id, show, branch) VALUES (?, ?, ?, ?)",
+                  (account_id, pid, int(body.show), int(body.branch)))
+    return {"reload": True, "undo": kept.id}
 
 
 @router.post("/api/accounts/{account_id}/rules/remove", dependencies=[Depends(from_app)])
-def remove_rule(account_id: int, body: MeBody, c=Depends(con)):
-    c.execute("DELETE FROM access_rule WHERE account_id = ? AND person_id = ?", (account_id, body.person_id))
-    c.commit()
-    return {"reload": True}
+def remove_rule(account_id: int, body: MeBody, v=Depends(viewer), c=Depends(con)):
+    account, person = accounts.get(c, account_id), catalog.person(c, body.person_id)
+    if account is None or person is None:
+        raise HTTPException(404)
+    with _exception(c, v, f"Took the exception for {person['name']} off {account['email']}", account_id,
+                    body.person_id) as kept:
+        c.execute("DELETE FROM access_rule WHERE account_id = ? AND person_id = ?", (account_id, body.person_id))
+    return {"reload": True, "undo": kept.id}
 
 
 @router.post("/api/settings/accounts", dependencies=[Depends(from_app)])

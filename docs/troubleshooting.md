@@ -18,26 +18,38 @@ docker compose exec worker python -m lineagebox status
   you list. Open it by address, then add the name under **Address and HTTPS → Host names**.
 - **Nothing answers after turning HTTPS on**: use `https://`. `docker compose exec web python -m lineagebox https off`
   turns it off.
-- **`bind source path does not exist`** when starting: the folder in `PHOTOS` or `DATA` isn't there. Correct the path,
-  or make the folder as `PUID`'s user (`mkdir -p`). Docker would otherwise make it as root.
-- **The container keeps restarting**: `docker compose logs web` usually says why. Two common reasons:
+- **`bind source path does not exist`** when starting: the photos folder or the catalog folder isn't there. Correct its
+  path in `compose.yaml` (or `PHOTOS` and `DATA` in `.env`, if you set LineageBox up by hand), or make the folder as the
+  user LineageBox runs as (`mkdir -p`). Docker would otherwise make it as root.
+- **The container keeps restarting**: `docker compose logs web` usually says why. Common reasons:
   - the catalog folder is on a network share, which LineageBox refuses because SQLite databases get corrupted there;
-  - the catalog folder belongs to another user than `PUID`'s. The message says what to change
+  - the catalog folder belongs to another user than the one LineageBox runs as: the `user:` line in `compose.yaml`, or
+    `PUID` and `PGID` in `.env` if you set it up by hand. The message says what to change
     ([users and permissions](install.md#users-and-permissions));
-  - a setting in `.env` or a config file can't be used. The message names it.
+  - a setting in `compose.yaml`, `.env` or a config file can't be used. The message names it.
 - **Signed out of everything after turning accounts on**: everyone signs in once accounts are on, at home too.
   `docker compose exec web python -m lineagebox accounts off` turns them off.
 
 ## No photos appear
 
 - Is a folder watched? **Settings → Watched folders**. The first pass starts within a minute of saving.
-- Does the container see the photos? `docker compose exec worker ls /photos/local`. If that is empty, check `PHOTOS`
-  in `.env`, then run `docker compose up -d` again.
+- Does the container see the photos? `docker compose exec worker ls /photos/local`. If that is empty, check the
+  photos folder in `compose.yaml` (or `PHOTOS` in `.env`, if you set it up by hand), then run `docker compose up -d`
+  again.
+- **"LineageBox runs as user 1000:1000, which may not read …"**, in a red note on Status and on the empty folder's
+  page: the photos belong to another user. Set `PUID` and `PGID` to theirs, or let that user read the folders
+  ([users and permissions](install.md#users-and-permissions)). A folder that is meant to stay closed can be skipped by
+  its name, under **Settings → Scanning**.
+- **"No photos or videos found, but 1,204 were there before"**, in a red note: connect the disk or share, or, if you
+  emptied the folder yourself, press **I emptied it** in **Settings → Watched folders**.
 - **A network share** that can't be reached at startup stops the containers from starting, and one that drops
   later makes the worker treat its photos as offline. Nothing is marked missing until it is back.
 - Folders named like thumbnail caches and recycle bins (`Thumbs`, `@eaDir`, `#recycle`) and folders ending in
   `-Removed` are skipped on purpose.
-- Only the file types in `image_extensions` and `video_extensions` are read ([configuration](configuration.md)).
+- A file or folder whose name isn't readable text (an old computer wrote it in letters of its own) is left out, and
+  **Recent activity** on the Status page names it. Rename it, and it is read.
+- Only the file types in `image_extensions`, `video_extensions`, `audio_extensions` and `document_extensions` are read
+  ([configuration](configuration.md)).
 
 ## Descriptions or transcripts don't happen
 

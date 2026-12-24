@@ -78,6 +78,17 @@ def test_a_clip_is_paired_with_the_still_beside_it(con, cfg, pairs):
     assert copies.count_pending(con) == 1  # which is made like any video's
 
 
+def test_the_live_button_has_its_clip_to_play_when_pressed(con, cfg, pairs):
+    """Its address is in an attribute of its own: what data-live names is fetched every few seconds and put on the page
+    as HTML, which a clip isn't."""
+    live.pair(con)
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    page = client.get(f"/image/{pairs['IMG_0001.HEIC']}").text
+    assert f'data-live-clip="/play/{pairs["IMG_0001.MOV"]}"' in page and "data-live=" not in page
+    page = client.get(f"/image/{pairs['IMG_0003.JPG']}").text
+    assert "data-live" not in page
+
+
 def test_a_clip_worked_on_by_hand_stays_a_video_of_its_own(con, cfg, pairs):
     person = con.execute("INSERT INTO person(name) VALUES ('Owen Miller')").lastrowid
     con.execute("INSERT INTO image_person(image_id, person_id, added_at) VALUES (?, ?, '2026-01-01')",
@@ -119,6 +130,21 @@ def test_a_clip_goes_where_its_still_goes(con, cfg, pairs):
     assert live.pair(con) == 1 and catalog.image(con, clip)["live_of"] is None
     folder = con.execute("SELECT id FROM folder WHERE path = ?", (rel("2021", "Trip"),)).fetchone()[0]
     assert clip in {r["id"] for r in catalog.folder_images(con, folder)}
+
+
+def test_a_removed_live_photo_whose_name_is_taken_goes_back_beside_it(con, cfg, pairs):
+    """The phone, or its replacement, starts again from IMG_0001: the one removed keeps its record, and its clip."""
+    live.pair(con)
+    still, clip = pairs["IMG_0001.HEIC"], pairs["IMG_0001.MOV"]
+    cleanup.remove_images(con, cfg, [still], "test")
+    trip = cfg.share_root / rel("2021", "Trip")
+    (trip / "IMG_0001.HEIC").write_bytes(b"another photo")
+    scan(con, cfg)
+    batch, = cleanup.removed_batches(con)
+    assert cleanup.restore(con, cfg, batch=batch["batch"]).moved == 1
+    assert (trip / "IMG_0001 (2).HEIC").read_bytes() == b"IMG_0001.HEIC"
+    assert (trip / "IMG_0001 (2).MOV").read_bytes() == b"IMG_0001.MOV"
+    assert live.pair(con) == 0 and catalog.live_clip(con, still)["id"] == clip
 
 
 @needs_ffmpeg

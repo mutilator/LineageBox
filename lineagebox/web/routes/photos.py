@@ -122,9 +122,12 @@ def date_selection(body: Selection, v=Depends(viewer), c=Depends(con), w=Depends
 def date_image(image_id: int, body: DateBody, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
     if catalog.image(c, image_id) is None:
         raise HTTPException(404, "No such photo")
-    with changes.tracking(w, v, "dates", f"Dated a photo {body.date or 'automatically'}", dates_spec([image_id])):
-        tagging.set_date(w, [image_id], body.date)
-    return {}
+    with changes.tracking(w, v, "dates", f"Dated a photo {body.date or 'automatically'}",
+                          dates_spec([image_id])) as kept:
+        n, span = tagging.set_date(w, [image_id], body.date)
+    if not n:
+        return {}
+    return {"message": f"Dated {span.text}." if span else "Back to its automatic date.", "undo": kept.id}
 
 
 @router.post("/api/selection/untag", dependencies=[Depends(from_app)])
@@ -153,7 +156,7 @@ def person_selection(body: Selection, v=Depends(viewer), c=Depends(con), w=Depen
 def remove_images(body: ImageIds, v=Depends(viewer), c=Depends(con), w=Depends(writer), s: Site = Depends(site)):
     if v.limited:  # only the copies they uploaded (the last copy too: it is theirs); any others are the admins'
         return moved_answer(cleanup.remove_files(w, s.live(c), own_files(c, v, body.image_ids), body.reason,
-                                           keep_last_copy=False))
+                                                 keep_last_copy=False, pages_in=v.account["upload_folder"]), v)
     return moved_answer(cleanup.remove_images(c, s.live(c), body.image_ids, body.reason))
 
 
@@ -161,7 +164,7 @@ def remove_images(body: ImageIds, v=Depends(viewer), c=Depends(con), w=Depends(w
 def remove_image(image_id: int, v=Depends(viewer), c=Depends(con), w=Depends(writer), s: Site = Depends(site)):
     if v.limited:
         return moved_answer(cleanup.remove_files(w, s.live(c), own_files(c, v, [image_id]), "removed on its photo page",
-                                           keep_last_copy=False))
+                                                 keep_last_copy=False, pages_in=v.account["upload_folder"]), v)
     return moved_answer(cleanup.remove_images(c, s.live(c), [image_id], "removed on its photo page"))
 
 
@@ -171,7 +174,8 @@ def remove_file(file_id: int, v=Depends(viewer), c=Depends(con), w=Depends(write
         f = catalog.file(c, file_id)
         if f is None or not within(f["path"], v.account["upload_folder"]):
             raise HTTPException(404, "No such file among your uploads")
-    return moved_answer(cleanup.remove_files(w, s.live(c), [file_id], "a copy removed on its photo page"))
+    return moved_answer(cleanup.remove_files(w, s.live(c), [file_id], "a copy removed on its photo page"), v,
+                        files=True)
 
 
 @router.post("/api/folders/{folder_id}/remove", dependencies=[Depends(from_app)])
@@ -185,14 +189,15 @@ def remove_folder(folder_id: int, v=Depends(viewer), c=Depends(con), w=Depends(w
                                  "watching it on the Settings page instead.")
     files = [r[0] for r in w.execute("SELECT id FROM main.file WHERE NOT missing AND path LIKE ? ESCAPE '!'",
                                      (catalog.under(folder["path"]),))]
-    result = cleanup.remove_files(w, now, files, f"the folder {folder['name']} removed", keep_last_copy=False)
+    result = cleanup.remove_files(w, now, files, f"the folder {folder['name']} removed", keep_last_copy=False,
+                                  pages_in=v.account["upload_folder"] if v.limited else "")
     if not result.errors:
         sharing.drop_folder(w, folder["path"])
         w.commit()
     up = c.execute("SELECT id, path FROM folder WHERE id = ?", (folder["parent_id"],)).fetchone()
     mine = v.account["upload_folder"] if v.limited else None
     go = f"/folder/{up['id']}" if up and (v.admin or within(up["path"], mine)) else "/folders"
-    return {**moved_answer(result), "go": go}
+    return {**moved_answer(result, v), "go": go}
 
 
 @router.post("/api/folders/{folder_id}/remove-files", dependencies=[Depends(from_app)])
@@ -205,22 +210,25 @@ def remove_folder_files(folder_id: int, body: ImageIds, v=Depends(viewer), c=Dep
     files = [r[0] for r in w.execute("""SELECT id FROM main.file WHERE folder_id = ? AND NOT missing
                                         AND image_id IN (SELECT value FROM json_each(?))""",
                                      (folder_id, json.dumps(body.image_ids)))]
-    return moved_answer(cleanup.remove_files(w, s.live(c), files, body.reason, keep_last_copy=False))
+    return moved_answer(cleanup.remove_files(w, s.live(c), files, body.reason, keep_last_copy=False,
+                                             pages_in=v.account["upload_folder"] if v.limited else ""), v)
 
 
 @router.post("/api/files/{file_id}/restore", dependencies=[Depends(from_app)])
 def restore_file(file_id: int, c=Depends(con), s: Site = Depends(site)):
-    return moved_answer(cleanup.restore(c, s.live(c), [file_id]))
+    return moved_answer(cleanup.restore(c, s.live(c), [file_id]), files=True, back=True)
 
 
 @router.post("/api/removed/restore", dependencies=[Depends(from_app)])
 def restore_batch(batch: int = Query(), c=Depends(con), s: Site = Depends(site)):
-    return moved_answer(cleanup.restore(c, s.live(c), batch=batch))
+    return moved_answer(cleanup.restore(c, s.live(c), batch=batch), back=True)
 
 
 @router.post("/api/removed/empty", dependencies=[Depends(from_app)])
 def empty_removed(c=Depends(con), s: Site = Depends(site)):
-    return moved_answer(cleanup.empty_removed(c, s.live(c)))
+    result = cleanup.empty_removed(c, s.live(c))
+    n = f"{result.moved:,} file{'' if result.moved == 1 else 's'}"
+    return moved_answer(result) | {"message": f"Deleted {n} for good."}
 
 
 def _turnable(c, v, image_ids) -> None:

@@ -3,12 +3,13 @@
 This guide covers a Docker install in full: where photos can come from, network shares, permissions, the AI helpers,
 updating and backups. For the short version, start with a [quick start guide](README.md#getting-started).
 
-LineageBox runs as three containers from one image:
+LineageBox runs as four containers from one image:
 
 - **web**: the web UI, on port 8000.
 - **worker**: looks for new photos every hour and takes them through every step: reading, duplicates, dates, faces,
   places, descriptions and search.
 - **copies**: makes 720p copies of the videos browsers can't play.
+- **updater**: installs newer versions when an admin asks ([below](#updating-and-backups)).
 
 AI descriptions need [Ollama](https://ollama.com), and video transcripts need LineageBox's Whisper service. Each can run
 on another machine with a graphics card, or in Docker next to LineageBox ([below](#ollama-whisper-and-faces)). Face
@@ -20,8 +21,11 @@ recognition runs on the LineageBox machine's own processor.
 - **Room for the catalog** (database, thumbnails, previews): about 0.5 MB per photo, so 10 GB for 20,000 photos. It
   must be on the machine's own disk, because SQLite databases get corrupted on network shares. LineageBox refuses to
   start when it can tell the folder is on one.
+- **Memory:** about 2 GB free for LineageBox while it looks for faces. An AI model needs its own on top, on whichever
+  machine runs it.
 - **Ollama with a vision model** (optional), on any machine LineageBox can reach or in Docker next to it. Without it,
-  everything except descriptions and reading folder names works.
+  what the AI does is missing (descriptions, folder names, search by meaning, reading family notices, historical papers
+  and the backs of prints); everything else works.
 - **Internet access the first time faces are looked for.** The face models (InsightFace `buffalo_l`, about 280 MB) are
   downloaded into the catalog folder. InsightFace licenses them for non-commercial research purposes only: check
   that your use fits, or turn faces off on the Settings page.
@@ -71,6 +75,9 @@ its own and makes the catalog folder, both belonging to the user LineageBox runs
    docker compose up -d
    ```
 
+   On Windows, in PowerShell, make a folder and go into it (`mkdir C:\lineagebox`, then `cd C:\lineagebox`), type
+   `curl.exe` in place of `curl`, and then run `docker compose up -d`.
+
    Or in your NAS's Docker app: make a project (a stack, an application) named `lineagebox` in that folder, with
    [`compose.yaml`](../compose.yaml) as its file.
 2. **Open it.** `docker compose logs web`, or the container's log in the Docker app, shows its address with a key:
@@ -94,7 +101,8 @@ The wizard's container:
 - stops after an hour unused: start it again the same way.
 
 Take the `/:/host:ro` line out of `compose.yaml` to keep it from looking at anything: you then type the paths, as
-online. On Docker Desktop (Windows, Mac), `/` is Docker's own small Linux, not your computer: type the paths there.
+online. On Docker Desktop (Windows, Mac), `/` is Docker's own small Linux, not your computer. The wizard says so and
+asks for the paths of your photos (`D:\Photos`). Its address there is `http://localhost:8000/?key=...`.
 The wizard is LineageBox's own image, so starting LineageBox afterwards downloads nothing more.
 
 LineageBox's image starts its wizard in place of LineageBox until a compose file says `LINEAGEBOX_SETUP: done`, as
@@ -129,7 +137,8 @@ that file: [CONTRIBUTING.md](../CONTRIBUTING.md#nas-profiles) says how.
 Without the [setup wizard](#the-setup-wizard), by hand, with the settings in a `.env` file:
 
 ```sh
-git clone https://github.com/mutilator/LineageBox lineagebox && cd lineagebox
+git clone https://github.com/mutilator/LineageBox lineagebox
+cd lineagebox
 cp .env.example .env      # set PHOTOS, TZ, and PUID/PGID to the photos' owner; see below for the rest
 docker compose up -d
 ```
@@ -138,11 +147,11 @@ docker compose up -d
 wizard's. Extra compose files (Ollama, Whisper, a network share, your own `compose.override.yaml`) go after it there.
 
 Open `http://<that machine>:8000`: it opens on **Getting started**, the first steps (watch a folder, check the AI,
-name yourself, name the largest groups of faces, start the tree, invite someone), each a link to where it is done and
-ticked off once it is. Go to **Settings → Watched folders → Watch another folder**, open `local`, pick the
-folder with your photos and press **Watch**. The worker starts within a minute, and **Status** shows how far it has
-got. The first pass reads every photo once, which takes a while for a big library. After that, only new photos are
-read.
+choose what usage reports send, name yourself, name the largest groups of faces, start the tree, invite someone), each a
+link to where it is done and ticked off once it is. Go to **Settings → Watched folders → Watch another folder**, open
+`local`, pick the folder with your photos and press **Watch**. The worker starts within a minute, and **Status** shows
+how far it has got. The first pass reads every photo once, which takes a while for a big library. After that, only new
+photos are read.
 
 With `.env` as it comes, LineageBox uses the `photos` and `data` folders next to `compose.manual.yaml`, port 8000 and
 UTC, and runs as user 1000 ([users and permissions](#users-and-permissions)). Without `.env`, `docker compose up -d`
@@ -157,7 +166,7 @@ image, so set `LINEAGEBOX_IMAGE` to a name of your own (for example `lineagebox-
 Inside the containers, every photo source is a folder of `/photos`. The Settings page browses `/photos`, so all
 sources appear there as top-level folders. A source's name starts every path in the catalog, so choose it once. If you
 rename it later, its photos are read again. Their descriptions and faces are kept, because those belong to each photo's
-contents, not its path.
+contents, not its path, and what you set for its folders goes along with their photos.
 
 ### A folder of this machine
 
@@ -189,8 +198,9 @@ services:
       - /volume2/scans:/photos/scans
 ```
 
-If LineageBox must never write to a source, mount it `:ro` in `web` and `copies` too. Cleanup and 720p copies are then
-unavailable for that source, and Settings says so.
+If LineageBox must never write to a source, mount it `:ro` in `web` and `copies` too. Cleanup, uploads, Reorganize
+folders, writing into files and 720p copies are then unavailable for that source: Settings says so, and Status for the
+copies.
 
 ### A network share (SMB/CIFS)
 
@@ -213,8 +223,9 @@ The share appears as `nas`. Things to know:
 - **Older servers:** set `SMB_VERSION=2.1`, or `1.0` for very old NASes. Further options go in `SMB_OPTIONS`, starting
   with a comma, e.g. `SMB_OPTIONS=,seal`.
 - **Changing the share or login later:** Docker keeps the options it was first given. Run
-  `docker compose down && docker volume rm lineagebox_nas`, then `docker compose up -d`. That only unmounts the share,
-  and nothing on it is touched.
+  `docker compose down`, then `docker volume rm lineagebox_nas`, then `docker compose up -d`. That only unmounts the
+  share, and nothing on it is touched. With the setup wizard's file the volume is `lineagebox_smb-<name>`, after the
+  share's name in LineageBox (`lineagebox_smb-nas`); a comment in the file gives the command.
 - **If the share is down at startup,** Docker doesn't start the containers, so the web UI is down too. To keep
   LineageBox up without the share, mount it on the host instead (an `/etc/fstab` line with `nofail`) and add it as a
   folder of this machine.
@@ -245,13 +256,16 @@ can be restored:
 - inside it, as `LineageBox-Removed`, when the watched folder is a whole source (you watched `nas` itself). That's
   because a file can't be moved onto another mount.
 
-The scan never reads folders whose names end in `-Removed`. **Empty the Removed folder** is the only thing in LineageBox
-that deletes files. If you delete files from a Removed folder yourself instead — over the share, or with the drive in
+The scan never reads folders whose names end in `-Removed`. **Empty the Removed folder**, and **Delete junk** in
+Reorganize folders (thumbnail caches and other programs' leftovers), are what delete files from your photo folders.
+If you delete files from a Removed folder yourself instead — over the share, or with the drive in
 another machine — the worker notices on its next check and forgets them, so the storage figures stop counting the room
 they took and they are no longer offered to be put back.
 
-The worker mounts the photos read-only. Only the web container (for Cleanup and uploads) and the copies container (for
-720p copies, written next to each video as `name.720p.mp4`) can write to them. Once **XMP sidecars** are turned on
+The worker mounts the photos read-only. Only the web container (for Cleanup, uploads, Reorganize folders, and the
+rotations, names, places and dates someone asks to have written into files) and the copies container (for 720p copies,
+written next to each video as `name.720p.mp4`, and, when **Backs of prints** is on, the dates read there, written into
+the files) can write to them. Once **XMP sidecars** are turned on
 (**Settings → Other photo programs**), the copies container also writes one beside each photo the family gave names,
 a caption, tags, a date or a place (`IMG_1234.JPG.xmp`): a few minutes at a time, between its copies. A share mounted
 read-only for every container leaves them waiting, and the Settings page says so. From source, the worker writes
@@ -261,16 +275,18 @@ them itself.
 
 LineageBox runs as the user and group in `PUID` and `PGID` (1000 unless set), with no root powers and no setuid
 programs, so a bug in a program that reads photos and videos (ffmpeg, say) can write only what that user may. Set them
-to whoever owns your photos (in `.env`, set up by hand): `id -u` and `id -g` give your own. On a Synology, the first user is usually
-1026, in group 100 (`users`). The [setup wizard](#the-setup-wizard) suggests the usual ones for your NAS. Run on the
-machine itself, it also shows who owns each folder.
+to whoever owns your photos: in `.env`, set up by hand, or on the `user:` lines the setup wizard wrote in
+`compose.yaml` (and the updater's `PUID` and `PGID` there). `id -u` and `id -g` give your own. On a Synology, the
+first user is usually 1026, in group 100 (`users`). The [setup wizard](#the-setup-wizard) suggests the usual ones for
+your NAS. Run on the machine itself, it also shows who owns each folder.
 
 ```sh
 PUID=1000
 PGID=1000
 ```
 
-That user must be able to write to the catalog folder, and to the photo folders for Cleanup, uploads and 720p copies.
+That user must be able to read the photo folders and write to the catalog folder. Cleanup, uploads, Reorganize folders,
+720p copies and writing into files also need to write to the photo folders.
 What LineageBox writes there (the catalog, Removed folders, 720p copies) belongs to them.
 
 **The folders must be there before the first start.** Docker would make a missing one itself, as root, which
@@ -283,6 +299,9 @@ folder first, as that user: `mkdir -p /volume1/docker/lineagebox`.
   root, because Docker or an earlier install made it. Set `PUID`/`PGID` to its owner, or give it to theirs:
   `sudo chown -R 1000:1000 data`.
 - **Rootless Docker or Podman:** the containers' root is you, so set `PUID=0` and `PGID=0`.
+- **Docker Desktop on Windows with `virtiofs=true`** in the `.wslconfig` file of your user folder (it is off unless
+  someone turned it on): every file on the PC's drives shows as root's, whoever makes it and whatever `chown` says, so
+  no other user can write the catalog. Set `PUID=0` and `PGID=0`, or pick user 0, group 0 in the setup wizard.
 - **Photos that belong to several users**, so that no one user can write them all: run as root, with only the root
   powers writing for other users needs. Running as one user is safer, so do this only when no one user can. The setup
   wizard does this when you tick **Run as root, because the photos belong to several people**. By hand, set `PUID=0` and `PGID=0`, and give the three services these in `compose.override.yaml`.
@@ -360,19 +379,23 @@ With host networking, LineageBox also sees each client's real address for its ho
 Every release is published as its version (`1.2.3`), as `1.2`, and as `latest`, at the same time. The compose file
 runs `latest`, so updating means downloading `latest` again and restarting the containers with it:
 
-- **From the browser:** admins see **Update available** at the top of the page when a new version is out. **Status →
-  Version and updates → Update now** installs it. The `updater` service downloads the new images and restarts
+- **From the browser:** admins see **Update available** in the menu, under **Admin**, when a new version is out.
+  **Status → Version and updates → Update now** installs it. The `updater` service downloads the new images and restarts
   LineageBox's containers with them, the web UI last; the page waits, and shows the new version when it is back. If a
-  new version doesn't start, the one before is put back. Ollama, and anything else on the machine, is left alone.
-- **By hand:** `docker compose pull && docker compose up -d` in LineageBox's folder.
+  new version doesn't start, the one before is put back, and the Status page says why. An update cut short, by a power
+  cut say, is finished when the machine is on again. One that stopped half way for another reason is tried again by
+  itself, every ten minutes for as long as one of LineageBox's containers doesn't stay up. Ollama, and anything else on
+  the machine, is left alone.
+- **By hand:** in LineageBox's folder, `docker compose pull`, then `docker compose up -d`.
 - **One version only:** in the compose file, put the version in place of `latest` in each `image:` line (the setup
   wizard does it from its last step), or set `LINEAGEBOX_VERSION=1.2.3` in `.env` when set up by hand. Then run
   `docker compose up -d`. LineageBox stays on that version, and Update now only reinstalls it. Go back to `latest` for
   the newest.
 
 The updater has the Docker socket, which is the same as root on this machine. It has no network and reads nothing
-but whether the web app made the file `update/requested`; [SECURITY.md](../SECURITY.md) says what it may and may not
-do. To do without it, add this to `compose.override.yaml` (or one of your compose files) and update by hand:
+but whether the web app made the file `update/requested`, and its own last status; [SECURITY.md](../SECURITY.md) says
+what it may and may not do. To do without it, add this to `compose.override.yaml` (or one of your compose files) and
+update by hand:
 
 ```yaml
 services:
@@ -389,18 +412,19 @@ Updates** turns that off.
 
 ### Backups
 
-Everything LineageBox knows is in the catalog folder (`DATA`, `./data` by default), and what only your family knows
-(the names on faces, the family tree, dates and tags given by hand, captions and comments) is in one file of it: the
-catalog, `lineagebox.db`. The one other thing there that can't be made again is the **stories** folder: the sound of
-the stories the family records on photos and people's pages, kept as they were recorded (a few MB each), never in
-the photo folders. Thumbnails, previews and video frames can be made again from the photos, though that takes
-as long as the first pass. The **thumbs2x** folder holds thumbnails at twice the size, made from the previews when a
-phone or another sharp screen first shows them, and kept: they need no backup, and the folder can be emptied at any
-time (they are made again as they are wanted). The **videos** folder holds tours and albums saved as a video (Save as a video), each kept
-30 days; they can be made again from their tour or album at any time, so the backups leave them out. Albums,
-their captions and the hearts on photos are in the catalog. The photos themselves are only read, except by Cleanup, uploads and the 720p copies.
-The XMP sidecars beside the photos, when they are on, are made from the catalog and written again whenever it
-changes, so a restored catalog brings them up to date by itself: they need no backup of their own.
+Everything LineageBox knows is in the catalog folder (`DATA`, `./data` by default), and what only your family knows (the
+names on faces, the family tree, dates and tags given by hand, captions and comments) is in one file of it: the catalog,
+`lineagebox.db`. Two other folders there can't be made again: **stories**, the sound of the stories the family records
+on photos and people's pages, kept as they were recorded (a few MB each), never in the photo folders; and **music**, the
+family's own slideshow music (up to 60 MB a track). Thumbnails, previews and video frames can be made again from the
+photos, though that takes as long as the first pass. The **thumbs2x** folder holds thumbnails at twice the size, made
+from the previews when a phone or another sharp screen first shows them, and kept: they need no backup, and the folder
+can be emptied at any time (they are made again as they are wanted). The **videos** folder holds tours and albums saved
+as a video (Save as a video), each kept 30 days; they can be made again from their tour or album at any time, so the
+backups leave them out. Albums, their captions and the hearts on photos are in the catalog. The photo folders are not
+part of these backups: back them up as you would any files you can't make again. The XMP sidecars beside the photos,
+when they are on, are made from the catalog and written again whenever it changes, so a restored catalog brings them up
+to date by itself: they need no backup of their own.
 
 **Nightly copies.** On its first pass of each day, the worker copies the catalog into the catalog folder's
 `backups/nightly` (as `lineagebox-20261107-001500.db`). It copies it with SQLite's backup API while LineageBox runs,
@@ -420,7 +444,9 @@ of a link only its token's SHA-256, so a copy opens no frame.)
 
 **Recorded stories** are copied beside the copies too, into their `stories` folder: each recording once (they never
 change), and deleted there only once the catalog no longer has it (a story taken away is kept a month, so that Undo
-can bring it back, then deleted for good). A backup program that takes the copies should take that folder with them.
+can bring it back, then deleted for good). The family's own **slideshow music** is copied the same way, into `music`. A
+backup program that takes the copies should take those two folders with them. Nothing else in the folder you picked for
+the copies is deleted.
 
 **On another disk.** A copy on the catalog's disk is lost with that disk. To keep the copies somewhere else (a second
 disk, a NAS share, or a folder that the Dropbox or Google Drive app syncs), mount that folder into the web and worker
@@ -443,8 +469,12 @@ right away. For a folder a cloud app syncs, fewer copies (3 a day and 2 a week) 
 
 **Copies before an upgrade.** A new version may change the catalog. Before it does, LineageBox copies the catalog as
 it was into the catalog folder's `backups` folder (for example `catalog-v15-20261103-101500.db`) and keeps the last
-three. An older version won't open a catalog a newer one has changed. To go back to the version you had: put that copy
-back as below, and set `LINEAGEBOX_VERSION` to the version you had before starting LineageBox again.
+three. The disk needs room for one more copy, and a little to spare: without it, the upgrade doesn't begin, and
+LineageBox says so in its log.
+An upgrade cut short goes on at the next start from where it stopped. An older version won't open a catalog a newer
+one has changed. To go back to the version you had, first set that version (`LINEAGEBOX_VERSION=1.2.3` in `.env`, or,
+with the setup wizard's file, in place of the version in each of LineageBox's `image:` lines), and then put that copy
+back as below.
 
 **Putting a copy back:**
 
@@ -454,10 +484,10 @@ back as below, and set `LINEAGEBOX_VERSION` to the version you had before starti
    it works when the catalog is what was lost.
 2. Stop LineageBox: `docker compose stop`.
 3. In the catalog folder, move `lineagebox.db`, `lineagebox.db-wal` and `lineagebox.db-shm` aside (keep them until the
-   copy works), and copy the backup in their place as `lineagebox.db`. If the catalog folder's `stories` folder was
-   lost too, copy the backup folder's `stories` folder in its place (as it is: two-letter folders of recordings).
-4. Start it again: `docker compose start`. A copy from an older version is upgraded as it starts, after being copied
-   as it was.
+   copy works), and copy the backup in their place as `lineagebox.db`. If the catalog folder's `stories` and `music`
+   folders were lost too, copy the backup folder's in their place, as they are.
+4. Start it again: `docker compose up -d`. A copy from an older version is upgraded as it starts, after being copied
+   as it was. (`docker compose start` would start the containers as they were, without a version you have just set.)
 
 What was done after the copy was made is gone; photos added since are found again by the next scan. Stories recorded
 since then are not deleted: the catalog no longer knows them, so the next day LineageBox moves their sound into the
@@ -478,6 +508,8 @@ on faces, captions and comments as JSON. [The export format](export.md) describe
 
 ## Uninstalling
 
-`docker compose down` stops and removes the containers. Your photos are untouched, apart from any Removed folders and
-720p copies LineageBox made. To remove everything LineageBox made, also delete the catalog folder and, if you used them,
-the Docker volumes: `docker volume rm lineagebox_ollama lineagebox_whisper lineagebox_nas`.
+`docker compose down` stops and removes the containers. Your photos stay, and so does what LineageBox made or changed
+in their folders: Removed folders, 720p copies, XMP sidecars, the uploads folder (**Family uploads**), what was written
+into files (rotations, names, places, dates) and folders moved by Reorganize folders. To remove the rest, delete the
+catalog folder and the Docker volumes you have: `docker volume rm lineagebox_ollama lineagebox_whisper lineagebox_nas`
+(name only those you have; with the setup wizard's file a share's volume is `lineagebox_smb-<name>`).

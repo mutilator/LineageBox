@@ -3,6 +3,7 @@ Photo frames, and what each shows (memories as one account sees them, a tour as 
 open, nothing, is swept in tests/test_access_web.py."""
 import hashlib
 import re
+from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,7 +13,7 @@ from lineagebox.web import app as webapp
 from lineagebox.web import frames
 from tests.conftest import LAN
 from tests.test_access_web import OUTSIDE, signed_in, site  # noqa: F401 - site is a fixture
-from tests.test_home import dated  # noqa: F401 - a fixture: photos from this week five years ago
+from tests.test_home import dated, that_day  # noqa: F401 - fixtures: photos from this week five years ago
 
 APP = {"X-Requested-With": "lineagebox"}
 STATIC = webapp.HERE / "static"
@@ -34,6 +35,17 @@ def test_the_frame_at_home_without_accounts(cfg, con, dated):
     assert {p["poster"].rsplit("/", 1)[1] for p in photos[:len(five_ago) + 2]} >= five_ago
     outside = TestClient(c.app, client=OUTSIDE)
     assert outside.get("/photo-frame").status_code == 403  # the home network only, like the rest
+
+
+def test_a_frames_memories_leave_out_photos_known_only_by_their_year(con, dated, monkeypatch):
+    """A folder that says only the year has its photos on January 1: they aren't from this week of that year."""
+    monkeypatch.setattr(frames, "FILL", 0)  # that week's photos alone, not filled up with others
+    taken, by_folder = dated["ago5_0.jpg"], dated["ago5_1.jpg"]
+    con.execute("UPDATE image SET taken_at = '2012-01-02T10:00:00' WHERE id = ?", (taken,))
+    con.execute("UPDATE image SET taken_at = '2012-01-01T00:00:00', taken_at_source = 'folder' WHERE id = ?",
+                (by_folder,))
+    con.execute("UPDATE image SET taken_at = NULL WHERE id NOT IN (?, ?)", (taken, by_folder))
+    assert [p["id"] for p in frames.memory_photos(con, date(2026, 1, 1), None)] == [taken]
 
 
 def test_a_frame_shows_a_caption(cfg, con, dated):

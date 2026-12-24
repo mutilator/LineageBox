@@ -13,16 +13,18 @@ itself, a few minutes for a 2-hour tape, so the stage stops after its share of a
 import json
 import sqlite3
 import time
+import traceback
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable
 
-from lineagebox import media, retry, video
+from lineagebox import media, retry, scan, video
 from lineagebox.catalog import VISIBLE
 from lineagebox.config import Config
 
 VERSION = 1
 NEAR = 0.4  # a frame wanted within this share of the spacing of one the video has is not taken again
+SAME_MOMENT = 1.0  # ... nor one this close (seconds) to a chapter's own picture
 
 
 @dataclass
@@ -46,16 +48,20 @@ def count_pending(con: sqlite3.Connection) -> int:
 
 
 def find(con: sqlite3.Connection, cfg: Config, stop: Callable[[], bool] | None = None) -> ChapterStats:
-    """Chapters and frames for the long videos that have none yet, newest first. stop() is asked between videos."""
+    """Chapters and frames for the long videos that have none yet, newest first. stop() is asked between videos. When
+    the disk or share they are on is gone, its other videos wait for the next pass."""
     rows = con.execute(f"""SELECT i.id, i.sha256, i.duration, (SELECT f.path FROM file f WHERE f.image_id = i.id
                                   AND NOT f.missing ORDER BY length(f.path), f.path LIMIT 1) AS path
                            {_PENDING} ORDER BY i.id DESC""").fetchall()
     stats = ChapterStats(pending=len(rows))
     t0 = time.monotonic()
+    gone: set[str] = set()  # watched folders whose disk or share went away meanwhile
     for r in rows:
         if stop is not None and stop():
             stats.stopped = True
             break
+        if any(r["path"].startswith(f"{folder}/") for folder in gone):
+            continue
         path = cfg.source_path(r["path"])
         try:
             p = video.probe(path)
@@ -66,9 +72,18 @@ def find(con: sqlite3.Connection, cfg: Config, stop: Callable[[], bool] | None =
         except (OSError, video.Unavailable, video.TimedOut) as e:  # not the video: tried again later
             retry.later(con, "chapters", r["id"], str(e))
             stats.failed += 1
+            if folder := scan.away(con, cfg, r["path"]):
+                gone.add(folder)
             continue
         except video.Error as e:  # ffmpeg can't read it as it is: noted, and not tried again under these rules
             _record(con, r["id"], [], [], str(e))
+            stats.failed += 1
+            continue
+        except sqlite3.Error:
+            raise
+        except Exception as e:  # something in it this code doesn't expect: noted on it, or it would come first, and
+            traceback.print_exc()  # keep every other video from its chapters, on every pass
+            _record(con, r["id"], [], [], f"{type(e).__name__}: {e}")
             stats.failed += 1
             continue
         _record(con, r["id"], chapters, made, None)
@@ -87,16 +102,19 @@ def _frames(cfg: Config, path, p: video.Probe, sha: str, have: dict[int, float],
     spacing = (p.duration or 0) / max(video.frame_count(p.duration), 1)
     wanted = [(at, None) for at in video.sample_times(p.duration)
               if all(abs(at - t) > spacing * NEAR for t in have.values())]
-    wanted += [(min(at + video.CHAPTER_FRAME_AFTER, (p.duration or at) - 0.5), at) for at in starts]
+    shown = [(min(at + video.CHAPTER_FRAME_AFTER, (p.duration or at) - 0.5), at) for at in starts]
+    wanted = [w for w in wanted if all(abs(w[0] - at) >= SAME_MOMENT for at, _ in shown)] + shown
     made: list[tuple[int, float]] = []
     chapters: list[list[float]] = []
     idx = max(have, default=-1) + 1
     slow = False
-    for at, chapter in sorted(wanted):
+    for at, chapter in sorted(wanted, key=lambda w: w[0]):
         try:
             if slow:  # one took too long: a tape decoded from its start, where every later frame takes longer still
                 raise video.TimedOut("an earlier frame took too long")
             im = video.frame(path, at, cfg.preview_size, p)
+        except video.Unavailable:  # the file can't be read just now: nothing is settled about any of its frames
+            raise
         except video.Error as e:  # past the real end, or a damaged stretch
             slow = slow or isinstance(e, video.TimedOut)
             if chapter is not None:

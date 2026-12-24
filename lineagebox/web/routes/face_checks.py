@@ -71,7 +71,7 @@ def tab(request: Request, show: str, pg: int, per: str | None, c) -> dict:
         return {"paging": p, "aged": list(by_person.values()), "aged_total": p.total,
                 "clock_cameras": sorted(cameras.items(), key=lambda kv: -kv[1])}
     p = paging(request, "missed", pg, per, "25")
-    photos, p.total = faces.missed(c, p.offset, p.size)
+    photos = p.fill(lambda offset, size: faces.missed(c, offset, size))
     return {"paging": p, "missed_photos": photos, "sure_at": round(headcount.SURE * 100)}
 
 
@@ -121,10 +121,7 @@ def no_faces_page(request: Request, pg: int = Query(1, alias="page", ge=1), per:
     """Photos where the AI is sure it sees people and no face was found, a page at a time; a member's of those
     they see."""
     p = paging(request, "no_faces", pg, per, "50")
-    photos, p.total = faces.no_faces(c, p.offset, p.size)
-    if p.pg > p.pages:  # past the end (the last ones were just set aside): its last page
-        p.pg = p.pages
-        photos, p.total = faces.no_faces(c, p.offset, p.size)
+    photos = p.fill(lambda offset, size: faces.no_faces(c, offset, size))
     waiting, set_aside = (set(settings.get(c, key, [])) for key in (faces.LOOK_AGAIN_KEY, faces.NONE_OK_KEY))
     if v.limited:  # of the photos they see
         waiting, set_aside = waiting & v.images, set_aside & v.images

@@ -4,6 +4,8 @@ touches (changes.py), and the bodies routes take."""
 import ipaddress
 import json
 import re
+import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -14,7 +16,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-from lineagebox import access, albums, catalog, cleanup, family, https, passkeys, people, sharing, tours
+from lineagebox import (access, albums, catalog, changes, cleanup, events, family, https, paper_cards, passkeys, people,
+                        sharing, tours)
 from lineagebox import face_years
 from lineagebox.config import Config
 
@@ -50,12 +53,31 @@ def fmt_duration(seconds: float | None) -> str:
 
 @dataclass
 class Paging:
-    """A page of a long list. per is one of PAGE_SIZES; chosen means it was picked just now (remember it)."""
+    """A page of a long list. per is one of PAGE_SIZES; chosen means it was picked just now (remember it). Once it is
+    known how long the list is (total), a page past its end is its last one: the photos of the last page were just
+    moved or kept, and the same address loads again."""
     key: str
     pg: int
     per: str
     chosen: bool = False
-    total: int = 0
+    _total: int = 0
+
+    @property
+    def total(self) -> int:
+        return self._total
+
+    @total.setter
+    def total(self, n: int) -> None:
+        self._total = n
+        self.pg = min(self.pg, self.pages)
+
+    def fill(self, find) -> list:
+        """This page's items, from what finds a part of the list: find(offset, size) -> (items, how many in all)."""
+        asked = self.offset
+        items, self.total = find(asked, self.size)
+        if self.offset != asked:  # the list ends before the page asked for
+            items, self.total = find(self.offset, self.size)
+        return items
 
     @property
     def size(self) -> int:
@@ -139,6 +161,10 @@ def local_path(where: str) -> str:
     return where if local and not any(ch <= " " or ch == "\x7f" for ch in where) else "/"
 
 
+# The longest page to go back to after signing in, whichever way: an app asking to be let in sends its own state and
+# address along (routes/connect.py authorize takes them up to 1,500 characters together). Google's way and a passkey's
+# keep it in a cookie meanwhile, and browsers allow a cookie 4 KB.
+NEXT_MOST = 2600
 SMALL_BODY = 64 * 1024  # the most a request may send before signing in
 
 
@@ -296,12 +322,14 @@ def own_folder(c, v: access.Viewer, folder_id: int):
 
 def upload_labels(w, v: access.Viewer) -> dict[str, str]:
     """The folder of each account's uploads (named by their person's number on disk) -> how it is shown: "Your
-    uploads", "Cora's uploads". On a connection that sees everyone; a member is shown only folders they may see."""
+    uploads", "Cora's uploads". On a connection that sees everyone; a member is shown only folders they may see, and
+    a name only of someone they see."""
     out = {}
-    for folder, name, account_id in w.execute("""SELECT a.upload_folder, p.name, a.id FROM main.account a
-                                                 LEFT JOIN main.person p ON p.id = a.person_id
-                                                 WHERE a.upload_folder IS NOT NULL"""):
-        out[folder] = "Your uploads" if account_id == v.account_id else f"{name or 'Someone'}'s uploads"
+    for folder, name, person_id, account_id in w.execute("""
+            SELECT a.upload_folder, p.name, p.id, a.id FROM main.account a LEFT JOIN main.person p ON p.id = a.person_id
+            WHERE a.upload_folder IS NOT NULL"""):
+        who = name if name and v.sees_person(person_id) else "A family member"
+        out[folder] = "Your uploads" if account_id == v.account_id else f"{who}'s uploads"
     return out
 
 
@@ -327,7 +355,7 @@ def shared_with_me(w, c, v: access.Viewer) -> dict:
     out = {"folders": [], "tours": [], "photos": [], "albums": []}
     if not v.limited:
         return out
-    tree, seen = None, set()
+    tree, seen, labels = None, set(), upload_labels(w, v)
     for s in sharing.with_me(w, v):
         if (s["kind"], s["item_id"]) in seen:
             continue
@@ -336,7 +364,7 @@ def shared_with_me(w, c, v: access.Viewer) -> dict:
             tree = catalog.folder_tree(c) if tree is None else tree
             f = tree.get(s["item_id"])
             if f is not None and f.total:
-                label = f"{s['by_name']}'s uploads" if f.path == s["by_uploads"] else f.name
+                label = labels.get(f.path) or f.name
                 out["folders"].append({"folder": f, "label": label, "by": s["by_name"]})
         elif s["kind"] == "tour":
             if t := tours.tour(c, s["item_id"]):
@@ -401,12 +429,13 @@ def photo_people_spec(v: access.Viewer, image_ids):
 
 def family_spec(v: access.Viewer, *person_ids):
     """Everything about these people a family change can touch, and anyone the member added with it: with what
-    their life events' removal takes along (documents' and written sources' citations of them), and the written
-    sources cited for them (one nothing cites any more goes)."""
+    their life events' removal takes along (documents' and written sources' citations of them, and the recorded
+    stories told about one, which stay without it), and the written sources cited for them, with the files another
+    tree linked to those (a source nothing cites any more goes, and they go with it)."""
     ids = _ids(person_ids)
     among = "IN (SELECT value FROM json_each(?))"
-    cites = f"""person_id {among} OR event_id IN (SELECT id FROM main.event
-                                                 WHERE person_id {among} OR couple_a {among} OR couple_b {among})"""
+    events = f"SELECT id FROM main.event WHERE person_id {among} OR couple_a {among} OR couple_b {among}"
+    cites = f"person_id {among} OR event_id IN ({events})"
     return lambda new: [
         ("person", f"id {among} OR (id > ? AND added_by IS ?)", (ids, new["person"], added_by(v))),
         ("parent", f"child_id {among} OR parent_id {among}", (ids, ids)),
@@ -417,7 +446,20 @@ def family_spec(v: access.Viewer, *person_ids):
         ("citation", cites, (ids,) * 4), ("source_citation", cites, (ids,) * 4),
         ("source", f"id > ? OR id IN (SELECT source_id FROM main.source_citation WHERE {cites})",
          (new["source"], *(ids,) * 4)),
-        ("tree_media", f"person_id {among}", (ids,))]
+        ("tree_media", f"""person_id {among} OR source_id IN (SELECT source_id FROM main.source_citation
+                                                             WHERE {cites})""", (ids,) * 5),
+        ("story", f"event_id IN ({events})", (ids,) * 3)]
+
+
+@contextmanager
+def hiding(w, v: access.Viewer, summary: str, table: str, ids: list[int]):
+    """changes.tracking of hiding photos or folders (table) from family members, or showing them again; what the AI
+    says of a paper follows its pages (paper_cards.hiding)."""
+    spec = lambda new: [(table, "id IN (SELECT value FROM json_each(?))", (_ids(ids),)),  # noqa: E731
+                        ("document", "image_id IN (SELECT paper_id FROM main.paper_page WHERE n > 1)", ())]
+    with changes.tracking(w, v, "photos" if table == "image" else "folders", summary, spec) as kept:
+        with paper_cards.hiding(w):
+            yield kept
 
 
 def merge_spec(w, v: access.Viewer, *person_ids):
@@ -440,15 +482,17 @@ def merge_spec(w, v: access.Viewer, *person_ids):
                         ("external_id", f"person_id {among}", (ids,)), ("access_rule", f"person_id {among}", (ids,)),
                         ("account", f"person_id {among}", (ids,)), ("settings", "key = 'me'", ()),
                         ("tour", f"id {among}", (tours["tour"],)), ("tour_type", f"id {among}", (tours["tour_type"],)),
-                        ("story", f"person_id {among}", (ids,)),  # recorded stories about them (stories.py)
+                        # recorded stories about them, or a husband's or wife's about their wedding (stories.py)
+                        ("story", f"person_id {among} OR event_id IN ({events})", (ids,) * 4),
                         ("paper_person", f"person_id {among}", (ids,))]  # the papers they are linked to
 
 
 def document_spec(image_id: int):
     """What marking a photo as a document, or saying it isn't one, may touch: the paper, its pages (historical.py),
-    the photos that are its later pages, and what it is a record of."""
+    the photos that are its later pages, what it is a record of, and who is in it."""
     return lambda new: [("document", "image_id = ?", (image_id,)), ("citation", "image_id = ?", (image_id,)),
                         ("paper_page", "paper_id = ?", (image_id,)), ("paper_check", "image_id = ?", (image_id,)),
+                        ("paper_person", "paper_id = ?", (image_id,)),
                         ("image", "id = ? OR page_of = ?", (image_id, image_id))]
 
 
@@ -493,6 +537,16 @@ def _is_address(text: str) -> bool:
         return False
 
 
+def _both_forms(network: str) -> list[str]:
+    """An IPv4 address or network as it is, and as it arrives where IPv6 is listened on too (::ffff:172.18.0.2): a
+    proxy that wasn't known by that form would be taken for the visitor, at home for everyone behind it."""
+    try:
+        net = ipaddress.ip_network(network, strict=False)
+    except ValueError:  # "*"
+        return [network]
+    return [network] if net.version == 6 else [network, f"::ffff:{net.network_address}/{96 + net.prefixlen}"]
+
+
 class LiveProxyHeaders:
     """uvicorn's ProxyHeadersMiddleware, for the reverse proxies set now: the Settings page can change them."""
 
@@ -504,7 +558,8 @@ class LiveProxyHeaders:
         if not trusted:
             return await self.app(scope, receive, send)
         if trusted not in self.made:
-            self.made = {trusted: ProxyHeadersMiddleware(self.app, trusted_hosts=list(trusted))}
+            self.made = {trusted: ProxyHeadersMiddleware(self.app, trusted_hosts=[
+                form for proxy in trusted for form in _both_forms(proxy)])}
         return await self.made[trusted](scope, receive, send)
 
 
@@ -593,9 +648,9 @@ def name_choices(c) -> list[dict]:
     years, relationship and other names, so that two people of the same name can be told apart."""
     shown = {p["id"]: p for p in catalog.people(c)}
     years: dict[int, dict[str, str]] = {}
-    for pid, tag, when in c.execute("""SELECT person_id, tag, sort_date FROM event WHERE person_id IS NOT NULL
-                                       AND tag IN ('BIRT', 'DEAT') AND sort_date IS NOT NULL"""):
-        years.setdefault(pid, {})[tag] = when[:4]
+    for pid, tag, when, sort in c.execute("""SELECT person_id, tag, date, sort_date FROM event WHERE sort_date NOT NULL
+                                             AND person_id IS NOT NULL AND tag IN ('BIRT', 'DEAT')"""):
+        years.setdefault(pid, {})[tag] = events.year_words(when, sort)
     kin, also = kin_labels(c), dict(c.execute(
         "SELECT person_id, group_concat(name, ' · ') FROM person_name GROUP BY person_id"))
     out = []
@@ -699,6 +754,7 @@ class LinkBody(BaseModel):
     name: str = Field(min_length=1, max_length=80)   # someone new is added to the catalog
     name_id: int | None = None                      # who was picked from the suggestions, if anyone
     with_parent: str = ""                           # a child's other parent
+    checked: bool = False                           # the word is meant as it is, a family word misspelled or not
 
 
 class SexBody(BaseModel):
@@ -711,13 +767,16 @@ class DetailsBody(BaseModel):
 
 
 class EventBody(BaseModel):
+    """What isn't sent (None) stays as it is. An import may have written more than events.save takes when typed, and
+    the form sends it back: what is typed is measured there."""
     id: int | None = None
     tag: str = Field(min_length=3, max_length=4)
-    date: str = Field("", max_length=80)
-    place: str = Field("", max_length=200)
-    type: str = Field("", max_length=80)
-    note: str = Field("", max_length=2000)
+    date: str | None = Field(None, max_length=1_000)
+    place: str | None = Field(None, max_length=10_000)
+    type: str | None = Field(None, max_length=10_000)
+    note: str | None = Field(None, max_length=1_000_000)
     partner: str | int = ""  # a couple's event: the partner's id
+    together: str | int | None = None  # the same for an "other event" being added, which may be theirs alone ("")
 
 
 class NamePartsBody(BaseModel):
@@ -812,11 +871,11 @@ class RelayBody(BaseModel):
 class LocalBody(BaseModel):
     email: str = Field(min_length=3, max_length=200)
     code: str = Field(min_length=6, max_length=12)
-    next: str = Field("/", max_length=500)
+    next: str = Field("/", max_length=NEXT_MOST)
 
 
 class DemoBody(BaseModel):
-    next: str = Field("/", max_length=500)
+    next: str = Field("/", max_length=NEXT_MOST)
     admin: bool = False  # Sign in as an admin (a locked-down one, demo.py)
 
 
@@ -825,7 +884,7 @@ class CodeBody(BaseModel):
 
 
 class PasskeyStart(BaseModel):
-    next: str = Field("/", max_length=500)
+    next: str = Field("/", max_length=NEXT_MOST)
 
 
 class PasskeyBody(BaseModel):
@@ -935,8 +994,21 @@ class AddressBody(BaseModel):
     name: str = Field("", max_length=40, pattern="^[a-z-]*$")
 
 
-def moved_answer(result: cleanup.Moved) -> dict:
-    return {"moved": result.moved, "errors": result.errors[:50], "more_errors": max(0, len(result.errors) - 50)}
+def moved_answer(result: cleanup.Moved, v: access.Viewer | None = None, files: bool = False, back: bool = False) -> dict:
+    """What moving files to the Removed folder did, or (back) moving them out of it, and what is said of it at the
+    foot of the page: it isn't on Recent changes, so it says where they are and who can put them back. files: said of
+    files, not photos (a copy of a photo that stays)."""
+    out = {"moved": result.moved, "errors": result.errors[:50], "more_errors": max(0, len(result.errors) - 50)}
+    if not result.moved:
+        return out
+    n = f"{result.moved:,} file{'' if result.moved == 1 else 's'}"
+    if not files:
+        n = photos_text(len(result.photos)) + (f" ({n})" if result.moved != len(result.photos) else "")
+    if back:
+        return out | {"message": f"Put {n} back where {'it was' if result.moved == 1 else 'they were'}."}
+    them = "it" if result.moved == 1 else "them"
+    who = f"An admin can put {them} back." if v and v.limited else f"Cleanup → Removed puts {them} back."
+    return out | {"message": f"Moved {n} to Removed. {who}"}
 
 
 def attachment(name: str) -> str:
@@ -966,6 +1038,19 @@ def plain_error(errors) -> str:
     if kind.startswith(("int_", "float_")):
         return f"{what} should be a number."
     return f"{what}: {e.get('msg', 'not right')}."
+
+
+def catalog_trouble(e: sqlite3.OperationalError) -> str | None:
+    """What to say when the catalog can't be used just now: it stayed locked past the busy timeout, the disk did not
+    answer, or it belongs to another user than the one LineageBox runs as. None for anything else, a real error."""
+    if "locked" in str(e):
+        return "The catalog is busy saving other changes. Try again in a moment."
+    if "disk I/O" in str(e):
+        return "The photo disk did not answer (it may be busy with a big copy). Try again in a moment."
+    if "readonly" in str(e):
+        return ("The catalog can't be saved: its folder belongs to another user than the one LineageBox runs "
+                "as. See Users and permissions in docs/install.md.")
+    return None
 
 
 def from_app(x_requested_with: str = Header("")) -> None:

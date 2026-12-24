@@ -34,6 +34,10 @@ right as it is (a parent nobody knows), and it isn't listed again{% endtrans %}{
           <input type="hidden" name="word" value="parent">
           <input name="name" data-names autocomplete="off" required maxlength="80" placeholder="{{ _('a parent: name') }}" aria-label="{{ _('A parent of %(text)s', text=i.text) }}">
         </form>
+      {%- elif kind == "two_partners" %}
+        {%- for q in i.people[1:] %}
+        <button type="button" data-api="/api/family/current" data-body='{{ {"a": i.people[0], "b": q, "what": "former"}|tojson }}' data-reload>{% trans name=g.name(q) %}{{ name }} is a former partner{% endtrans %}</button>
+        {%- endfor %}
       {%- elif kind == "no_sex" %}
         <button type="button" data-api="/api/people/{{ i.people[0] }}/sex" data-body='{"sex": "male"}' data-reload>{% trans %}male{% endtrans %}</button>
         <button type="button" data-api="/api/people/{{ i.people[0] }}/sex" data-body='{"sex": "female"}' data-reload>{% trans %}female{% endtrans %}</button>

@@ -17,7 +17,7 @@ import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from lineagebox import clock, errors, video
+from lineagebox import clock, errors, tools, video
 from lineagebox.comments import may_change  # noqa: F401 (whoever recorded a story, or an admin: as a comment)
 from lineagebox.config import Config
 
@@ -95,8 +95,13 @@ def save(con: sqlite3.Connection, cfg: Config, data: bytes, account_id: int | No
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(f".{target.name}.part")
     try:
-        part.write_bytes(data)
+        with open(part, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())  # on the disk before the person is told it is kept: this recording is nowhere else
         os.replace(part, target)
+        for made in (target.parent, folder(cfg), cfg.data_dir):
+            tools.sync_folder(made)
     finally:
         part.unlink(missing_ok=True)
     seconds = _length(target) or (round(float(seconds), 1) if seconds and 0 < seconds < 86400 else None)

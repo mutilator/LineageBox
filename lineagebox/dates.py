@@ -4,7 +4,7 @@ import calendar
 import json
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from lineagebox.events import Problem, exact_date
 
@@ -14,9 +14,12 @@ ZERO_DATES = {date(1904, 1, 1), date(1970, 1, 1), date(1980, 1, 1)}
 FUTURE_SLACK = timedelta(days=1)  # camera clocks in other time zones; anything later is a wrong clock
 
 _EXIF = re.compile(r"(\d{4})[:\-](\d{2})[:\-](\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?")
-# IMG_20160811_182239, 20160811_182239, VID_20190816-120102, 2016-08-11 18.22.39, PXL_20190816_...
+# IMG_20160811_182239, 20160811_182239, VID_20190816-120102, 2016-08-11 18.22.39, PXL_20190816_120102345 (to the
+# thousandth of a second)
 _FILENAME = re.compile(
-    r"(?<!\d)((?:19|20)\d{2})[-_.]?(\d{2})[-_.]?(\d{2})(?:[ _\-T]?(\d{2})[-_.:]?(\d{2})[-_.:]?(\d{2}))?(?!\d)")
+    r"(?<!\d)((?:19|20)\d{2})[-_.]?(\d{2})[-_.]?(\d{2})"
+    r"(?:[ _\-T]?(\d{2})[-_.:]?(\d{2})[-_.:]?(\d{2})(?:\d{3})?)?(?!\d)")
+_UTC_NAME = re.compile(r"PXL_20[12]\d", re.I)  # Google's Pixel phones name their files by the time in UTC
 
 
 def _build(parts) -> str | None:
@@ -45,14 +48,30 @@ def parse_exif(value) -> str | None:
 
 
 def from_filename(name: str) -> str | None:
+    """The date and time in a file's name, local as the others are (the system's time zone: TZ in Docker)."""
     for m in _FILENAME.finditer(name):
         if iso := _build(m.groups()):
+            if m[4] and _UTC_NAME.match(name):
+                there = datetime.fromisoformat(iso).replace(tzinfo=timezone.utc)
+                return there.astimezone().replace(tzinfo=None).isoformat(timespec="seconds")
             return iso
     return None
 
 
-def from_mtime(mtime: float) -> str:
-    return datetime.fromtimestamp(mtime).isoformat(timespec="seconds")
+def from_mtime(mtime: float) -> str | None:
+    """A file's own time as a local date; None when it can't be one (a damaged disk's)."""
+    try:
+        return datetime.fromtimestamp(mtime).isoformat(timespec="seconds")
+    except (OSError, OverflowError, ValueError):
+        pass
+    try:  # Windows says no to any time before 1970, which a scan set to its print's date has
+        moment, cycles = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=mtime), 0
+        while moment.year < 1971:  # the same day of a later year with the same calendar: they come back every 400
+            moment, cycles = moment + timedelta(days=146097), cycles + 1
+        local = moment.astimezone().replace(tzinfo=None) - timedelta(days=146097) * cycles
+        return local.isoformat(timespec="seconds")
+    except (OSError, OverflowError, ValueError):
+        return None
 
 
 # ---- dates set by hand on photos -----------------------------------------------------------------------------------
@@ -151,21 +170,62 @@ def photo_date(text: str, south: bool = False, day_first: bool = False) -> Span 
     """A photo's date as people know it: a day ("1987-08-14", "Aug 14, 1987", "8/14/1987", "Christmas 1987"), a month
     ("June 1987"), a season ("summer of 1987"), a year, a decade ("the 1980s"), early, mid or late in a year or decade
     ("late 1980s"), "about" any of these, or two of them as a range ("between summer 1987 and summer 1988", "1986-1988",
-    "summer/fall 1987"). None for an empty one. Raises Problem for one it can't read, or one before 1800 or to come.
-    south: seasons are the southern hemisphere's; day_first: 5/6/1990 is 5 June."""
+    "summer/fall 1987"); also as letters and papers write one ("Thursday, Sept. 3rd, 1931", "8-14-87": _plainer). None
+    for an empty one. Raises Problem for one it can't read, or one before 1800 or to come. south: seasons are the
+    southern hemisphere's; day_first: 5/6/1990 is 5 June."""
     t = re.sub(r"\b(?:of|the)\b", " ", str(text or "").lower().replace(",", " ").replace("mid-", "mid "))
     t = " ".join(t.split())
     if not t:
         return None
     try:
-        span = _span(t, south, day_first)
-    except Problem:
-        span = _range(re.sub(r"^(?:between|from)\s+", "", t), south, day_first)
+        span = _date_or_range(t, south, day_first)
+    except Problem as why:
+        if (plain := _plainer(t)) == t:
+            raise
+        try:
+            span = _date_or_range(plain, south, day_first)
+        except Problem:
+            raise why from None
     if span.first.year < 1800:
         raise Problem("Photos don't go back before 1800.")
     if span.first > date.today():
         raise Problem(f"{span.text} hasn't come yet.")
     return span
+
+
+_WEEKDAY = re.compile(r"(?<!easter )\b(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\b\.?")
+_NUMBERS = re.compile(r"(?<![\d/.-])(\d{1,2})([-/.])(\d{1,2})\2(\d{2}|\d{4})(?![\d/.-])")
+
+
+def _plainer(t: str) -> str:
+    """A date the other ways people write one, put as the date box takes it: without its weekday, 3rd as 3, Sept. as
+    Sep, "the 4th day of June", the 1950's, and 8-14-1987 or 8/14/87 with slashes and its year in full. Raises Problem
+    for a two-digit year that both this century and the last have had: 6/3/15 may be 1915 or 2015."""
+    def in_full(m: re.Match) -> str:
+        year, now = m[4], date.today().year
+        if len(year) == 2 and int(year) <= now % 100:
+            raise Problem(f"Write the year in full: {m[1]}/{m[3]}/{now // 100}{year}, or {now // 100 - 1}{year}?")
+        return f"{m[1]}/{m[3]}/{year if len(year) == 4 else f'{now // 100 - 1}{year}'}"
+
+    if len(re.findall(r"\d+", t)) > 1:  # with its day: Wed 1952 is more likely a wedding's year
+        t = _WEEKDAY.sub(" ", t)
+    t = _NUMBERS.sub(in_full, t)
+    t = re.sub(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+day\b", r"\1", t)
+    t = re.sub(r"\b(\d{1,2})(?:st|nd|rd|th)\b", r"\1", t)
+    t = re.sub(r"\b(\d{3}0)['’]s\b", r"\1s", t)
+    return " ".join(re.sub(r"\bsept\b\.?", "sep", t).split())
+
+
+def _date_or_range(t: str, south: bool, day_first: bool) -> Span:
+    try:
+        try:
+            return _span(t, south, day_first)
+        except Problem:
+            return _range(re.sub(r"^(?:between|from)\s+", "", t), south, day_first)
+    except Problem:
+        raise
+    except (ValueError, OverflowError):  # days outside the calendar: winter 0000, about 9999
+        raise Problem(f"Can't read the date {t!r}. {_SAY}") from None
 
 
 def box_text(taken_at: str | None, source: str | None = None, date_text: str | None = None) -> str:

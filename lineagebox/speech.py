@@ -12,22 +12,37 @@ at, so filtering again, or hearing the video again, keeps it. The language is th
 """
 import json
 import re
+import socket
 import sqlite3
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+import traceback
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable
 
 import httpx
 
-from lineagebox import errors, retry, search, video
+from lineagebox import errors, retry, scan, search, video
 from lineagebox.catalog import VISIBLE
 from lineagebox.config import Config
 from lineagebox.folders import FolderIndex
 
 VERSION = 1
 LINE_MOST = 500  # characters in one corrected line of a transcript
+SENT_AT_ONCE = 1 << 20  # bytes of sound read from the disk at a time, as it is sent to Whisper
+# How long Whisper gets for one: an hour, or this many times as long as the sound itself (a small NAS's processor can
+# take longer over a tape than the tape lasts)
+PATIENCE, PATIENCE_TIMES = 3600, 6
+BEAT = 60  # seconds between calls of stop() while Whisper is at one: the worker says there that it is still going
+# How the system asks, minute by minute while it is quiet, whether Whisper's machine is still there: one that went to
+# sleep over a tape is given up after ten minutes, not after all the time the tape may take
+_STILL_THERE = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]
+_STILL_THERE += [(socket.IPPROTO_TCP, getattr(socket, name), value) for name, value in (
+    ("TCP_KEEPIDLE" if hasattr(socket, "TCP_KEEPIDLE") else "TCP_KEEPALIVE", 60), ("TCP_KEEPINTVL", 60),
+    ("TCP_KEEPCNT", 10)) if hasattr(socket, name)]
+REFUSED = (400, 413)  # what the service answers about a sound it can't take: not a WAV file, too long
 GIVE_UP_AFTER = 3  # failures in a row: the service is gone (its machine went to sleep)
 # Measured on the service (whisper.cpp, large-v3-turbo, Silero VAD first): real speech has avg_logprob -0.20 at the
 # median and -0.52 at the 10th percentile; below -0.6 are interjections and garbled phrases; the one hallucination in
@@ -64,7 +79,7 @@ class SpeechStats:
 class Whisper:
     """Client for whisper_service: GET /health, POST /transcribe with a WAV body."""
 
-    def __init__(self, cfg: Config, timeout: float = 3600):
+    def __init__(self, cfg: Config, timeout: float = PATIENCE):
         self.url, self.language = cfg.whisper_url, cfg.whisper_language
         self.http = httpx.Client(base_url=cfg.whisper_url or "http://whisper.invalid",
                                  timeout=httpx.Timeout(timeout, connect=10))
@@ -100,11 +115,44 @@ class Whisper:
             return f"Whisper answers, but: {h['error']}"
         return f"Whisper answers: {h.get('model', '?')} on the {h.get('device', '?').upper()} ({h.get('engine', '?')})."
 
-    def transcribe(self, wav: bytes) -> dict:
-        r = self.http.post("/transcribe", params={"language": self.language}, content=wav,
-                           headers={"Content-Type": "audio/wav"})
+    def transcribe(self, wav) -> dict:
+        """What is said in a WAV file (bytes, or video.audio_wav's, which are on the disk and sent from there a piece
+        at a time), 16 kHz mono 16-bit."""
+        pieces = (wav[at:at + SENT_AT_ONCE] for at in range(0, len(wav), SENT_AT_ONCE))
+        longest = max(PATIENCE, PATIENCE_TIMES * len(wav) / 32000)
+        r = self.http.post("/transcribe", params={"language": self.language}, content=pieces,
+                           headers={"Content-Type": "audio/wav", "Content-Length": str(len(wav))},
+                           timeout=httpx.Timeout(longest, connect=10), extensions={"trace": _ask_if_still_there})
         r.raise_for_status()
-        return r.json()
+        answer = r.json()
+        if not isinstance(answer, dict) or not isinstance(answer.get("segments"), list):
+            raise ValueError("the answer is not a transcript: is another program at Whisper's address?")
+        return answer
+
+
+def _ask_if_still_there(event: str, info: dict) -> None:
+    """httpx's trace of a request: its connection, once made, gets _STILL_THERE."""
+    if event == "connection.connect_tcp.complete":
+        for option in _STILL_THERE:
+            info["return_value"].get_extra_info("socket").setsockopt(*option)
+
+
+def _hear(client: Whisper, wav, stop: Callable[[], bool] | None) -> dict:
+    """client.transcribe(), in a thread of its own: the worker says meanwhile that it is still going (in stop()), and
+    isn't kept by a tape's hours when it is told to end."""
+    answer: Future = Future()
+
+    def ask():
+        try:
+            answer.set_result(client.transcribe(wav))
+        except BaseException as e:
+            answer.set_exception(e)
+
+    threading.Thread(target=ask, daemon=True).start()
+    while not wait([answer], timeout=BEAT).done:
+        if stop is not None:
+            stop()  # whatever it says, this one is finished first
+    return answer.result()
 
 
 def keep(segments: list[dict]) -> list[tuple[float, float, str]]:
@@ -128,65 +176,87 @@ def keep(segments: list[dict]) -> list[tuple[float, float, str]]:
     return out
 
 
-_PENDING = f"""FROM image i WHERE i.media IN ('video', 'audio') AND i.codecs NOT LIKE '%/no sound' AND {VISIBLE}
-               AND NOT EXISTS (SELECT 1 FROM transcript t WHERE t.image_id = i.id) AND {retry.waiting("transcribe")}"""
+PENDING = f"""FROM image i WHERE i.media IN ('video', 'audio') AND i.codecs NOT LIKE '%/no sound' AND {VISIBLE}
+              AND NOT EXISTS (SELECT 1 FROM transcript t WHERE t.image_id = i.id) AND {retry.waiting("transcribe")}"""
 _STORIES = f"""FROM story s WHERE s.heard IS NULL AND s.removed_at IS NULL
                AND {retry.waiting("stories", "s.id")}"""
 
 
 def count_pending(con: sqlite3.Connection) -> int:
     """Videos and recordings with sound and no transcript, and recorded stories not heard yet."""
-    return (con.execute(f"SELECT count(*) {_PENDING}").fetchone()[0]
+    return (con.execute(f"SELECT count(*) {PENDING}").fetchone()[0]
             + con.execute(f"SELECT count(*) {_STORIES}").fetchone()[0])
+
+
+def none_left(con: sqlite3.Connection) -> bool:
+    """Whether everything with sound has its transcript, or can't have one: nothing waits to be tried again either."""
+    return not count_pending(con) and not con.execute(
+        "SELECT 1 FROM retry WHERE stage IN ('transcribe', 'stories')").fetchone()
 
 
 def transcribe(con: sqlite3.Connection, cfg: Config, limit: int | None = None,
                stop: Callable[[], bool] | None = None) -> SpeechStats:
     """Transcribe the recorded stories not heard yet (short, and the family's own words: first), then the videos and
     recordings that have sound and no transcript, newest first. While Whisper works on one, the next one's sound is
-    taken out of its file. stop() is asked between them."""
+    taken out of its file. stop() is asked between them. When the disk or share a video is on is gone, the others on it
+    wait for the next pass; so do all when the data folder's disk has no room for the sound of several in a row."""
     refilter(con)
     stories = con.execute(f"SELECT s.id, s.file {_STORIES} ORDER BY s.id").fetchall()
     rows = con.execute(f"""SELECT i.id, (SELECT f.path FROM file f WHERE f.image_id = i.id AND NOT f.missing
                                          ORDER BY length(f.path), f.path LIMIT 1) AS path
-                           {_PENDING} ORDER BY i.id DESC""").fetchall()
-    todo = [("story", r["id"], cfg.data_dir / "stories" / r["file"]) for r in stories]
-    todo += [("image", r["id"], cfg.source_path(r["path"])) for r in rows]
+                           {PENDING} ORDER BY i.id DESC""").fetchall()
+    todo = [("story", r["id"], cfg.data_dir / "stories" / r["file"], "") for r in stories]
+    todo += [("image", r["id"], cfg.source_path(r["path"]), r["path"]) for r in rows]
     todo = todo[:limit]
     stats = SpeechStats(pending=len(todo))
     if not todo:
         return stats
     client, folders, t0 = Whisper(cfg), FolderIndex(con), time.monotonic()
     failed_in_a_row = 0
+    gone: set[str] = set()  # watched folders whose disk or share went away meanwhile
 
     def sound(item):
         try:
-            return item, video.audio_wav(item[2]), None
+            return item, video.audio_wav(item[2], cfg.data_dir), None
         except (video.Error, OSError) as e:
             return item, None, e
+        except Exception as e:  # nothing this code expects: later, or it would come first and end every pass here
+            traceback.print_exc()
+            return item, None, video.Unavailable(f"{type(e).__name__}: {e}")
 
     with ThreadPoolExecutor(1) as pool:
         items = iter(todo)
         ahead = pool.submit(sound, next(items))
         while ahead is not None:
-            (kind, item_id, _), wav, error = ahead.result()
+            (kind, item_id, _, path), wav, error = ahead.result()
             stage = "stories" if kind == "story" else "transcribe"
             ahead = None
+            passing = isinstance(error, (OSError, video.Unavailable, video.TimedOut))  # not the file
+            if passing and (folder := scan.away(con, cfg, path)):
+                gone.add(folder)
             if not (stop is not None and stop()):
-                ahead = pool.submit(sound, nxt) if (nxt := next(items, None)) is not None else None
+                nxt = next((item for item in items if not any(item[3].startswith(f"{g}/") for g in gone)), None)
+                ahead = pool.submit(sound, nxt) if nxt is not None else None
             else:
                 stats.stopped = True
             if wav is None:
                 stats.failed += 1
-                if isinstance(error, (OSError, video.Unavailable, video.TimedOut)):  # not the file: try again later
+                if passing:  # try again later
                     retry.later(con, stage, item_id, str(error))
                 else:  # no usable sound track: an empty transcript, so it is not tried again
                     _save(con, folders, kind, item_id, "", {"error": str(error), "segments": []})
+                if video.disk_full(error):
+                    failed_in_a_row += 1
+                    stats.last_error = str(error)
+                    if failed_in_a_row >= GIVE_UP_AFTER:
+                        if ahead is not None:
+                            ahead.cancel()
+                        break
                 continue
             try:
-                answer = client.transcribe(wav)
+                answer = _hear(client, wav, stop)
             except httpx.HTTPStatusError as e:
-                if e.response.status_code < 500:  # it could not use this file: not sent again, or it would block
+                if e.response.status_code in REFUSED:  # it can't use this file: not sent again, or it would block
                     _save(con, folders, kind, item_id, "", {"error": f"HTTP {e.response.status_code}", "segments": []})
                     stats.failed += 1
                     stats.last_error = f"Whisper answered {e.response.status_code}: {e.response.text[:200]}"
@@ -200,7 +270,9 @@ def transcribe(con: sqlite3.Connection, cfg: Config, limit: int | None = None,
                 stats.last_error = (f"Whisper answered {error.response.status_code}: {error.response.text[:200]}"
                                     if isinstance(error, httpx.HTTPStatusError) else f"{type(error).__name__}: {error}")
                 print(f"{kind} {item_id}: {type(error).__name__}: {error}", flush=True)
-                if isinstance(error, httpx.HTTPStatusError):  # it answered, but not for this one: later, not first
+                # It was there, but gave no answer for this one (an error, or nothing in all that time): later, or it
+                # would come first on every pass and hold up the others for good
+                if not isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)):
                     retry.later(con, stage, item_id, stats.last_error)
                 if failed_in_a_row >= GIVE_UP_AFTER:
                     stats.gave_up = True

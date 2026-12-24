@@ -14,7 +14,7 @@
 {%- else -%}{% trans %}time left: after the worker's next pass{% endtrans %}
 {%- endif -%}
 {%- endmacro %}
-{#- what holds up the AI's or Whisper's work (progress.held), in place of its time left #}
+{#- what holds up the AI's or Whisper's work (progress.held), or the copies, in place of its time left #}
 {%- macro held_text(h, key) -%}
 <span class="hint inline">
 {%- if h.why == "off" %}{% trans part="whisper" if key == "transcribe" else "ollama" %}off in <a href="/settings#{{ part }}">Settings</a>{% endtrans %}
@@ -23,12 +23,13 @@
 {%- elif h.why == "ollama" %}{% trans %}waits for Ollama, which isn't answering: is the machine it runs on asleep?{% endtrans %}
 {%- elif h.why == "model" %}{% trans %}waits for a model that can look at pictures (see above){% endtrans %}
 {%- elif h.why == "whisper" %}{% trans %}waits for Whisper, which isn't answering{% endtrans %}
+{%- elif h.why == "read-only" %}{% trans %}their folders are read-only for LineageBox{% endtrans %}
 {%- endif -%}
 </span>
 {%- endmacro %}
 {% for service, problem in p.problems.items() %}
 <p class="note problem"><b>{{ service }}:</b> {{ problem.message }} <span class="hint inline">{% trans %}since{% endtrans %} {{ clock(problem.at) }} ·
-  <a href="/settings#{{ {"OpenStreetMap": "map"}.get(service, service|lower) }}">{% trans %}Settings{% endtrans %}</a></span></p>
+  <a href="/settings#{{ {"OpenStreetMap": "map", "Search by meaning": "ollama", "Reading documents": "ollama", "Reading the photo folders": "folders", "Free address": "address"}.get(service, service|lower) }}">{% trans %}Settings{% endtrans %}</a></span></p>
 {% endfor %}
 {% for r in p.retrying %}
 <p class="note">{% trans r_count=r.count|number, what=r.what, error=r.error %}{{ r_count }} {{ what }} couldn't be done and are tried again later, a while longer
@@ -73,7 +74,7 @@
       {%- for dl in p.downloads %}
       <li><b>{{ dl.label }}</b>
         {%- if dl.state == "downloading" %}
-        {% if dl.percent is not none %}<div class="meter" role="progressbar" aria-valuenow="{{ dl.percent|round|int }}" aria-valuemin="0" aria-valuemax="100"><i style="width: {{ dl.percent }}%"></i></div>{% endif %}
+        {% if dl.percent is not none %}<div class="meter" role="progressbar" aria-label="{{ dl.label }}" aria-valuenow="{{ dl.percent|round|int }}" aria-valuemin="0" aria-valuemax="100"><i style="width: {{ dl.percent }}%"></i></div>{% endif %}
         <span class="hint">{{ mb(dl.done) }}{% if dl.total %} {% trans %}of{% endtrans %} {{ mb(dl.total) }}{% endif %}{% trans %}, since{% endtrans %} {{ clock(dl.started_at) }}</span>
         {%- elif dl.state == "done" %} <span class="hint">{% trans %}downloaded{% endtrans %} {{ clock(dl.updated) }}</span>
         {%- elif dl.state == "stalled" %} <span class="hint off">{% trans %}stopped at{% endtrans %} {{ mb(dl.done) }}{% if dl.total %} {% trans %}of{% endtrans %} {{ mb(dl.total) }}{% endif %} ({{ clock(dl.updated) }}{% trans %}); it starts again when it is needed{% endtrans %}</span>
@@ -83,7 +84,7 @@
       {%- if wd %}
       {% set wpct = (wd.done / wd.total * 100) if wd.total else none %}
       <li><b>{% trans file=wd.file %}{{ file }}, for Whisper{% endtrans %}</b>
-        {% if wpct is not none %}<div class="meter" role="progressbar" aria-valuenow="{{ wpct|round|int }}" aria-valuemin="0" aria-valuemax="100"><i style="width: {{ wpct }}%"></i></div>{% endif %}
+        {% if wpct is not none %}<div class="meter" role="progressbar" aria-label="{{ _('%(file)s, for Whisper', file=wd.file) }}" aria-valuenow="{{ wpct|round|int }}" aria-valuemin="0" aria-valuemax="100"><i style="width: {{ wpct }}%"></i></div>{% endif %}
         <span class="hint">{{ mb(wd.done) }}{% if wd.total %} {% trans %}of{% endtrans %} {{ mb(wd.total) }}{% endif %}</span></li>
       {%- endif %}
     </ul>

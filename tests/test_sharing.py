@@ -123,6 +123,36 @@ def test_an_admin_undoes_a_members_share(site, con, cfg):
     assert tina.get(f"/image/{photo}").status_code == 404
 
 
+def test_someone_not_family_who_shares_is_not_named(site, con, cfg):
+    """Zed is nobody's family: what he shares with everyone reaches Cora, but no page says his name, nor whose his
+    uploads folder is. An admin, who sees everyone, is told; so is Zed himself, and Cora of whom she sees."""
+    zed, cora, bart, sam = (client(site, con, n) for n in ("Zed", "Cora", "Bart", "Sam"))
+    con.execute("UPDATE person SET name = 'Zedekiah' WHERE id = ?", (site["people"]["Zed"],))
+    con.commit()
+    photos = uploaded(zed, con, cfg, {"roses.jpg": "red", "tulips.jpg": "yellow"})
+    uploads = folder_id(con, con.execute("SELECT upload_folder FROM account WHERE id = ?",
+                                         (site["who"]["Zed"]["id"],)).fetchone()[0])
+    album = album_of(zed, "Garden", list(photos.values()))
+    tour = tours.save_tour(con, None, None, tours.clean({"title": "Garden"}), "Garden", site["who"]["Zed"]["id"])
+    for body in ({"folder_id": uploads}, {"album_id": album}, {"tour_id": tour}):
+        assert share(zed, **body, to="everyone").status_code == 200
+    who = "Someone outside your part of the family"
+    pages = {"/home": "folder, from " + who.lower(), "/folders": "A family member&#39;s uploads", "/tours": who.lower(),
+             "/albums": "album, from " + who.lower(), f"/folder/{uploads}": f"{who} shared this folder with you",
+             f"/album/{album}": f"{who} shared this album", f"/tour/{tour}": f"{who} shared this tour", "/news": who[:7]}
+    for url, said in pages.items():
+        page = cora.get(url).text
+        assert said in page and "Zedekiah" not in page, url
+    assert "A family member&#39;s uploads" in cora.get(f"/folder/{uploads}").text
+    assert "Zedekiah&#39;s uploads" in sam.get(f"/folder/{uploads}").text
+    assert "Your uploads" in zed.get(f"/folder/{uploads}").text
+    uploaded(cora, con, cfg, {"mine.jpg": "blue"})
+    hers = folder_id(con, con.execute("SELECT upload_folder FROM account WHERE id = ?",
+                                      (site["who"]["Cora"]["id"],)).fetchone()[0])
+    share(cora, folder_id=hers, to="everyone")
+    assert "Cora&#39;s uploads" in bart.get("/folders").text and "folder, from Cora" in bart.get("/home").text
+
+
 def test_shared_with_everyone_until_switched_off_or_hidden(site, con, cfg):
     cora, tina, bart, admin = (client(site, con, w) for w in ("Cora", "Tina", "Bart", "Sam"))
     photo = uploaded(cora, con, cfg, {"garden.jpg": "green"})["garden.jpg"]
@@ -328,6 +358,19 @@ def test_a_couple_see_what_each_other_adds(site, con, cfg):
     for path in (f"/image/{roses}", f"/album/{album}", f"/tour/{tour}"):
         assert milo.get(path).status_code == 404, path
     assert "Milo sees this already" not in cora.get(f"/album/{album}").text
+
+
+def test_nothing_comes_from_a_partner_whose_account_is_switched_off(site, con, cfg):
+    p = site["people"]
+    site["who"]["Milo"] = fx.account(con, p["Milo"], "milo@example.com")
+    cora, milo = client(site, con, "Cora"), client(site, con, "Milo")
+    roses = uploaded(cora, con, cfg, {"Garden/roses.jpg": "red"})["Garden/roses.jpg"]
+    later(site)
+    assert milo.get(f"/image/{roses}").status_code == 200
+    con.execute("UPDATE account SET disabled_at = '2026-01-01T00:00:00' WHERE id = ?", (site["who"]["Cora"]["id"],))
+    con.commit()
+    later(site)
+    assert milo.get(f"/image/{roses}").status_code == 404
 
 
 def test_an_admins_partner_sees_what_the_admin_adds(site, con, cfg):

@@ -40,10 +40,7 @@ def about_person(c, person_id: int) -> dict:
     name = c.execute("SELECT name FROM person WHERE id = ?", (person_id,)).fetchone()[0]
     choices = []
     for e in events.for_person(c, person_id):
-        label = (e["type"] if e["tag"] == "EVEN" and e["type"] else
-                 (events.COUPLE_EVENTS if e["partner"] else events.PERSON_EVENTS).get(e["tag"], e["tag"]))
-        if e["partner"]:
-            label += f" with {e['partner']}"
+        label = events.label(e)
         if e["date"]:
             label += f", {events.show_date(e['date'])}"
         choices.append((e["id"], label))

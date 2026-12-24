@@ -220,11 +220,15 @@ def test_dates_set_by_hand(lib, cfg):
     assert bad.status_code == 400 and "Can't read the date" in bad.json()["detail"]
     assert client.post("/api/images/9999/date", json={"date": "1987"}, headers=APP).status_code == 404
 
+    r = client.post(url, json={"date": "summer of 1987"}, headers=APP)
+    assert r.status_code == 200 and r.json()["message"] == "Dated summer 1987."  # said once the page is there again
+    undone = client.post(f"/api/changes/{r.json()['undo']}/undo-own", headers=APP)  # with Undo beside it
+    assert undone.status_code == 200 and when(blue)[:3] == ("2016-08-11T18:22:39", "filename", None)
     assert client.post(url, json={"date": "summer of 1987"}, headers=APP).status_code == 200
     assert when(blue) == ("1987-07-16T00:00:00", "user", "summer 1987", "1987-06-01", "1987-08-31",
                           "2016-08-11T18:22:39", "filename")
     page = client.get(f"/image/{blue}").text
-    assert "<title>summer 1987" in page and "set by you · automatic date Aug 11, 2016, date from file name" in page
+    assert "<title>summer 1987" in page and "set by hand · automatic date Aug 11, 2016, date from file name" in page
     assert 'data-key="w"' in page and "use the automatic date" in page
     assert found(con, "1987 summer") == [blue] and found(con, "1988") == []
     # changed again: the automatic date is still the file name's; ages span what the date allows
@@ -241,7 +245,8 @@ def test_dates_set_by_hand(lib, cfg):
     assert not _before_birth(face, "1988-03") and _before_birth(face, "1989")
 
     # back to the automatic date
-    assert client.post(url, json={"date": ""}, headers=APP).status_code == 200
+    r = client.post(url, json={"date": ""}, headers=APP)
+    assert r.status_code == 200 and r.json()["message"] == "Back to its automatic date." and r.json()["undo"]
     assert when(blue) == ("2016-08-11T18:22:39", "filename", None, None, None, None, None)
     # a day for a photo with a camera time keeps the time: its clock had the wrong date
     tagging.set_date(con, [zoo], "June 5, 2012")

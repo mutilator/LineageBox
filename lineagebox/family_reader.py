@@ -11,7 +11,9 @@ changes.
 3. tidy: dates and places as the catalog keeps them, and what follows from how family notices are written: those
    "preceded in death" died before it was written, "his wife of 65 years" married about 65 years before, a son named
    without a surname has his father's, a married sister was born with her brother's. And what a small model gets
-   wrong however it is told, checked against the text where it can be (_from_text, _mend, _in_its_place).
+   wrong however it is told, checked against the text where it can be (_from_text, _mend, _in_its_place). The answer
+   stands unless the text plainly says otherwise: tests/family_texts.py has right answers these rules must leave
+   alone, and mistakes they put right. A new rule, or a mistake seen, goes there too.
 4. match: who in the text is who in the tree. Relatives are found through those already found: "his wife Kathy" is
    the one the tree has as his wife whose names include Kathy, his "son Rob" the son named Rob, however the surnames
    are written. Others are found by name, as a GEDCOM import finds them, and less surely.
@@ -26,24 +28,28 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import sqlite3
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from difflib import SequenceMatcher
+from pathlib import Path
 
 import httpx
 from PIL import Image, ImageOps
 
-from lineagebox import clock, documents, errors, events, family, gedcom_import
+from lineagebox import clock, documents, errors, events, family, gedcom_import, historical
 from lineagebox.config import Config
 from lineagebox.people import person_from_box
 
 PROMPT_VERSION = 5
 MOST_TEXT = 20_000  # characters read at once (in halves when long); an obituary is 300 to 4,000
 MOST_PHOTOS = 6
+MOST_NOTE = 2_000   # characters of a life event's note, as the pages keep them
 MOST_TICKS = 5_000  # changes ticked or not, kept per reading: a long obituary lists a few hundred
+PHOTOS = "readings"  # in the catalog's folder: photos whose text isn't copied out yet, a folder for each reading
 PHOTO_SIZE = 1600   # longest side of a photo of text sent to the model: small print needs more than descriptions
 # The answer's room: the model's context is 8,000 tokens with Ollama's usual settings, and the instructions and the
 # text take 3,000 to 4,000 of them. An obituary naming 47 people took 3,600.
@@ -59,6 +65,7 @@ DOCUMENT_KINDS = ["obituary", "death notice", "funeral notice", "birth announcem
                   "notes", "other"]
 EVENT_KINDS = {"worked as": "OCCU", "retired": "RETI", "military service": "MILI", "graduated": "GRAD",
                "studied": "EDUC", "moved": "RESI", "baptized": "BAPM"}
+_SAYS_WHAT = {"OCCU", "EDUC"}  # of those, the events.ATTRIBUTES the text gives a value for ("Worked as Teacher")
 # what small models put among the events however they are told: kept out
 _NOT_EVENTS = re.compile(r"\b(?:member|enjoy|love|loved|hobby|hobbies|hunting|fishing|volunteer|fan of|gardening|"
                          r"crochet|church|attended|played|coached|coaching|collect)", re.I)
@@ -442,6 +449,11 @@ class Problem(errors.Problem):
     """Something to read that can't be read, or a change that can't be made; the message is for the person."""
 
 
+class Stale(Problem):
+    """The page shows a reading as it was before: it has to be loaded again."""
+    status = 409
+
+
 class TooLong(Problem):
     """The AI's answer reached ANSWER_TOKENS before it was finished: the text names too many people for one answer."""
 
@@ -475,6 +487,33 @@ def transcribe(cfg: Config, photos: list[bytes]) -> str:
                          [photo_for_model(photo)], 3000)
         parts.append(str(answer.get("text") or "").strip())
     return "\n\n".join(p for p in parts if p)
+
+
+def keep_photos(cfg: Config, reading_id: int, photos: list[bytes]) -> None:
+    """The photos a reading is made from (as photo_for_model gives them), kept until their text is copied out: when the
+    AI doesn't answer, reading it again goes on with them."""
+    forget_photos(cfg, reading_id)
+    folder = cfg.data_dir / PHOTOS / str(reading_id)
+    try:
+        for n, photo in enumerate(photos, 1):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{n:02d}.jpg").write_bytes(photo)
+    except OSError:  # a full disk: they are read now all the same, only not kept for another time
+        forget_photos(cfg, reading_id)
+
+
+def photos_left(cfg: Config, reading_id: int) -> list[Path]:
+    """The photos kept of a reading that are still to be copied out, in order."""
+    return sorted((cfg.data_dir / PHOTOS / str(reading_id)).glob("*.jpg"))
+
+
+def forget_photos(cfg: Config, reading_id: int, first: bool = False) -> None:
+    """The photos kept of a reading go; or only the first of them, whose text was copied out."""
+    left = photos_left(cfg, reading_id) if first else []
+    if len(left) > 1:
+        left[0].unlink(missing_ok=True)
+    else:
+        shutil.rmtree(cfg.data_dir / PHOTOS / str(reading_id), ignore_errors=True)
 
 
 def instructions(model: str) -> tuple[str, dict]:
@@ -638,25 +677,83 @@ def _state(word: str) -> str | None:
 
 
 BIG_CITY = 100  # thousand people: a city named without its state ("his son, of Pittsburgh") is that one
+WORLD_CITY = 1000  # thousand: another country's city (London, Berlin) as likely meant as a small town named after it
+# Countries, and parts of them people are said to come from, named alone in a text ("he was born in Germany", "he served
+# in Korea"): never a town of the text's own state, even where it has one (Lebanon, Ohio), for which can't be told; but
+# for a text that names that town with its state (_told_state).
+_COUNTRIES = {name.strip() for name in """
+    afghanistan, africa, albania, algeria, angola, argentina, armenia, asia, australia, austria, austria-hungary,
+    azerbaijan, bahamas, bahrain, bangladesh, barbados, belarus, belgium, belize, bermuda, bohemia, bolivia, bosnia,
+    botswana, brazil, britain, bulgaria, burma, cambodia, cameroon, canada, caribbean, central america, ceylon, chile,
+    china, colombia, congo, costa rica, croatia, cuba, curaçao, cyprus, czech republic, czechia, czechoslovakia,
+    denmark, dominican republic, ecuador, egypt, el salvador, england, eritrea, estonia, ethiopia, europe, fiji,
+    finland, france, germany, ghana, great britain, greece, greenland, grenada, guam, guatemala, guyana, haiti,
+    herzegovina, honduras, hong kong, hungary, iceland, india, indochina, indonesia, iran, iraq, ireland, israel,
+    italy, jamaica, japan, jordan, kazakhstan, kenya, korea, kosovo, kuwait, laos, latin america, latvia, lebanon,
+    liberia, libya, lithuania, luxembourg, macedonia, madagascar, malaysia, malta, mexico, middle east, moldova,
+    monaco, mongolia, montenegro, morocco, mozambique, namibia, nepal, netherlands, new zealand, nicaragua, nigeria,
+    north korea, northern ireland, norway, okinawa, oman, overseas, pacific, pakistan, palestine, panama, paraguay,
+    persia, peru, philippines, poland, portugal, prussia, puerto rico, qatar, rhodesia, romania, russia, rwanda,
+    samoa, saudi arabia, scotland, senegal, serbia, siam, singapore, slovakia, slovenia, somalia, south africa,
+    south america, south korea, southeast asia, soviet union, spain, sri lanka, sudan, suriname, sweden, switzerland,
+    syria, taiwan, tanzania, thailand, tobago, trinidad, tunisia, turkey, u.k., u.s.s.r., uganda, uk, ukraine,
+    united kingdom, uruguay, ussr, uzbekistan, venezuela, viet nam, vietnam, virgin islands, wales, west indies,
+    yemen, yugoslavia, zaire, zambia, zimbabwe""".split(",")}
+_REGIONS = {name.strip() for name in """
+    alberta, alsace, alsace-lorraine, azores, baden, bavaria, bessarabia, british columbia, calabria, connacht, cornwall,
+    crete, crimea, east prussia, flanders, friesland, galicia, hesse, holland, holstein, labrador, lombardy, lorraine,
+    manitoba, mecklenburg, moravia, munster, new brunswick, newfoundland, normandy, north rhine-westphalia, nova scotia,
+    ontario, palatinate, piedmont, pomerania, posen, prince edward island, quebec, québec, rhineland, ruthenia,
+    saskatchewan, saxony, schleswig-holstein, sicily, silesia, slavonia, thuringia, transylvania, tuscany, tyrol, ulster,
+    volhynia, westphalia, wurttemberg, württemberg, yukon""".split(",")}
+
+
+def _abroad(place: str, regions: bool = False) -> bool:
+    """Whether a place is only a country's name, or several's ("the Philippines", "Korea and Vietnam", "southern
+    Germany"); with regions, a part of one too (Bavaria, Ontario)."""
+    known = _COUNTRIES | _REGIONS if regions else _COUNTRIES
+    side = re.compile(r"^(?:the\s+)?(?:republic\s+of\s+|(?:north|south|east|west)(?:ern)?\s+|central\s+|upper\s+|lower\s+)?")
+    names = [n.strip() for n in re.split(r"\s+(?:and|or)\s+|[&/]", place.lower()) if n.strip()]
+    return bool(names) and all(n in known or n.removeprefix("the ") in known or side.sub("", n) in known for n in names)
+
+
+def _told_state(town: str, text: str) -> str | None:
+    """The state a text gives a town that is called as a country, wherever it names it: "of Peru, Indiana, ... her son,
+    Eric of Peru"."""
+    for m in re.finditer(rf"\b(?i:{re.escape(town)}),\s+([A-Z][\w.]*)(?:\s+([A-Z][\w.]*))?", text):
+        if state := _state(f"{m[1]} {m[2]}") or _state(m[1]):
+            return state
+    return None
 
 
 def _state_for(town: str, default: str) -> str | None:
     """The state of a town named alone in a text from default (an obituary from Ohio): that one, unless the list of
     towns (towns.py) has no town of the name there but a big city of it elsewhere: "his sister, of Pittsburgh" is
     Pittsburgh, Pennsylvania. A small town of the name elsewhere doesn't count: the text's own state may have one too
-    small for the list (Lakeview, Ohio). Big cities of the name in two other states: no state rather than a wrong one."""
+    small for the list (Lakeview, Ohio). Big cities of the name in two other states: no state rather than a wrong one.
+    Nor for another country, a part of one (_abroad), or its big city: Toronto, which no US town in the list is
+    called, or London, which only small ones are."""
     from lineagebox import towns
 
+    if _abroad(town):
+        return None
     found = towns.regions_of(town)
-    if not found or default in found:
+    if default in found:
         return default
+    if _abroad(town, regions=True):
+        return None
     big = [region for region, people in found.items() if people >= BIG_CITY]
-    return big[0] if len(big) == 1 else None if big else default
+    if big:
+        return big[0] if len(big) == 1 else None
+    most = towns.biggest(town)
+    if most and most.country != "United States" and most.people >= (WORLD_CITY if found else BIG_CITY):
+        return None
+    return default
 
 
 def tidy_place(text: str | None, default_state: str | None = None) -> str | None:
     """'Lima, OH' -> 'Lima, Ohio, USA', 'Lima OH' too; 'Lima' with default_state Ohio as well, but 'Pittsburgh' with it
-    is Pittsburgh, Pennsylvania (_state_for). Others as written."""
+    is Pittsburgh, Pennsylvania, and 'Germany' stays Germany (_state_for). Others as written."""
     parts = [p.strip() for p in str(text or "").split(",") if p.strip()]
     if parts and parts[-1].lower() in _USA:
         parts.pop()
@@ -751,7 +848,7 @@ def tidy(answer: dict, day_first: bool = False, text: str = "") -> dict:
     obituary = answer.get("kind") in ("obituary", "death notice", "funeral notice")
     _as_written(people, text)
     people, relatives = _middle_names(people, relatives, text, about)
-    people, relatives = _from_text(people, relatives, text, about)
+    people, relatives, left_out = _from_text(people, relatives, text, about)
     relatives = _told_relationships(people, relatives, text, about, answer.get("marriages") or [])
     by_id = {p["id"]: p for p in people}
     wed = {frozenset((_s(m.get("a")), _s(m.get("b")))) for m in answer.get("marriages") or []
@@ -776,7 +873,17 @@ def tidy(answer: dict, day_first: bool = False, text: str = "") -> dict:
             if len(parts) > 1 and _state(parts[-1] if parts[-1].lower() not in _USA else parts[-2]):
                 states[_state(parts[-1] if parts[-1].lower() not in _USA else parts[-2])] += 1
     home = states.most_common(1)[0][0] if states else None
-    place = lambda text: tidy_place(text, home)
+    wholes = "; ".join([text, *(_s(raw.get(key)) for raw in answer.get("people") or []
+                                for key in ("born_place", "died_place", "buried_place", "lived_in"))])
+
+    from lineagebox import towns
+
+    def place(where: str, served: bool = False) -> str | None:
+        where = _s(where)
+        if served:  # in Lebanon itself, at Fort Knox or in the European Theater: seldom in the text's own state
+            return tidy_place(where, home if home in towns.regions_of(where) and not _abroad(where) else None)
+        state = _told_state(where, wholes) if _abroad(where) else None
+        return tidy_place(f"{where}, {state}" if state else where, home)
 
     written = tidy_date(answer.get("written"), day_first)
     first = by_id.get(about, {}).get("raw", {})
@@ -810,8 +917,7 @@ def tidy(answer: dict, day_first: bool = False, text: str = "") -> dict:
         buried_place = _s(raw.get("buried_place"))
         if buried_place and not _CEMETERY.search(buried_place) and _CHURCH.search(buried_place):
             buried_place = ""  # the church or funeral home the service was at
-        cremated = raw.get("cremated") is True or (p["id"] == about and obituary and re.search(r"\bcremat", text,
-                                                                                                re.I))
+        cremated = raw.get("cremated") is True or p["id"] == about and obituary and _cremation_told(text)
         if buried_place or (buried and not cremated and (not text or _BURIAL.search(text))):
             facts.append(_fact("BURI", buried, place(buried_place)))
         if cremated:
@@ -835,7 +941,7 @@ def tidy(answer: dict, day_first: bool = False, text: str = "") -> dict:
             town, building = _town_of(_s(e.get("place")))
             if building and building.lower() not in what.lower():
                 what = f"{what}, {building}" if what else building  # "Mio High School, Mio" given as the place
-            where = place(town)
+            where = place(town, served=tag == "MILI")
             if tag == "RESI" and not where and not d:
                 continue
             if tag == "RETI" and what and not what.lower().startswith("from"):
@@ -844,7 +950,11 @@ def tidy(answer: dict, day_first: bool = False, text: str = "") -> dict:
                 note = f"Moved {what}" if what else "Moved"
             else:
                 note = what[0].upper() + what[1:] if what else ""
-            facts.append(_fact(tag, d, where, note if tag != "EVEN" else "", what if tag == "EVEN" else ""))
+            kind = what if tag == "EVEN" else ""
+            if tag in _SAYS_WHAT:  # what the work or school was is its value, as events.py keeps it
+                kind = gedcom_import.shorter(note)
+                note = note if kind != note else ""  # a long one whole, as the note
+            facts.append(_fact(tag, d, where, note if tag != "EVEN" else "", kind))
         p["facts"] = facts
     marriages = []
     for m in answer.get("marriages") or []:
@@ -854,21 +964,30 @@ def tidy(answer: dict, day_first: bool = False, text: str = "") -> dict:
         d = tidy_date(m.get("date"), day_first)
         years = m.get("years") if isinstance(m.get("years"), int) and 0 < m.get("years") < 90 else None
         note = ""
-        if not d and years and written:
-            d = events.Date(f"ABT {int(when[:4]) - years}", str(int(when[:4]) - years))
-            note = f"{years} years of marriage by {events.show_date(written.gedcom)}"
+        if not d and years and (until := _married_until(by_id, relatives, a, b, about, written)):
+            end, who_died = until
+            d = events.Date(f"ABT {int(end.sort[:4]) - years}", str(int(end.sort[:4]) - years))
+            note = f"{years} years of marriage by {events.show_date(end.gedcom)}" + (
+                f", when {who_died} died" if who_died else "")
         marriages.append({"a": a, "b": b, **_fact("MARR", d, place(m.get("place")), note)})
     return {"kind": answer.get("kind") if answer.get("kind") in DOCUMENT_KINDS else "other", "about": about,
             "written": written.gedcom if written else None, "written_sort": when, "people": people,
-            "relatives": [list(r) for r in relatives], "marriages": marriages}
+            "left_out": left_out, "relatives": [list(r) for r in relatives], "marriages": marriages}
 
 
-_LIST_WORD = re.compile(r"\b(?:friends?|sons?|daughters?|children|child|sisters?|brothers?|siblings|grand\w+|"
-                        r"great[- ]?\w+|wife|husband|spouse|partner|parents|mother|father|nieces?|nephews?|cousins?|"
-                        r"aunts?|uncles?|in-laws?|step\w+|grand-p[eè]re|grand-m[eè]re|p[eé]p[eéè]re|pepeer|"
+# "step..." and "grand..." spelled out: Stephen, Grandview and Great Falls are no family words
+_KIN_ENDS = r"(?:sons?|daughters?|child(?:ren)?|kids?|fathers?|mothers?|parents?|dads?|moms?|"
+_LIST_WORD = re.compile(r"\b(?:friends?|sons?|daughters?|children|child|sisters?|brothers?|siblings|"
+                        rf"(?:great[- ]?)*grand[- ]?{_KIN_ENDS}boys?|girls?|bab(?:y|ies)|pas?|mas?|pap[ay]|dadd?y|momm?y|"
+                        r"nieces?|nephews?|aunts?|uncles?)|great[- ]?(?:nieces?|nephews?|aunts?|uncles?|cousins?)|"
+                        rf"step[- ]?{_KIN_ENDS}brothers?|sisters?|siblings?)|"
+                        r"wife|husband|spouse|partner|parents|mother|father|nieces?|nephews?|cousins?|"
+                        r"aunts?|uncles?|in-laws?|grand-p[eè]re|grand-m[eè]re|p[eé]p[eéè]re|pepeer|"
                         r"m[eé]m[eéè]re|pallbearers?|bearers?|bridesmaids?|groomsmen|groomsman|ushers?)\b", re.I)
-# lists of those who are not family, however the AI listed them: "friend" to _list_word
+# lists of those who are not family, however the AI listed them: "friend" to _list_word; and what each one is
 _NOT_FAMILY = ("friend", "pallbearer", "bearer", "bridesmaid", "groomsm", "usher")
+_NOT_FAMILY_AS = dict(zip(_NOT_FAMILY, ("a friend", "a pallbearer", "a pallbearer", "a bridesmaid", "a groomsman",
+                                        "an usher")))
 # French words for a grandparent, as French-Canadian notices use them ("cherished pepere of"), one as misprinted
 _GRANDPARENT_WORD = re.compile(r"grand-p[eè]re|grand-m[eè]re|p[eé]p[eéè]re|pepeer|m[eé]m[eéè]re", re.I)
 _WORD = re.compile(r"[^\W\d_][\w'’-]*")
@@ -877,16 +996,24 @@ _WORD = re.compile(r"[^\W\d_][\w'’-]*")
 def _as_written(people: list, text: str) -> None:
     """Names spelled as the text spells them, which a small model 'corrects' however it is told ("bakker" read as
     Baker): a word of a name that the text doesn't have, where the text has a word a letter or two from it, beginning
-    with the same letter, is that word; capitalised like a name when the text has it all in one case."""
+    with the same letter, is that word; capitalised like a name when the text has it all in one case. A name the text
+    has only with an ending is spelled right: "Paul's wife", "the Millers"."""
     if not text:
         return
-    written = Counter(_WORD.findall(text))
+    words = [re.sub(r"['’][sS]?$", "", w) for w in _WORD.findall(text)]
+    written = Counter(words)
     lower = {w.lower() for w in written}
+    firsts = {w.lower().strip(".") for p in people for w in (p["given"] + " " + p["nickname"]).split()}
+    # surnames as they stand after a first name: "Ellen Sanders" is no family of Sanders called Sander
+    after_first = {w.lower() for before, w in zip(words, words[1:])
+                   if before.lower() in firsts or before[0].isupper() and before.lower() != "the"}
 
     def spelled(word: str) -> str:
         bare = word.rstrip(".")
         if len(bare) < 3 or bare.lower() in lower:
             return word
+        if any(bare.lower() + s in lower and bare.lower() + s not in after_first for s in ("s", "es")):
+            return word  # "the Millers", "the Joneses"
         ratio, _, best = max(((SequenceMatcher(None, bare.lower(), w.lower()).ratio(), n, w)
                               for w, n in written.items()
                               if w[0].lower() == bare[0].lower() and abs(len(w) - len(bare)) <= 2), default=(0, 0, ""))
@@ -943,10 +1070,60 @@ def _middle_names(people: list, relatives: list, text: str, about: str | None) -
     return out, [r for r in relatives if r[0] not in gone and r[2] not in gone]
 
 
-def _from_text(people: list, relatives: list, text: str, about: str | None) -> tuple[list, list]:
-    """The AI's people checked against the text itself, for what a small model gets wrong however it is told:
+def _kin_group(word: str) -> str | None:
+    """The group (_FAMILY) of a family word as the text writes it, one or several: 'sisters' is 'brother'."""
+    word = re.sub(r"\b(step|grand)-", r"\1", re.sub(r"\s+", "-", word.lower())).replace("children", "child")
+    return next((KIN[w][0] for w in (word, word.removesuffix("s")) if w in KIN), None)
+
+
+# said of the one who is a husband, a wife or a partner, where no word for that is: "his longtime companion and best
+# friend, Carol"
+_A_PARTNER = {"married", "wed", "companion", "sweetheart", "soulmate", "mate", "bride", "fiancé", "fiancée"}
+
+
+def _friend_and_kin(before: str, friend: str, said: set[str]) -> bool:
+    """Whether the text calls the friend it names here what the AI has them as, too: "his wife and best friend,
+    Linda", "her brothers and best friends", "he married his best friend". before: the text up to the word friend;
+    said: the groups of family words the AI has for them. The nearest family word counts, one for a friend and several
+    for friends, with no name between ("her husband, Bob, and her friend Rose"); "his family and friends" are either,
+    as the AI has them."""
+    between = ""
+    for m in reversed(list(re.finditer(r"[^\W\d_][\w-]*", before[-80:]))):
+        word = m[0]
+        between = before[-80:][m.end():]
+        if word[0].isupper() or re.search(r"[.;:!?]", between):
+            return False
+        group = "husband" if word in _A_PARTNER else _kin_group(word)
+        if group or word == "family":
+            others = re.search(r"(?:\band|&)\s+(?:his|her|their|my|our|an?|the)\b", between)  # "her sister and her friend"
+            if word == "family":
+                return bool(said) and not others
+            return (group in said and (word.endswith(("s", "children"))) == friend.lower().endswith("s")
+                    and (group == "husband" or not others))
+    return False
+
+
+# the rest of a name, and others named with it, up to what they are: "Mark, Jim and Steve Carter, "
+_NAMED_WITH = re.compile(r"(?:\s+(?:(?:and|&)\s+)?(?:[A-Z][\w.'’-]*(?![\w.'’-])|\"[^\"]+\"|\([^)]+\))|,(?=\s+[A-Z]))*,\s+"
+                         r"(?:(?:all|both|his|her|their|our|my|the|an?|beloved|loving|dear)\s+)*")
+
+
+def _called_after(text: str, at: int, said: set[str]) -> bool:
+    """Whether a text says after a name, which ends here, what the AI has them as (said, as for _friend_and_kin):
+    "Rose Hale, friend; Amy Klein, granddaughter"; "pallbearers will be Mark, Jim and Steve Carter, grandsons of the
+    deceased". Not "Rose, her sister Mary", where that is the next one."""
+    m = _NAMED_WITH.match(text, at)
+    kin = m and _LIST_WORD.match(text, m.end())
+    return bool(kin and _kin_group(kin[0]) in said and not re.match(r",?[ ]+[A-Z]", text[kin.end():]))
+
+
+def _from_text(people: list, relatives: list, text: str, about: str | None) -> tuple[list, list, list]:
+    """The AI's people checked against the text itself, for what a small model gets wrong however it is told. Gives
+    back the people, their relationships, and those left out with why, for the page to say: [{'name', 'why'}].
     - someone named only in a list of friends ("her dear friends Madonna, June and Anna") is a friend, not family,
       however the AI listed them: left out, as are those named only as pallbearers, bridesmaids, groomsmen or ushers;
+      but not a relative who is called a friend as well ("his wife and best friend, Linda": _friend_and_kin), nor one
+      the text has as family after the name (_called_after);
     - a full name in parentheses ("Jane (Tom Baker) Miller") is a partner of their own surname, which the AI gave
       as the relative's;
     - a husband or wife the AI made of a surname ("his sister Joyce Spoor" read as Joyce and her husband, Spoor), with
@@ -956,10 +1133,11 @@ def _from_text(people: list, relatives: list, text: str, about: str | None) -> t
     - a parent of their father or mother named only in a list of grandparents ("Grandparents are David and Susan
       Carter", read as the mother's parents): their grandparent."""
     if not text:
-        return people, relatives
+        return people, relatives, []
     norm = gedcom_import.norm
     by_id = {p["id"]: p for p in people}
-    drop = set()
+    drop: dict[str, str] = {}  # left out: why
+    surnames = {p[key].capitalize() for p in people for key in ("surname", "birth_surname")}
     for p in people:
         first = (p["given"].split() or [""])[0].strip(".")
         if len(first) < 2:
@@ -977,12 +1155,24 @@ def _from_text(people: list, relatives: list, text: str, about: str | None) -> t
                     p["raw"] = {**raw, "born_place": ""}
         if p["id"] == about:
             continue
+        said = {KIN[w][0] for a, w, b in relatives if a == p["id"]} | {
+            KIN[back][0] for a, w, b in relatives if b == p["id"] and (back := _KEYS[KIN[w][0]][1])}
         spots = [m.start() for m in re.finditer(rf"\b{re.escape(first)}\b(?!\s+\d)", text)]
-        if spots and all(_list_word(text, i) == "friend" for i in spots):
-            drop.add(p["id"])
+        lists = [_nearest_word(text, i, surnames) for i in spots]
+        called = any(_called_after(text, i + len(first), said) for i in spots)
+        if spots and not called and all(m and m[0].lower().startswith(_NOT_FAMILY)
+                                        and not _friend_and_kin(text[:m.start()], m[0], said) for m in lists):
+            drop[p["id"]] = "the text has them as " + next(
+                what for word, what in _NOT_FAMILY_AS.items() if lists[0][0].lower().startswith(word))
         surname = rf"(?:\s+{re.escape(p['surname'])})?" if p["surname"] else ""
-        if re.search(rf"\b{re.escape(first)}{surname}\s*,?\s*(?:an?|his|her|their|the)\s+(?:\w+\s+)?friend\b", text):
-            drop.add(p["id"])  # "Kevin Lowe, a friend of the groom"
+        # "Kevin Lowe, a friend of the groom"; not "her sister, Mary, her dear friend Rose", who is the friend, nor
+        # "Nora, his best friend and wife", "he married Nora, his best friend", nor someone named as family elsewhere
+        for m in re.finditer(rf"\b{re.escape(first)}{surname}\s*,?\s*(?:an?|his|her|their|the)\s+(?:\w+\s+)?friend\b"
+                             r"(?!,?\s+[A-Z])(?!\s*(?:,|and|&)\s*(?:\w+\s+){0,2}(?:wife|husband|spouse|partner)\b)", text):
+            wed = "husband" in said and re.search(r"\b(?:married|wed)\b[^.;!?]*$", text[:m.start()])
+            if not called and not wed and not any(
+                    i != m.start() and near and _kin_group(near[0]) in said for i, near in zip(spots, lists)):
+                drop[p["id"]] = "the text has them as a friend"
         given_names = {norm(w) for q in people for w in q["given"].split()[:1]}
         maiden = rf"\b{re.escape(first)}(?:\s+\w\.?|\s+\w+)?\s+\(([A-Z][\w'’-]+)\)\s+{re.escape(p['surname'])}\b"
         m = re.search(maiden, text) if p["surname"] and not p["birth_surname"] else None
@@ -997,7 +1187,7 @@ def _from_text(people: list, relatives: list, text: str, about: str | None) -> t
     for a, w, b in relatives:  # never the one it is about, and never a name that is nothing ("" is "")
         if (KIN[w][0] == "husband" and a != about and by_id[a]["given"] and not by_id[a]["surname"]
                 and norm(by_id[a]["given"]) == norm(by_id[b]["surname"])):
-            drop.add(a)
+            drop[a] = f"the text has it only as {by_id[b]['name']}'s surname"
     grand = lambda word: word.startswith("grand") or bool(_GRANDPARENT_WORD.fullmatch(word))
 
     def among_grand(x: str) -> bool:  # named only in a list of grandparents or grandchildren
@@ -1016,13 +1206,40 @@ def _from_text(people: list, relatives: list, text: str, about: str | None) -> t
             # baby's grandparents, on whichever side
             relatives[i] = (a, {"male": "grandfather", "female": "grandmother"}.get(sex, "grandparent"), about)
     return ([p for p in people if p["id"] not in drop],
-            [r for r in relatives if r[0] not in drop and r[2] not in drop])
+            [r for r in relatives if r[0] not in drop and r[2] not in drop],
+            [{"name": shown_name(by_id[x]), "why": why} for x, why in drop.items()])
+
+
+_CHILD_WORDS = {"son", "sons", "daughter", "daughters", "child", "children"}
+_SPOUSE_WORDS = {"husband", "wife", "spouse", "partner"}
+# before "son" or "children": one of the couple's alone ("his son", "her two children"), or someone else's ("Susan's son")
+_SOMEONES = re.compile(r"(?:\b(?:his|her|whose)|['’]s?)\s+(?:[\w-]+\s+){0,2}$", re.I)
+
+
+# after a name in a list: that is the relative, and who comes next their husband or wife ("Susan (David) Carter",
+# "Rita and her husband, Tom", "Roger, his wife, Peggy"; not "Rita and Tom, her husband")
+_WITH_THEIRS = re.compile(r"(?:\s+(?:\"[^\"]+\"|[A-Z][\w.'’-]*)){0,2}\s*(?:\(|,?\s*and\s+(?:(?:his|her)\s+)?"
+                          r"(?:husband|wife|spouse|partner)\b|,\s+(?:his|her)\s+(?:husband|wife|spouse|partner),?\s+[A-Z])")
+
+
+def _own_children(rest: str) -> str:
+    """What follows "their children" in a sentence, as far as it still lists them: up to the next word for other
+    family ("his grandchildren, Emma and Jake; and his brother, Paul", "their son-in-law"), or for a child who isn't
+    the couple's ("his son", "Susan's daughter"). Not at a ";", which often parts the children themselves; nor at
+    "Susan and her husband David", who is told apart by the word before him."""
+    for m in _LIST_WORD.finditer(rest):
+        word = m[0].lower()
+        if word not in _SPOUSE_WORDS and (word not in _CHILD_WORDS or rest[m.end():].startswith("-in-law")
+                                          or _SOMEONES.search(rest[:m.start()])):
+            return rest[:m.start()]
+    return rest
 
 
 def _told_relationships(people: list, relatives: list, text: str, about: str | None, marriages: list) -> list:
     """Relationships the text states in so many words, which small models leave out: "Clara, daughter of William and
     Martha"; "Carl and Rita had two sons, Erik and Lars"; "their children" (or "they are the parents of") of the
-    couple a notice is about; and "they divorced". Only between people the AI named."""
+    couple a notice is about; and "they divorced". Only between people the AI named, and nobody it has as something
+    other than a child of either of the couple (a grandchild, a brother)."""
     if not text:
         return relatives
     norm = gedcom_import.norm
@@ -1071,14 +1288,19 @@ def _told_relationships(people: list, relatives: list, text: str, about: str | N
         if pair and len(pair) == 2:
             elders = {a for a, w, b in out if KIN[w][0] in ("father", "grandfather", "great-grandfather")} | {
                 b for a, w, b in out if KIN[w][0] in ("son", "grandson", "great-grandson")}
-            # a name's first word only: "Owen Patrick Brennan" names Owen, not a Patrick
-            names = [m[0] for m in re.finditer(r"\b[A-Z][a-z]+\b", rest)
-                     if not re.search(r"[A-Z][a-z]+\s+$", rest[:m.start()])]
+            couple = {pair[0]["id"], pair[1]["id"]}
+            others = {x if y in couple else y for x, w, y in out  # a grandson, a sister, a stepdaughter: not their child
+                      if {x, y} & couple and KIN[w][0] not in ("son", "father", "other relative")}
+            rest = _own_children(rest)
+            # a name's first word only: "Owen Patrick Brennan" names Owen, not a Patrick; nor "her husband David"
+            names = [m for m in re.finditer(r"\b[A-Z][a-z]+\b", rest)
+                     if not re.search(r"(?:[A-Z][a-z]+|\b(?:husband|wife|spouse|partner),?)\s+$", rest[:m.start()])]
             for name in names:
-                child = one(name)
-                if child and child["id"] not in (pair[0]["id"], pair[1]["id"]) and child["id"] not in elders and (
+                child = one(name[0])
+                if child and child["id"] not in couple | elders | others and (
                         parents(child["id"]) & {pair[0]["id"], pair[1]["id"]} or not parents(child["id"])):
-                    if not any(KIN[w][0] == "husband" and child["id"] in (x, y) for x, w, y in out):
+                    if _WITH_THEIRS.match(rest, name.end()) or not any(
+                            KIN[w][0] == "husband" and child["id"] in (x, y) for x, w, y in out):
                         child_of(child, pair[0])
                         child_of(child, pair[1])
         if re.search(r"\b(?:divorc\w*|separated)\b", sentence, re.I):  # "they divorced in 1975"
@@ -1099,11 +1321,23 @@ def _told_relationships(people: list, relatives: list, text: str, about: str | N
     return list(dict.fromkeys(out))
 
 
+# "Bud was a good friend to many. Linda ...": the next sentence is another matter; not after "Mr." or an initial
+_SENTENCE_END = re.compile("".join(rf"(?<!\b{w})" for w in ("[A-Z]", "Mr", "Mrs", "Ms", "Dr", "St", "Rev", "Jr", "Sr"))
+                           + r"[.!?][\"”’)]*\s+(?=[\"“(]?[A-Z])")
+
+
+def _nearest_word(text: str, at: int, surnames: set[str] = frozenset()) -> re.Match | None:
+    """The family word nearest before a place in the text, in the same sentence; not one that is a surname there
+    ("David Friend and Brian Friend")."""
+    found = [m for m in _LIST_WORD.finditer(text, max(0, at - 160), at) if m[0] not in surnames]
+    return found[-1] if found and not _SENTENCE_END.search(text, found[-1].end(), at) else None
+
+
 def _list_word(text: str, at: int) -> str:
-    """The family word nearest before a place in the text: which list a name there is in ('friend' for friends, and
+    """Which list a name at a place in the text is in, by the family word nearest before it ('friend' for friends, and
     for pallbearers, bridesmaids and others who are not family)."""
-    found = list(_LIST_WORD.finditer(text, max(0, at - 160), at))
-    word = found[-1][0].lower() if found else ""
+    found = _nearest_word(text, at)
+    word = found[0].lower() if found else ""
     return "friend" if word.startswith(_NOT_FAMILY) else word
 
 
@@ -1119,7 +1353,9 @@ def _mend(by_id: dict, relatives: list, about: str | None, obituary: bool, wed: 
       one sex, one is a guess, so they are each other's spouse, and neither's sex goes in the tree;
     - kept the maiden name a wife is given where her wedding is told ("He married Ann Jones") as her surname: she has
       his, and was born Jones;
-    and it names two parents of someone without saying they were a couple: they are taken as husband and wife."""
+    and it names two parents of someone without saying they were a couple: they are taken as husband and wife, but not
+    when they have two surnames and one of them is with someone else ("her mother, Tina (Greg) Baker; her father, Steve
+    Klein"). Nor is a wife who has the name of another of her husbands given this one's."""
     out = []
     for a, word, b in relatives:
         pa, pb, group = by_id[a], by_id[b], KIN[word][0]
@@ -1141,9 +1377,18 @@ def _mend(by_id: dict, relatives: list, about: str | None, obituary: bool, wed: 
             out.append((a, word, b))
     parents_of = lambda child: {a for a, w, b in out if b == child and KIN[w][0] == "father"} | {
         b for a, w, b in out if a == child and KIN[w][0] == "son"}
+    partners = lambda x, of=("husband", "former husband"): {
+        b if a == x else a for a, w, b in out if x in (a, b) and KIN[w][0] in of}
+
+    stepped = {b if KIN[w][0] == "stepfather" else a for a, w, b in out if KIN[w][0] in ("stepfather", "stepson")}
+
+    def apart(child: str, two: set[str]) -> bool:  # of two surnames, and one is with someone else
+        return len({gedcom_import.norm(by_id[x]["surname"]) for x in two} - {""}) == 2 and (
+            child in stepped or any(partners(x, ("husband",)) - two for x in two))
+
     for child in by_id:  # two parents of one child are a couple too
         two = parents_of(child)
-        if len(two) == 2:
+        if len(two) == 2 and not apart(child, two):
             wed = wed | {frozenset(two)}
     for pair in wed:
         if len(pair) != 2 or not pair <= by_id.keys():
@@ -1152,13 +1397,14 @@ def _mend(by_id: dict, relatives: list, about: str | None, obituary: bool, wed: 
         wife, husband = (x, y) if x["sex"] == "female" and y["sex"] == "male" else (
             (y, x) if y["sex"] == "female" and x["sex"] == "male" else (None, None))
         if wife and husband["surname"] and wife["surname"] and not wife["birth_surname"] and (
-                gedcom_import.norm(wife["surname"]) != gedcom_import.norm(husband["surname"])):
+                gedcom_import.norm(wife["surname"]) not in {gedcom_import.norm(by_id[q]["surname"]) for q in
+                                                            partners(wife["id"]) | {husband["id"]}}):
             wife["birth_surname"], wife["surname"] = wife["surname"], husband["surname"]
             wife["guessed"].append("surname")
     couples = {frozenset((a, b)) for a, w, b in out if KIN[w][0] in ("husband", "former husband")}
     for child in by_id:
         parents = sorted(parents_of(child))
-        if len(parents) == 2 and frozenset(parents) not in couples:
+        if len(parents) == 2 and frozenset(parents) not in couples and not apart(child, set(parents)):
             a, b = sorted(parents, key=lambda q: by_id[q]["sex"] != "male")
             out.append((a, "husband" if by_id[a]["sex"] == "male" and by_id[b]["sex"] != "male" else "spouse", b))
             couples.add(frozenset(parents))
@@ -1182,6 +1428,31 @@ _PLEASURE = re.compile(r"\b(?:enjoy\w*|lov\w*|hobb\w*|volunteer\w*|involved|memb
 _MOVED = re.compile(r"\b(?:moved|moving|relocated|came to|settled)\b", re.I)
 
 
+# a firm's name or trade: "Hale Funeral Home & Cremation Services", "the Cremation Society of Ohio"
+_CREMATION_FIRM = re.compile(r"\bfuneral\s+(?:homes?|parlou?rs?|chapels?|directors?)\s*(?:,|&|and)*\s*cremat\w+|"
+                             r"\bcremat\w+\s+(?:(?:and|&)\s+\w+\s+)?(?:services?|society|societies|centers?|centre|care|"
+                             r"specialists?|providers?|company|co\b|inc\b|options|group|association)|"
+                             r"\bcremat\w+,\s+inc\b|\b(?:by|to)\s+(?-i:(?:[A-Z][\w.'’-]*\s+(?:&\s+)?)*Cremation\b)|"
+                             r"\bcremator(?:y|ies|ium|iums|ia)\b", re.I)
+# "she was cremated", "Cremation has taken place", "cremation will follow", "a private cremation"
+_CREMATED = re.compile(r"\bcremated\b|(?:^|[.;!?]\s+|\n)cremation\b|"
+                       r"\bcremation\s+(?:will|has|have|had|was|is|took|takes|follow\w*|to\s+follow|at|in|on|with)\b|"
+                       r"\b(?:following|after|before|for|chose|private|direct|by)\s+(?:his\s+|her\s+|the\s+)?cremation\b",
+                       re.I)
+
+
+def _cremation_told(text: str) -> bool:
+    """Whether an obituary says that the one who died was or will be cremated, which small models leave out: not in
+    the name of the funeral home, nor of someone else ("her husband was cremated"; but "a devoted wife and mother, she
+    was cremated")."""
+    text = _CREMATION_FIRM.sub(" ", text)
+    for m in _CREMATED.finditer(text):
+        said = re.split(r"[.;!?]", text[:m.end()])[-1]
+        if not any(_SOMEONES.search(said[:w.start()]) for w in _LIST_WORD.finditer(said)):
+            return True
+    return False
+
+
 def _in_its_place(text: str, kind: str, what: str, where: str) -> bool:
     """Whether the text tells of a life event as the AI gives it. Small models list hobbies and volunteering as
     work ("avid crocheter", "coordinating fellowship dinners", after "she enjoyed"), and make a move of "he was a
@@ -1190,15 +1461,16 @@ def _in_its_place(text: str, kind: str, what: str, where: str) -> bool:
         return True
     if kind == "worked as" and _PLEASURE.match(what):
         return False
-    words = re.findall(r"[A-Za-z]{3,}", what if kind == "worked as" else (where or what))[:2]
+    # a town by its own name: the text has the state after one mention of it at most
+    words = re.findall(r"[A-Za-z]{3,}", what if kind == "worked as" else (where or what).split(",")[0])[:2]
     if not words:
         return True
-    m = re.search(r"\b" + r"\W+(?:\w+\W+){0,3}".join(map(re.escape, words)), text, re.I)
-    if not m:
+    found = list(re.finditer(r"\b" + r"\W+(?:\w+\W+){0,3}".join(map(re.escape, words)), text, re.I))
+    if not found:
         return True  # not as written: left for the person to judge
-    before = text[max(0, m.start() - 120):m.start()]
-    if kind == "moved":
-        return bool(_MOVED.search(text[max(0, m.start() - 80):m.end() + 40]))
+    if kind == "moved":  # anywhere the text names it: "of Marion, Ohio, ... He moved to Marion in 1955"
+        return any(_MOVED.search(text[max(0, m.start() - 80):m.end() + 40]) for m in found)
+    before = text[max(0, found[0].start() - 120):found[0].start()]
     last = lambda pattern: max((x.end() for x in pattern.finditer(before)), default=-1)
     return last(_PLEASURE) <= last(_WORK)
 
@@ -1257,6 +1529,25 @@ def _town_of(place: str) -> tuple[str, str]:
     return town, parts[0]
 
 
+def _married_until(by_id: dict, relatives: list, a: str, b: str, about: str | None,
+                   written: events.Date | None) -> tuple[events.Date, str] | None:
+    """When a couple's years of marriage were counted to, and who had died then: the day the text was written, or the
+    death of the first of them ("her husband of 50 years, who died in 2001"). None when that isn't told: one of them
+    had died and the text doesn't say when, or they had divorced."""
+    if any({x, y} == {a, b} and KIN[w][0] == "former husband" for x, w, y in relatives):
+        return None
+    ends = [(written, "")] if written else []
+    for x in (a, b):
+        p = by_id[x]
+        died = next((f for f in p["facts"] if f["tag"] == "DEAT" and f["date"]
+                     and not f["date"].startswith(("BEF", "AFT"))), None)
+        if died:
+            ends.append((events.Date(died["date"], died["sort"]), "" if x == about else p["given"] or p["name"]))
+        elif p["living"] is False and x != about:
+            return None
+    return min(ends, key=lambda e: e[0].sort[:4]) if ends else None
+
+
 def _wedding_told(text: str, m: dict) -> bool:
     """Whether the text tells of the wedding the AI gives: with its year or its length near a word for marrying.
     Small models make one of "her husband, who died in 1988"."""
@@ -1274,7 +1565,9 @@ def _wedding_told(text: str, m: dict) -> bool:
 
 def _surnames(by_id: dict, relatives: list) -> None:
     """Surnames that family notices leave out, as they are usually meant: a husband in parentheses shares his wife's,
-    a son his father's, a brother the family's; and a married daughter or sister was born with the family's."""
+    a son his father's, a brother the family's; and a married daughter or sister was born with the family's. Not by a
+    partner of their mother's, nor by one of her husbands when she had two, or when the daughter has her mother's own
+    name: whose she was isn't told."""
 
     def family_name(p) -> str:  # the surname someone was born with, when it can be told: theirs, or their father's
         if p["birth_surname"]:
@@ -1290,8 +1583,14 @@ def _surnames(by_id: dict, relatives: list) -> None:
             p["guessed"].append(key)
 
     def husband_of(x):
-        return next((by_id[a] for a, w, b in relatives if b == x and KIN[w][0] == "husband"
+        return next((by_id[a] for a, w, b in relatives if b == x and w in ("husband", "wife", "spouse")
                      and by_id[a]["sex"] == "male"), None)
+
+    def hers(mother, surname) -> bool:  # she had another husband, or it is the surname she has herself
+        return norm(surname) == norm(mother["surname"]) or any(
+            mother["id"] in (a, b) and KIN[w][0] == "former husband" for a, w, b in relatives)
+
+    norm = gedcom_import.norm
 
     for _ in range(3):  # a son's surname can come from his father's, found from his own father in the step before
         for a, word, b in relatives:
@@ -1301,7 +1600,8 @@ def _surnames(by_id: dict, relatives: list) -> None:
             elif group == "son":
                 father = pb if pb["sex"] == "male" else husband_of(b)
                 guess(pa, "surname", (father or pb)["surname"])
-                if pa["sex"] == "female" and father and family_name(father) != pa["surname"]:
+                if (pa["sex"] == "female" and father and family_name(father) != pa["surname"]
+                        and (father is pb or not hers(pb, pa["surname"]))):
                     guess(pa, "birth_surname", family_name(father))
             elif group == "father":
                 if pa["sex"] == "male":
@@ -1348,9 +1648,39 @@ def load_tree(con: sqlite3.Connection) -> Tree:
     return t
 
 
+def tree_mark(con: sqlite3.Connection) -> str:
+    """A mark of what matching reads of the tree (load_tree), which changes whenever any of it does: kept with who is
+    who, to tell when that has to be worked out again."""
+    mark = hashlib.sha1()
+    for sql in ("SELECT id, name, given_name, surname, sex, deceased FROM person ORDER BY id",
+                "SELECT person_id, name, given_name, surname FROM person_name ORDER BY id",
+                "SELECT child_id, parent_id, pedi FROM parent ORDER BY child_id, parent_id",
+                "SELECT a, b FROM sibling ORDER BY a, b",
+                "SELECT a, b, current, married, dating FROM partner ORDER BY a, b",
+                "SELECT person_id, of_id, kind FROM relation ORDER BY person_id, of_id, kind",
+                "SELECT person_id, tag, date, sort_date FROM event WHERE tag IN ('BIRT', 'DEAT') ORDER BY id"):
+        for row in con.execute(sql):
+            mark.update(repr(tuple(row)).encode())
+        mark.update(b";")
+    return mark.hexdigest()[:16]
+
+
 def _words(text: str) -> list[str]:
     """Name words, lowercase, without initials: 'Henry L. Miller' -> ['henry', 'miller']."""
     return [w for w in gedcom_import.norm(text).split() if len(w) > 1]
+
+
+def _may_be_alike(theirs: set[str], first: str) -> bool:
+    """Whether a first name in the tree can be close enough to one of someone's for gedcom_import.name_score to give
+    the two a score: the same, a usual short form, or of nearly the same letters. Quick: it is asked of every name in
+    the tree, and leaves a few for the comparing that takes long."""
+    for name in theirs:
+        if name == first or first in gedcom_import.SAME_NAME.get(name, ()):
+            return True
+        most = 0.3 * (len(name) + len(first))  # letters in common for a likeness of 0.6
+        if min(len(name), len(first)) >= most and sum(min(name.count(c), first.count(c)) for c in set(name)) >= most:
+            return True
+    return False
 
 
 def _first_score(theirs: set[str], ours: set[str]) -> float:
@@ -1370,6 +1700,15 @@ def _first_score(theirs: set[str], ours: set[str]) -> float:
                 if r >= 0.75:
                     best = max(best, 0.9 * r)
     return best
+
+
+def _full_form(name: str, here: str) -> bool:
+    """Whether a first name is the one another is short for: Robert for Bob, John for Jack; not Bob for Robert, nor
+    Johnny for John or Bobby for Bob. The list's groups begin with the full name."""
+    groups = [g.split() for g in gedcom_import.NICKNAMES if {name, here} <= set(g.split())]
+    if name == here or not groups or any(g[0] == here for g in groups):
+        return False
+    return any(g[0] == name for g in groups) or len(name) > len(here) and not name.endswith(("y", "ie"))
 
 
 def their_firsts(p: dict) -> set[str]:
@@ -1428,14 +1767,21 @@ def match(con: sqlite3.Connection, found: dict, keep: dict | None = None, tree: 
            if x in people and m.get("how") in ("chosen", "added", "skip") and (
                m.get("choice") is None or m["choice"] in tree.g.people)}
     chosen = {x: m["choice"] for x, m in out.items() if m.get("choice")}
+    by_first: dict[str, set[int]] = {}  # each first word of a name in the tree: whose
+    for pid, o in tree.ours.items():
+        for name in [f for f, _ in o["parts"]] + [v.split()[:1] for v in o["variants"]]:
+            if name:
+                by_first.setdefault(name[0], set()).add(pid)
     by_name = {}
     for x, p in people.items():
         theirs = {"names": _names_of(p)}
+        firsts = {w for n in theirs["names"] for name in (n["given"], n["full"])
+                  for w in gedcom_import.norm(name).split()[:1]}
         cands = {}
-        for pid, o in tree.ours.items():
+        for pid in sorted(set().union(*(pids for first, pids in by_first.items() if _may_be_alike(firsts, first)))):
             if not _fits(tree, p, pid, written):
                 continue
-            score, why = gedcom_import.name_score(theirs, o)
+            score, why = gedcom_import.name_score(theirs, tree.ours[pid])
             if score >= 0.5:
                 born = next((f["sort"] for f in p["facts"] if f["tag"] == "BIRT" and f["sort"]), None)
                 if born and len(born) == 10 and tree.born.get(pid) == born:
@@ -1462,11 +1808,14 @@ def match(con: sqlite3.Connection, found: dict, keep: dict | None = None, tree: 
                 continue
             label = f"{tree.g.name(o)}'s {word}" if a == x else f"{word} of {tree.g.name(o)}"
             unnamed = []  # in that place in the tree, of another first name
-            for pid, k in tree.kin(o).items():
+            for pid, k in tree.kin(o).items():  # everyone connected to them: what is quickly told comes first
+                related = not keys.isdisjoint(k.words)
+                if not related and (k.distance > 2 or k.group in ("former family", "extended family")):
+                    continue
                 if pid == o or not _fits(tree, p, pid, written, by_sex=False):
                     continue
                 other_sex = bool(p["sex"] and tree.g.sex(pid) and p["sex"] != tree.g.sex(pid))
-                if keys & k.words:
+                if related:
                     fs = _first_score(firsts, tree.firsts.get(pid, set()))
                     if fs < 0.75:
                         if not other_sex:
@@ -1477,7 +1826,7 @@ def match(con: sqlite3.Connection, found: dict, keep: dict | None = None, tree: 
                     if score > cands.get(pid, (0, ""))[0]:
                         by_relation.add(pid)
                         cands[pid] = (score, f"{label} in the tree" + ("" if fs == 1 else f", {tree.g.name(pid)}"))
-                elif k.distance <= 2 and k.group not in ("former family", "extended family"):
+                else:
                     against.setdefault(pid, f"the tree has them as {tree.g.name(o)}'s {k.label}")
             # a wife, a husband, a father or a mother is one: the only one the tree has is likely them, by another
             # first name (Emily for the Marie whose name was Emily Marie), when the surnames don't say otherwise
@@ -1502,13 +1851,19 @@ def match(con: sqlite3.Connection, found: dict, keep: dict | None = None, tree: 
             cands[pid] = (round(score, 3), why)  # over 1 with relatives that agree: above a namesake
         return cands
 
+    linked: dict[str, set[str]] = {x: set() for x in people}
+    for a, _, b in links:
+        linked[a].add(b)
+        linked[b].add(a)
+    known: dict[str, dict[int, tuple[float, str]]] = {}  # candidates, until someone they are related to is found
     for _ in range(len(people)):  # the surest match first, then again with what it tells about the others
-        best = None
+        best, taken = None, set(chosen.values())
         for x in people:
             if x in out:
                 continue
-            ranked = sorted(((s, w, pid) for pid, (s, w) in candidates(x).items() if pid not in chosen.values()),
-                            reverse=True)
+            if x not in known:
+                known[x] = candidates(x)
+            ranked = sorted(((s, w, pid) for pid, (s, w) in known[x].items() if pid not in taken), reverse=True)
             if not ranked or ranked[0][0] < LIKELY:
                 continue
             second = ranked[1][0] if len(ranked) > 1 else 0.0
@@ -1520,12 +1875,14 @@ def match(con: sqlite3.Connection, found: dict, keep: dict | None = None, tree: 
             break
         score, x, pid, why, second = best
         chosen[x] = pid
+        for y in linked[x]:
+            known.pop(y, None)
         out[x] = {"choice": pid, "how": "sure" if score >= SURE and score - second >= 0.1 else "likely",
                   "why": why, "candidates": []}
     for x in people:
         others = set(chosen.values()) - {chosen.get(x)}  # someone else's already
-        ranked = sorted(((s, w, pid) for pid, (s, w) in candidates(x).items() if pid not in others),
-                        reverse=True)[:5]
+        ranked = sorted(((s, w, pid) for pid, (s, w) in (known[x] if x in known else candidates(x)).items()
+                         if pid not in others), reverse=True)[:5]
         cands = [[pid, s, w] for s, w, pid in ranked]
         if x in out:
             out[x]["candidates"] = cands
@@ -1555,7 +1912,7 @@ class Change:
 class Proposal:
     people: list[dict]          # each text person: their reading, match and changes, in the text's order
     changes: list[Change]
-    unplaced: list[dict]        # named, but with nothing the tree can hold: [{'who', 'name', 'why'}]
+    unplaced: list[dict]        # named, but with nothing the tree can hold, or not family: [{'who', 'name', 'why'}]
 
 
 def _key(kind: str, who: str, data: dict) -> str:
@@ -1641,7 +1998,10 @@ def propose(con: sqlite3.Connection, found: dict, choices: dict, source: str = "
                 changes.append(Change(_key("sex", x, {"sex": p["sex"]}), x, "sex", f"{names[x]} is {p['sex']}",
                                       data={"sex": p["sex"]}))
         changes += _fact_changes(con, x, p, who[x], names[x], note)
-    changes += _link_changes(con, tree, found, who, names, placed, skip, note)
+    unplaced += [{"who": None, **q} for q in found.get("left_out") or []]  # none in what was read before they were kept
+    links = _link_changes(con, tree, found, who, names, placed, skip, note)
+    _hold_with_links(found, who, changes, links)
+    changes += links
     ticked = found.get("ticked") or {}
     for c in changes:  # as ticked on the page, which kept them (save_ticks) while it loaded again
         c.on = bool(ticked.get(c.key, c.on))
@@ -1661,6 +2021,37 @@ def propose(con: sqlite3.Connection, found: dict, choices: dict, source: str = "
                      "skip": x in skip, "warnings": warnings, "changes": [c for c in changes if c.who == x],
                      "unplaced": any(u["who"] == x for u in unplaced)})
     return Proposal(rows, changes, unplaced)
+
+
+def _hold_with_links(found: dict, who: dict, changes: list[Change], links: list[Change]) -> None:
+    """Unticks what goes with a relationship left unticked, as the tree has it otherwise: adding someone new whom only
+    that would link to the tree, and a birth name worked out from a father who isn't theirs in it."""
+    people = {p["id"]: p for p in found["people"]}
+    links = [c for c in links if c.kind == "link"]
+    held = [c for c in links if not c.on]
+
+    def reached(by: list[Change]) -> set[str]:
+        out = {x for x, pid in who.items() if pid} | {found.get("about")}
+        for _ in range(len(people)):
+            more = {y for c in by for y in c.data["_people"] if not out.isdisjoint(c.data["_people"])
+                    or any(q.startswith("id:") for q in c.data.get("parents", []))}
+            if more <= out:
+                break
+            out |= more
+        return out
+
+    alone = reached(links) - reached([c for c in links if c.on]) if held else set()
+    norm = gedcom_import.norm
+    not_from = {(c.data["child"], norm(people[c.data["parent"]][surname])) for c in held
+                if c.data["what"] == "parent" for surname in ("surname", "birth_surname")}
+    for c in changes:
+        if c.kind == "person" and c.who in alone:
+            c.on = False
+            if link := next((h for h in held if c.who in h.data["_people"]), None):
+                c.why = f"Goes with \"{link.text}\": {link.now}"
+        elif (c.kind == "name" and c.data.get("type") == "birth" and "birth_surname" in people[c.who]["guessed"]
+              and (c.who, norm(people[c.who]["birth_surname"])) in not_from):
+            c.on = False
 
 
 def shown_name(p: dict) -> str:
@@ -1685,8 +2076,20 @@ def source_note(found: dict, source: str) -> str:
 
 
 def _with_note(*parts: str) -> str:
-    out = " ".join(p.strip().rstrip(".") + "." for p in parts if p and p.strip())
-    return out.replace("..", ".")[:2000]
+    return " ".join(p.strip().rstrip(".") + "." for p in parts if p and p.strip())[:MOST_NOTE]
+
+
+def _added_note(here: str | None, more: list[str]) -> str | None:
+    """An event's note with more said after it. What the tree has stays exactly as it was written, whatever its length;
+    what it says already isn't added again, nor what there is no room for (the source goes on the person's notes too)."""
+    out = here or ""
+    for m in more:
+        if not (m or "").strip() or m.strip().rstrip(".") in out:
+            continue
+        between = "" if not out or out[-1].isspace() else " " if out[-1] in ".!?…:;)]\"'”’" else ". "
+        if len(out + between + _with_note(m)) <= MOST_NOTE:
+            out += between + _with_note(m)
+    return out or None
 
 
 def _name_changes(con, tree: Tree, x: str, p: dict, pid: int, name: str) -> list[Change]:
@@ -1704,13 +2107,19 @@ def _name_changes(con, tree: Tree, x: str, p: dict, pid: int, name: str) -> list
     if ours and theirs:
         alike = theirs[0] == ours[0] or theirs[0] in gedcom_import.SAME_NAME.get(ours[0], ())
         fuller = len(p["given"].split()) > len(given_here.split()) and (alike or ours[0] in theirs)
-        formal = theirs[0] != ours[0] and (alike and len(theirs[0]) > len(ours[0]) or norm(p["nickname"]) == ours[0])
+        formal = _full_form(theirs[0], ours[0]) or theirs[0] != ours[0] and norm(p["nickname"]) == ours[0]
         surname = surname_here or ("" if "surname" in p["guessed"] else p["surname"])
+        given = p["given"]
+        if alike and theirs[0] != ours[0] and not formal:  # Bob L. for the tree's Robert: Robert L.
+            given = " ".join([given_here.split()[0], *given.split()[1:]])
+            fuller = fuller and norm(given).split()[0] == ours[0]
         if fuller or formal:
-            new = " ".join(f"{p['given']} {surname}".split())
-            out.append(Change(_key("parts", x, {"g": p["given"], "s": surname}), x, "name", f"Full name: {new}",
+            new = " ".join(f"{given} {surname}".split())
+            # a middle name the tree has and the text doesn't would be lost: left to the person
+            kept = all(_first_score({w}, set(_words(given))) >= 0.75 for w in ours[1:])
+            out.append(Change(_key("parts", x, {"g": given, "s": surname}), x, "name", f"Full name: {new}", on=kept,
                               now=f"the tree has {' '.join(f'{given_here} {surname_here}'.split())}",
-                              data={"what": "parts", "given": p["given"], "surname": surname,
+                              data={"what": "parts", "given": given, "surname": surname,
                                     "type": row["name_type"] or _parts(p)["type"]}))
         elif not alike and ours[0] not in theirs and theirs[0] not in tree.firsts.get(pid, set()):
             aka = " ".join(f"{p['given']} {surname}".split())
@@ -1755,20 +2164,38 @@ def _same_place(a: str | None, b: str | None) -> bool:
     return na == nb or na in nb or nb in na
 
 
+def _within(sort: str, date: str, sort_date: str) -> bool:
+    """Whether a day, month or year from the text (its sort date) can be the one the tree has only roughly: before
+    1940, after 1950, between 1901 and 1903, or about 1920, give or take two years."""
+    if date.startswith(("BEF", "AFT")):
+        if sort_date.startswith(sort) and sort != sort_date:  # 2015, for before 3 March 2015
+            return True
+        return sort < sort_date if date.startswith("BEF") else sort > sort_date and not sort.startswith(sort_date)
+    if date.startswith("BET"):
+        try:
+            last = events.exact_date(date.split(" AND ")[1]).sort
+        except (IndexError, events.Problem):  # an import's own wording: only where it begins is known
+            last = sort_date
+        return sort >= sort_date[:len(sort)] and sort[:len(last)] <= last
+    return abs(int(sort[:4]) - int(sort_date[:4])) <= 2
+
+
 def _dates_agree(text: dict, here) -> str:
-    """How the text's date stands to the tree's: 'same', 'finer' (the text's says more: 21 Jan 1938 for 1938),
-    'coarser' (the tree's says more), or 'differ'."""
+    """How the text's date stands to the tree's: 'same', 'finer' (the text's says more: 21 Jan 1938 for 1938, or for
+    about 1937), 'coarser' (the tree's says more), or 'differ'."""
     a, b = text["date"], here["date"]
     if a == b:
         return "same"
     sa, sb = text["sort"] or "", here["sort_date"] or ""
+    if not sb:  # words an import couldn't read as a date: none at all ("Unknown"), or what the family wrote there
+        return "finer" if b.strip(" .()").lower() in _NO_DATE else "differ"
     qa, qb = a.split()[0] in ("ABT", "BEF", "AFT", "BET", "EST", "CAL"), b.split()[0] in (
         "ABT", "BEF", "AFT", "BET", "EST", "CAL")
     if qa and not qb:
         return "coarser" if a.startswith("BEF") and sb <= sa or not a.startswith(("BEF", "AFT")) and abs(
             int(sa[:4]) - int(sb[:4])) <= 2 or a.startswith("AFT") and sb >= sa else "differ"
     if qb and not qa:
-        return "finer"
+        return "finer" if _within(sa, b, sb) else "differ"
     if sa.startswith(sb) and len(sa) > len(sb):
         return "finer"
     if sb.startswith(sa):
@@ -1789,8 +2216,6 @@ def _fact_changes(con, x: str, p: dict, pid: int | None, name: str, note: str) -
         same_tag = [e for e in here if e["tag"] == f["tag"]]
         if f["tag"] in events.ONE_EACH and same_tag:
             e = same_tag[0]
-            noted = lambda: ({"note": _with_note(e["note"] or "", note)} if note and note not in (e["note"] or "")
-                             else {})
             fill = {}
             if f["date"]:
                 agree = _dates_agree(f, e) if e["date"] else "finer"
@@ -1799,23 +2224,22 @@ def _fact_changes(con, x: str, p: dict, pid: int | None, name: str, note: str) -
                 elif agree == "differ":
                     out.append(Change(_key("date", x, data), x, "event", f"{label} {events.show_date(f['date'])}",
                                       on=False, now=f"the tree has {events.show_date(e['date'])}",
-                                      data={**data, "event": e["id"], "fill": {"date": f["date"], **noted()}}))
+                                      data={**data, "event": e["id"], "fill": {"date": f["date"], "say": [note]}}))
             if f["place"]:
                 if not e["place"] or (len(f["place"]) > len(e["place"]) and _same_place(f["place"], e["place"])):
                     fill["place"] = f["place"]  # Oak Hill Cemetery, Lakeview where the tree has Lakeview
                 elif not _same_place(f["place"], e["place"]):
                     out.append(Change(_key("place", x, data), x, "event", f"{label} in {f['place']}", on=False,
                                       now=f"the tree has {e['place']}",
-                                      data={**data, "event": e["id"], "fill": {"place": f["place"], **noted()}}))
+                                      data={**data, "event": e["id"], "fill": {"place": f["place"], "say": [note]}}))
             told = f["note"] and f["note"].rstrip(".") not in (e["note"] or "")
             if fill or (told and not e["note"]):
-                fill["note"] = _with_note(e["note"] or "", f["note"] if told else "",
-                                          note if note not in (e["note"] or "") else "")
+                fill["say"] = [f["note"] if told else "", note]
                 shown = {**f, "date": fill.get("date") or e["date"], "place": fill.get("place") or e["place"],
                          "note": f["note"] if told else None}
                 now = " ".join(filter(None, [events.show_date(e["date"]), e["place"]])) or "no date or place"
                 out.append(Change(_key("fill", x, data), x, "event", f"{label}: {_fact_text(shown)}",
-                                  now=f"the tree has {now}" if set(fill) - {"note"} else "",
+                                  now=f"the tree has {now}" if set(fill) - {"say"} else "",
                                   data={**data, "event": e["id"], "fill": fill}))
             continue
         if f["tag"] == "DEAT" and not f["date"] and not f["place"] and not f["note"] and deceased:
@@ -1836,19 +2260,22 @@ def _fact_text(f: dict) -> str:
     """'June 2, 1930 in Lima, Ohio, USA (At Mercy Hospital)'."""
     text = " ".join(filter(None, [events.show_date(f["date"]) if f["date"] else "",
                                   f"in {f['place']}" if f["place"] else ""]))
-    extra = (f.get("note") or "").rstrip(".")
+    extra = (f.get("note") or (f["type"] if f["tag"] in _SAYS_WHAT else "") or "").rstrip(".")
     return f"{text} ({extra})" if text and extra else text or extra
 
 
 def _same_event(f: dict, e) -> bool:
     """Whether one of the tree's events (of the same kind) is the one the text tells of: the same date, the same
-    place in the same year, or the same words (the tree's note also says where it came from)."""
+    place in the same year, or the same words (the tree's note also says where it came from). The words of work and
+    school are the type; in the note where that was left empty, or tells it in full."""
     if f["date"] and e["date"] and f["date"] == e["date"]:
         return True
     if f["place"] and _same_place(f["place"], e["place"]) and (not f["date"] or not e["date"] or f["sort"][:4] == (
             e["sort_date"] or "")[:4]):
         return True
-    a, b = gedcom_import.norm(f["note"] or f["type"] or ""), gedcom_import.norm(e["note"] or e["type"] or "")
+    said = lambda x: gedcom_import.norm((x["type"] or x["note"] if e["tag"] in _SAYS_WHAT and e["type"] else
+                                         x["note"] or x["type"]) or "")
+    a, b = said(f), said(e)
     if not a or not b:
         return False
     return a in b or b in a or SequenceMatcher(None, a[:80], b[:len(a) + 10][:80]).ratio() > 0.6
@@ -1916,6 +2343,7 @@ def _link_changes(con, tree: Tree, found: dict, who: dict, names: dict, placed: 
     people = {p["id"]: p for p in found["people"]}
     g = tree.g
     planned: dict[str, set[str]] = {}  # child -> the parents this adds (text ids, or 'id:<person id>' from the tree)
+    differs: dict[str, str] = {}  # child -> the text's father or mother, where the tree has another
     links = _links(found)
 
     def ok(*xs) -> bool:
@@ -1952,8 +2380,15 @@ def _link_changes(con, tree: Tree, found: dict, who: dict, names: dict, placed: 
                                             "_people": [a, b]}))
                 continue
             k = tree.kin(pb).get(pa) if pa and pb else None
+            sex = g.sex(pa) if pa else people[a]["sex"]  # one father and one mother by birth, unless the family says so
+            other = None if how or not sex else next((q for q in sorted(g.parents.get(pb, ())) if q != pa
+                                                      and g.sex(q) == sex and g.how(pb, q) == "birth"), None)
             if k is not None and k.distance <= 3 and "parent" not in k.words:
                 now = f"the tree has {names[a]} as {names[b]}'s {k.label}"
+            elif other:
+                whose = {"male": "his", "female": "her"}.get(g.sex(pb), "their")
+                now = f"the tree has {g.name(other)} as {whose} {_role_word('father', sex)}"
+                differs[b] = f"the text gives {names[b]} {names[a]} as {_role_word('father', sex)}"
             elif not how and len(parents_of(b) - {a}) >= 2:
                 now = f"the tree already has two parents for {names[b]}"
             else:
@@ -2003,6 +2438,7 @@ def _link_changes(con, tree: Tree, found: dict, who: dict, names: dict, placed: 
                 planned.setdefault(x, set()).update(ps)
                 out.append(Change(_key("link", x, {"s": ps, "c": x}), x, "link",
                                   f"{names[x]} is {' and '.join(labels)}'s {_child_word(people[x])}",
+                                  on=y not in differs, now=differs.get(y, ""),
                                   why=f"{names[y]}'s {_sibling_word(people[x])}",
                                   data={"what": "parents", "child": x, "parents": ps,
                                         "_people": [x] + [q for q in ps if not q.startswith("id:")]}))
@@ -2126,6 +2562,20 @@ def _text_of(proposal: Proposal, key: str) -> str:
     return next((c.text for c in proposal.changes if c.key == key), "another change")
 
 
+def _fill(con, e: sqlite3.Row, fill: dict) -> None:
+    """What a change gives an event the tree has: its date, its place, more in its note ('say'). The rest stays as it
+    is: its type, and words an import kept as its date, which saving the whole event would lose or refuse."""
+    values = {"note": _added_note(e["note"], fill.get("say") or [])}
+    if "date" in fill:
+        when = events.parse_date(fill["date"])
+        values |= {"date": when.gedcom, "sort_date": when.sort}
+    if "place" in fill:
+        values["place"] = fill["place"]
+    con.execute(f"UPDATE event SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?", (*values.values(), e["id"]))
+    if e["person_id"] is not None:
+        events.sync_person(con, e["person_id"])
+
+
 def _apply_one(con, c: Change, who: dict, report: dict) -> None:
     d = c.data
 
@@ -2159,9 +2609,7 @@ def _apply_one(con, c: Change, who: dict, report: dict) -> None:
             e = con.execute("SELECT * FROM event WHERE id = ? AND person_id = ?", (d["event"], person)).fetchone()
             if e is None:
                 raise Problem("that event was changed or removed meanwhile")
-            new = {**dict(e), **d["fill"]}
-            events.save(con, e["id"], tag=e["tag"], person_id=person, date_text=new["date"] or "",
-                        place=new["place"] or "", kind=new["type"] or "", note=new["note"] or "")
+            _fill(con, e, d["fill"])
         else:
             events.save(con, None, tag=d["tag"], person_id=person, date_text=d["date"] or "", place=d["place"] or "",
                         kind=d["type"] or "", note=d["note"] or "")
@@ -2184,9 +2632,7 @@ def _apply_one(con, c: Change, who: dict, report: dict) -> None:
             e = con.execute("SELECT * FROM event WHERE id = ?", (d["event"],)).fetchone()
             if e is None:
                 raise Problem("that marriage was changed or removed meanwhile")
-            new = {**dict(e), **d["fill"]}
-            events.save(con, e["id"], tag="MARR", couple=(a, b), date_text=new["date"] or "",
-                        place=new["place"] or "", note=new["note"] or "")
+            _fill(con, e, d["fill"])
         else:
             if not con.execute("SELECT 1 FROM partner WHERE a = ? AND b = ?", (min(a, b), max(a, b))).fetchone():
                 raise Problem("they aren't partners in the tree: tick that change too")
@@ -2226,7 +2672,9 @@ _DOCUMENT_KIND = {"obituary": "Obituary", "death notice": "Obituary", "funeral n
 
 
 def _cite(con, found: dict, who: dict, touched: set, image_id: int) -> None:
-    """A photo read from the library becomes a document, a record of the people it changed."""
+    """A photo read from the library becomes a document, a record of the people it changed; for a page of one, the
+    document it is in is."""
+    image_id = historical.paper_of(con, image_id) or image_id
     if documents.get(con, image_id) is None:
         about = next((p for p in found["people"] if p["id"] == found.get("about")), None)
         kind = _DOCUMENT_KIND.get(found.get("kind"), "Newspaper clipping")
@@ -2250,24 +2698,69 @@ def title_of(found: dict) -> str:
 def start(con: sqlite3.Connection, text: str, source: str = "", image_id: int | None = None,
           account_id: int | None = None, photos: int = 0) -> int:
     """A reading to do: kept at once, so the page can follow it while the AI reads (run, in a thread)."""
-    rid = con.execute("""INSERT INTO family_reading(created_at, account_id, title, source, image_id, text, state)
-                         VALUES (?, ?, ?, ?, ?, ?, 'reading')""",
+    rid = con.execute("""INSERT INTO family_reading(created_at, account_id, title, source, image_id, text, state,
+                                                    choices) VALUES (?, ?, ?, ?, ?, ?, 'reading', ?)""",
                       (clock.now(), account_id, "Reading the photos…" if photos else "Reading…",
-                       " ".join(source.split())[:300] or None, image_id, clean_text(text))).lastrowid
+                       " ".join(source.split())[:300] or None, image_id, clean_text(text), _new_run())).lastrowid
     con.commit()
     return rid
 
 
-def run(con: sqlite3.Connection, cfg: Config, reading_id: int, photos: list[bytes] = ()) -> None:
-    """Read it: copy out the photos' text, if any, then have the AI read it, and match its people with the tree's.
-    Runs beside the web app, with a connection of its own, which it closes."""
+def read_again(con: sqlite3.Connection, reading_id: int, text: str) -> None:
+    """The same reading to do once more, of its text as corrected. What was made from it stays in its report, said of an
+    earlier reading, with the names of the people added: those in the text have other ids the next time."""
+    row, found, _ = load(con, reading_id)
+    report = json.loads(row["report"]) if row["report"] else None
+    if report:
+        called = {p["id"]: display_name(p) for p in found["people"]} if found else {}
+        report["earlier"] = (report.get("earlier") or []) + [
+            {"person": pid, "name": called.get(x, "Someone")} for x, pid in report["added"].items()]
+        report["added"], report["read_again"] = {}, True
+    con.execute("""UPDATE family_reading SET text = ?, state = 'reading', error = NULL, created_at = ?, choices = ?,
+                   report = ? WHERE id = ?""",
+                (text, clock.now(), _new_run(), json.dumps(report) if report else None, reading_id))
+    con.commit()
+
+
+def _new_run() -> str:
+    """What stands in place of who is who while the AI reads: a mark of this run alone. A reading's number can be given
+    to the next one once it is deleted, and one given up as stopped can be read again while the AI is still at it: what
+    the first run finds then goes nowhere."""
+    return json.dumps({"run": uuid.uuid4().hex})
+
+
+def run_of(con: sqlite3.Connection, reading_id: int) -> str | None:
+    """The mark of the run a reading waits for; None when it waits for none."""
+    row = con.execute("SELECT json_extract(choices, '$.run') FROM family_reading WHERE id = ? AND state = 'reading'",
+                      (reading_id,)).fetchone()
+    return row[0] if row else None
+
+
+def _keep(con: sqlite3.Connection, reading_id: int, mark: str | None, **values) -> bool:
+    """Write what a run found, while the reading still waits for that run (see _new_run)."""
+    n = con.execute(f"""UPDATE family_reading SET {', '.join(f'{k} = ?' for k in values)}
+                        WHERE id = ? AND state = 'reading' AND json_extract(choices, '$.run') = ?""",
+                    (*values.values(), reading_id, mark)).rowcount
+    con.commit()
+    return n > 0
+
+
+def run(con: sqlite3.Connection, cfg: Config, reading_id: int, photos: list[bytes] = (),
+        mark: str | None = None) -> None:
+    """Read it: copy out the photos' text, if any, then have the AI read it, and match its people with the tree's. Each
+    photo's text is kept as soon as it is copied. Runs beside the web app, with a connection of its own, which it
+    closes. mark: which run it is (run_of)."""
+    mark = mark or run_of(con, reading_id)
     try:
         row = con.execute("SELECT * FROM family_reading WHERE id = ?", (reading_id,)).fetchone()
+        if row is None:
+            return  # deleted since
         text = row["text"]
-        if photos:
-            text = "\n\n".join(t for t in (text, transcribe(cfg, list(photos))) if t)
-            con.execute("UPDATE family_reading SET text = ? WHERE id = ?", (text, reading_id))
-            con.commit()
+        for photo in photos:
+            text = "\n\n".join(t for t in (text, transcribe(cfg, [photo])) if t)
+            if not _keep(con, reading_id, mark, text=text):
+                return
+            forget_photos(cfg, reading_id, first=True)
         started = datetime.now()
         result = extract(cfg, text)
         found = tidy(result["answer"], events.day_first(con), text)
@@ -2275,26 +2768,23 @@ def run(con: sqlite3.Connection, cfg: Config, reading_id: int, photos: list[byte
             raise Problem("The AI found nobody in it. Is it about a family?")
         found["ai"] = {"answer": result["answer"], "seconds": result["seconds"], "tokens": result["tokens"],
                        "model": cfg.ollama_model, "prompt": PROMPT_VERSION}
+        found["run"], found["tree"] = mark, tree_mark(con)
         choices = match(con, found)
-        con.execute("""UPDATE family_reading SET state = 'ready', title = ?, found = ?, choices = ?, seconds = ?,
-                       error = NULL WHERE id = ?""",
-                    (title_of(found), json.dumps(found), json.dumps(choices),
-                     round((datetime.now() - started).total_seconds(), 1), reading_id))
-        con.commit()
+        _keep(con, reading_id, mark, state="ready", title=title_of(found), found=json.dumps(found),
+              choices=json.dumps(choices), seconds=round((datetime.now() - started).total_seconds(), 1), error=None)
     except Problem as e:
-        _fail(con, reading_id, str(e))
+        _fail(con, reading_id, mark, str(e))
     except Exception as e:  # whatever it is, the page must not wait for ever
-        _fail(con, reading_id, f"Something went wrong: {type(e).__name__}: {e}"[:400])
+        _fail(con, reading_id, mark, f"Something went wrong: {type(e).__name__}: {e}"[:400])
         raise
     finally:
         con.close()
 
 
-def _fail(con, reading_id: int, message: str) -> None:
+def _fail(con, reading_id: int, mark: str | None, message: str) -> None:
     try:
         con.rollback()
-        con.execute("UPDATE family_reading SET state = 'failed', error = ? WHERE id = ?", (message, reading_id))
-        con.commit()
+        _keep(con, reading_id, mark, state="failed", error=message)
     except sqlite3.Error:
         pass
 
@@ -2306,10 +2796,48 @@ def load(con: sqlite3.Connection, reading_id: int) -> tuple[sqlite3.Row, dict | 
     return row, json.loads(row["found"]) if row["found"] else None, json.loads(row["choices"] or "{}")
 
 
-def set_choices(con: sqlite3.Connection, reading_id: int, picked: dict[str, str]) -> None:
-    """Who is who, as picked on the page: text id -> 'new', 'skip', a person id, or a person's name (one person's).
-    Raises Problem, saving nothing, for a name that is nobody's or several people's."""
+def load_ready(con: sqlite3.Connection, reading_id: int, run: str = "") -> tuple[sqlite3.Row, dict, dict]:
+    """load, for one of a reading's changes: raises Problem while the AI is still at it, and when the page it came from
+    showed another run of it (found['run']; '' from a page that doesn't say)."""
     row, found, choices = load(con, reading_id)
+    if found is None or row["state"] != "ready":
+        raise Stale("It hasn't been read yet.")
+    if run and found.get("run") and run != found["run"]:
+        raise Stale("The text was read again since this page was loaded. Load the page again to see what was read.")
+    return row, found, choices
+
+
+def up_to_date(con: sqlite3.Connection, reading_id: int, found: dict, choices: dict) -> dict:
+    """Who is who in a reading, matched again when the tree has changed since (another reading's changes made, someone
+    merged or removed): what was picked by hand stays."""
+    now = tree_mark(con)
+    if found.get("tree") == now:
+        return choices
+    choices, found["tree"] = match(con, found, keep=choices), now
+    try:
+        _save_choices(con, reading_id, choices, now)
+    except sqlite3.OperationalError:  # something else is writing for long: worked out again the next time
+        con.rollback()
+    return choices
+
+
+def who_mark(choices: dict) -> str:
+    """A mark of who is who in a reading, for its page to say with the changes ticked which people it listed them for."""
+    said = sorted((x, m.get("choice"), m.get("how") == "skip") for x, m in choices.items())
+    return hashlib.sha1(json.dumps(said).encode()).hexdigest()[:12]
+
+
+def _save_choices(con: sqlite3.Connection, reading_id: int, choices: dict, tree: str) -> None:
+    con.execute("""UPDATE family_reading SET choices = ?, found = json_set(found, '$.tree', ?)
+                   WHERE id = ? AND state = 'ready'""", (json.dumps(choices), tree, reading_id))
+    con.commit()
+
+
+def set_choices(con: sqlite3.Connection, reading_id: int, picked: dict[str, str], run: str = "") -> None:
+    """Who is who, as picked on the page: text id -> 'new', 'skip', a person id, or a person's name (one person's).
+    Raises Problem, saving nothing, for a name that is nobody's or several people's. run: which reading of the text the
+    page showed (load_ready)."""
+    row, found, choices = load_ready(con, reading_id, run)
     people = {p["id"] for p in found["people"]}
     for x, value in picked.items():
         value = str(value or "").strip()
@@ -2330,35 +2858,54 @@ def set_choices(con: sqlite3.Connection, reading_id: int, picked: dict[str, str]
         if (choices.get(x) or {}).get("choice") != pid:
             choices[x] = {**(choices.get(x) or {"candidates": []}), "choice": pid, "how": "chosen",
                           "why": "picked by you"}
+    tree = tree_mark(con)
     choices = match(con, found, keep=choices)  # the others again, with what the picks tell
-    con.execute("UPDATE family_reading SET choices = ? WHERE id = ?", (json.dumps(choices), reading_id))
-    con.commit()
+    _save_choices(con, reading_id, choices, tree)
 
 
-def save_ticks(con: sqlite3.Connection, reading_id: int, ticked: dict[str, bool]) -> None:
+def save_ticks(con: sqlite3.Connection, reading_id: int, ticked: dict[str, bool], run: str = "") -> None:
     """The changes ticked and unticked on the page, as they are clicked: picking who someone is loads the page
     again, which shows them as they were left. Kept with what was read, so reading it again starts them over."""
-    row, found, _ = load(con, reading_id)
-    if found is None:
-        raise Problem("It hasn't been read yet.")
-    found["ticked"] = {**(found.get("ticked") or {}),
-                       **{str(k)[:100]: bool(v) for k, v in list(ticked.items())[:MOST_TICKS]}}
-    con.execute("UPDATE family_reading SET found = ? WHERE id = ?", (json.dumps(found), reading_id))
+    _, found, _ = load_ready(con, reading_id, run)
+    ticked = {**(found.get("ticked") or {}), **{str(k)[:100]: bool(v) for k, v in list(ticked.items())[:MOST_TICKS]}}
+    con.execute("""UPDATE family_reading SET found = json_set(found, '$.ticked', json(?))
+                   WHERE id = ? AND state = 'ready'""", (json.dumps(ticked), reading_id))
     con.commit()
 
 
-def apply_kept(con: sqlite3.Connection, reading_id: int, keys: set[str]) -> dict:
+def was_made(report: dict | None) -> bool:
+    """Whether a reading's changes were made, and it wasn't read again since. When none of the ticked ones could be
+    made, they are still to make."""
+    return bool(report and report["done"] and not report.get("read_again"))
+
+
+def apply_kept(con: sqlite3.Connection, reading_id: int, keys: set[str], run: str = "", who: str = "") -> dict:
     """Make the ticked changes of a kept reading, and keep what was made with it: also when something unexpected
-    stops it half way (what was made then is in the tree), so that the page shows it and offers nobody twice."""
-    row, found, choices = load(con, reading_id)
-    if found is None:
-        raise Problem("It hasn't been read yet.")
+    stops it half way (what was made then is in the tree), so that the page shows it and offers nobody twice. Raises
+    Problem, making nothing, for a page that shows it as it was: the changes were made already, the text was read again,
+    or someone in the text is someone else now, as the tree has changed or they were picked on another page (who: the
+    who_mark of the page). Returns what was made this time; the report kept has what was made from earlier readings of
+    it too."""
+    row, found, shown = load_ready(con, reading_id, run)
+    before = json.loads(row["report"]) if row["report"] else new_report()
+    if was_made(before):
+        raise Stale("These changes were made already. Load the page again to see what changed.")
+    choices = up_to_date(con, reading_id, found, shown)
+    if who_mark(choices) != (who or who_mark(shown)):
+        raise Stale("Who is who here has changed since this page was loaded, or the family tree has. Load the page "
+                    "again to look over the changes.")
     report = new_report()
 
     def keep() -> None:
+        tree = tree_mark(con)
         kept = match(con, found, keep=choices)
-        con.execute("UPDATE family_reading SET choices = ?, report = ?, applied_at = ? WHERE id = ?",
-                    (json.dumps(kept), json.dumps(report), clock.now(), reading_id))
+        both = {**report, "done": before["done"] + report["done"], "earlier": before.get("earlier") or []}
+        if before["done"] and not report["done"]:  # none could be made: still to make, after what was made before
+            both["read_again"] = True
+        con.execute("""UPDATE family_reading SET choices = ?, found = json_set(found, '$.tree', ?), report = ?,
+                       applied_at = ? WHERE id = ?""",
+                    (json.dumps(kept), tree, json.dumps(both),
+                     row["applied_at"] if both.get("read_again") else clock.now(), reading_id))
         con.commit()
 
     try:

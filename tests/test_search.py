@@ -10,9 +10,9 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from lineagebox import describe, family, memories, people, search, settings
+from lineagebox import changes, dedup, describe, family, memories, people, search, settings, tagging
 from lineagebox.describe import _record
-from lineagebox.folders import FolderIndex
+from lineagebox.folders import FolderIndex, date_from_folders
 from lineagebox.ingest import ingest
 from lineagebox.scan import scan
 from lineagebox.web import app as webapp
@@ -83,6 +83,123 @@ def test_partial_words_and_what_was_read_off_photos(con, lib):
     assert found(con, "elephant") == []
 
 
+def test_a_photo_is_searched_by_the_folder_it_is_in_now(con, cfg, lib, library):
+    beach, zoo = lib["beach.jpg"], lib["zoo.jpg"]
+    assert found(con, "trips beach") == [beach] and search.index_new(con) == 0
+    (library / "Trips" / "Beach").rename(library / "Trips" / "Hawaii with Grandma")
+    (library / "Hawaii").mkdir()
+    shutil.copy(library / "Trips" / "Zoo" / "zoo.jpg", library / "Hawaii" / "giraffe.jpg")  # and a copy's folder
+    scan(con, cfg)
+    ingest(con, cfg)
+    assert search.index_new(con) == 2  # only those two
+    assert set(found(con, "hawaii")) == {beach, zoo} and found(con, "grandma") == [beach]
+    assert found(con, "riverside zoo") == [zoo]
+    shutil.rmtree(library / "Hawaii")
+    scan(con, cfg)
+    assert search.index_new(con) == 1 and found(con, "hawaii") == [beach]
+
+
+def test_a_folder_is_found_by_its_name_as_it_is_written(con, lib):
+    """Names that run together are cut into words, and found as they are written too."""
+    for folder, name, typed in (("Party", "21st Birthday", ["21st birthday", "21 birthday"]),
+                                ("Lake", "McDonald_4th of July", ["mcdonald", "Mc Donald", "4th of july", "mcdon"]),
+                                ("Zoo", "WhatsApp Images", ["whatsapp", "whats app"])):
+        con.execute("UPDATE folder SET path = replace(path, name, ?), name = ? WHERE name = ?", (name, name, folder))
+        con.commit()
+        search.rebuild(con)
+        inside = {r[0] for r in con.execute("""SELECT image_id FROM file f JOIN folder d ON d.id = f.folder_id
+                                               WHERE d.name = ?""", (name,))}
+        for text in [name, *typed]:
+            assert set(found(con, text)) == inside, text
+    assert found(con, "mcdonalds farm") == []
+
+
+def test_a_photo_known_only_by_its_year_is_in_no_month(con, lib):
+    """A folder that says only the year dates its photos January 1: they aren't found as January's, nor winter's."""
+    con.execute("UPDATE image SET taken_at_source = 'mtime', taken_at = '2020-05-05T10:00:00' WHERE id != ?",
+                (lib["zoo.jpg"],))
+    con.execute("UPDATE image SET taken_at = '2012-01-02T10:00:00' WHERE id = ?", (lib["zoo.jpg"],))
+    for folder, year, month, day in (("Scans", 2012, None, None), ("Party", 2012, 6, None), ("Beach", 2012, 1, 7)):
+        con.execute("UPDATE folder SET kind = 'date', year = ?, month = ?, day = ? WHERE name = ?",
+                    (year, month, day, folder))
+    con.commit()
+    assert date_from_folders(con) == 4
+    search.rebuild(con)
+    zoo, old, beach = lib["zoo.jpg"], lib["old.jpg"], lib["beach.jpg"]
+    party = {lib["cake.jpg"], lib["walk.jpg"]}
+    assert set(found(con, "2012")) == {zoo, old, beach} | party
+    assert set(found(con, "january 2012")) == set(found(con, "winter 2012")) == {zoo, beach}
+    assert set(found(con, "june 2012")) == set(found(con, "summer")) == party
+    # and dates typed as they are written: none of the folders' photos on a day their folder doesn't say
+    assert found(con, "Jan 7, 2012") == [beach] and found(con, "2012-01-02") == [zoo]
+    assert found(con, "Jan 1, 2012") == [] and found(con, "Jun 1, 2012") == [] and set(found(con, "jun 2012")) == party
+
+
+def test_dates_typed_as_the_site_and_folders_write_them(con, lib):
+    """A photo's page says "Mar 1, 2018": typed so, in numbers or in full it finds the photos of that day, with other
+    words too, and those that say it."""
+    cake, walk, sign = lib["cake.jpg"], lib["walk.jpg"], lib["sign.jpg"]
+    for text in ("Mar 1, 2018", "March 1, 2018", "1 mar 2018", "3/1/2018", "2018-03-01", "mar 1 2018 cake",
+                 "birthday 2018-03-01", "emma 3/1/2018", "March 1st, 2018", "1st mar 2018"):
+        assert found(con, text) == [cake], text
+    assert set(found(con, "mar 2018")) == set(found(con, "2018-03")) == {cake, walk}
+    assert found(con, "jul 2015") == [sign] and found(con, "sign apr 2015") == [] and found(con, "Mar 3, 2018") == []
+    assert found(con, "3") == [] and found(con, "03") == []  # a number alone isn't every photo of a March
+    assert search.count(con, "Mar 1, 2018") == 1
+    settings.put(con, "day_first", True)
+    assert found(con, "1/3/2018") == [cake] and found(con, "3/1/2018") == []
+    settings.put(con, "day_first", False)
+    # a date set by hand, as far as it is known; and a photo that says the date itself
+    tagging.set_date(con, [walk], "June 1999")
+    tagging.set_date(con, [sign], "Jun 5, 1999")
+    con.execute("INSERT INTO comment(image_id, kind, text, at) VALUES (?, 'comment', 'As on Jun 5, 1999', 'x')",
+                (cake,))
+    con.commit()
+    search.index_new(con)
+    assert set(found(con, "jun 1999")) == {walk, sign, cake} and set(found(con, "6/5/1999")) == {sign}
+    assert set(found(con, "Jun 5, 1999")) == {sign, cake}
+
+
+def test_a_word_for_people_finds_them_and_not_their_namesakes(con, lib):
+    """"grandmother" finds the photos she is in, on any copy, by a face or added by hand, and those that say the word;
+    with other words, all must hold. A namesake's photos are not hers."""
+    cake, walk, zoo, beach, old = (lib[f"{n}.jpg"] for n in ("cake", "walk", "zoo", "beach", "old"))
+    ann, grace = people.person_id(con, "Ann Miller"), people.person_id(con, "Grace Baker")
+    family.link(con, lib["emma"], "mother", ann)
+    family.link(con, ann, "mother", grace)
+    settings.put(con, "me", lib["emma"])
+    namesake = con.execute("INSERT INTO person(name) VALUES ('Grace Baker')").lastrowid
+    con.execute("UPDATE image SET dup_group_id = ? WHERE id IN (?, ?)", (zoo, zoo, beach))
+    face(con, beach, grace)
+    face(con, cake, namesake)
+    con.commit()
+    tagging.add_person(con, [old], "Grace Baker", grace)
+    con.execute("INSERT INTO comment(image_id, kind, text, at) VALUES (?, 'comment', 'As my grandmother did', 'x')",
+                (walk,))
+    con.commit()
+    search.rebuild(con)
+    assert set(found(con, "grandmother")) == set(found(con, "grandma")) | {walk} == {zoo, old, walk}
+    assert set(found(con, "grace baker")) == {zoo, old, cake}  # by the name: either of them
+    assert found(con, "grandmother giraffe") == [zoo] and found(con, "porch grandma") == [old]
+    assert found(con, "grandmother mother") == []  # nobody's photo with both
+    face(con, zoo, ann)
+    assert found(con, "grandmother mother") == [zoo] and found(con, "mother grandmother giraffe") == [zoo]
+    assert search.count(con, "grandmother") == 3
+    assert found(con, "grandmother", sort="oldest") == [zoo, walk, old]
+    assert found(con, "grandmother", people=(lib["emma"],)) == [walk]
+
+
+def test_names_are_found_without_their_accents(con, lib):
+    """In the photos and among the people at the top, by their name and by their other names."""
+    zoe, _ = tagging.add_person(con, [lib["zoo.jpg"]], "Zoë Müller")
+    con.execute("INSERT INTO person_name(person_id, name, type) VALUES (?, 'Renée', 'other')", (zoe,))
+    con.commit()
+    for q in ("zoe", "Zoë", "muller", "MÜLLER", "zoe muller", "renee", "Renée", "renée müller"):
+        assert found(con, q) == [lib["zoo.jpg"]], q
+        assert search.people_matching(con, q) == [zoe], q
+    assert search.people_matching(con, "zoey") == []
+
+
 def test_filters_with_and_without_words(con, lib):
     emma, jack = lib["emma"], lib["jack"]
     assert found(con, "", people=(emma, jack)) == [lib["sign.jpg"], lib["walk.jpg"]]  # together; oldest first
@@ -147,6 +264,68 @@ def test_what_the_family_writes_and_documents_are_searched(con, lib):
     assert found(con, "grandpa") == []
 
 
+def test_a_photo_that_cant_be_indexed_keeps_no_other_out(con, lib):
+    """Something odd in what is known of one photo (here a date there never was) leaves only that one out, for a
+    while (retry.py)."""
+    odd = lib["zoo.jpg"]
+    con.execute("UPDATE image SET taken_at = '2015-06-31T00:00:00', taken_at_source = 'folder' WHERE id = ?", (odd,))
+    con.execute("DELETE FROM search_fts")
+    con.execute("INSERT INTO search_stale(image_id) VALUES (?)", (odd,))
+    con.commit()
+    everything = con.execute("SELECT count(*) FROM image").fetchone()[0]
+    assert search.index_new(con) == everything - 1
+    assert con.execute("SELECT item_id FROM retry WHERE stage = 'search'").fetchall()[0][0] == odd
+    assert search.index_new(con) == 0  # not first on every pass
+    con.execute("UPDATE image SET taken_at = '2015-06-30T00:00:00' WHERE id = ?", (odd,))
+    con.execute("UPDATE retry SET next_at = 0")
+    con.commit()
+    search.index_new(con)
+    assert con.execute("SELECT count(*) FROM search_fts").fetchone()[0] == everything
+    assert not con.execute("SELECT 1 FROM retry").fetchone()
+    assert not con.execute("SELECT 1 FROM search_stale").fetchone()
+
+
+def test_a_tag_or_a_person_given_to_a_copy_finds_the_one_shown(con, cfg, lib):
+    """Someone opens a burst shot that isn't its group's representative and adds a tag and a person to it: the search,
+    which shows the representative, finds it by them as the filters do, and no more once they are taken off or
+    undone."""
+    rep, copy = lib["zoo.jpg"], lib["beach.jpg"]
+    con.execute("UPDATE image SET dup_group_id = ? WHERE id IN (?, ?)", (rep, rep, copy))
+    con.commit()
+    client = TestClient(webapp.create_app(cfg), client=LAN, headers={"X-Requested-With": "lineagebox"})
+    assert client.post(f"/api/images/{copy}/tags", json={"tag": "Lake house"}).status_code == 200
+    added = client.post(f"/api/images/{copy}/people", json={"name": "Ruth Baker"})
+    assert added.status_code == 200, added.text
+    ruth = people.person_id(con, "Ruth Baker")
+    assert found(con, "", people=(ruth,)) == [rep]
+    assert found(con, "lake house") == [rep] and found(con, "ruth baker") == [rep]
+    changes.undo(con, con.execute("SELECT max(id) FROM change_log").fetchone()[0])  # Ruth added to the copy
+    assert found(con, "ruth baker") == [] and found(con, "lake house") == [rep]
+    ruth, _ = tagging.add_person(con, [copy], "Ruth Baker")
+    people.rename(con, ruth, "Ruth Cooper")
+    assert found(con, "ruth cooper") == [rep] and found(con, "ruth baker") == []
+    tagging.remove(con, [copy], "lake house")
+    assert found(con, "lake house") == []
+
+
+def test_photos_that_come_into_a_group_or_leave_it_are_searched_by_what_it_holds(con, lib):
+    small, large = lib["zoo.jpg"], lib["beach.jpg"]
+    tagging.add(con, [small], "lake house")
+    con.execute("UPDATE image SET phash = id * 1000003")  # nobody alike
+    con.execute("UPDATE image SET phash = 5, taken_at = '2014-06-03T10:00:00' WHERE id IN (?, ?)", (small, large))
+    con.execute("UPDATE image SET width = 4000 WHERE id = ?", (large,))
+    con.commit()
+    dedup.group(con)
+    assert con.execute("SELECT dup_group_id FROM image WHERE id = ?", (small,)).fetchone()[0] == large
+    search.index_new(con)
+    assert found(con, "lake house") == [large]
+    con.execute("UPDATE image SET phash = -5 WHERE id = ?", (small,))  # no longer alike: on its own again
+    con.commit()
+    dedup.group(con)
+    search.index_new(con)
+    assert found(con, "lake house") == [small]
+
+
 def test_more_than_a_thousand_results_keep_their_arrows(con, cfg):
     """The photo page's ←/→ re-run the search with as many results as the search page shows, in its order."""
     root = con.execute("INSERT INTO folder(path, parent_id, name) VALUES ('', NULL, '')").lastrowid
@@ -193,6 +372,30 @@ def test_the_search_page(con, cfg, lib):
     # a search with no words and no filters is the page that says how
     assert "Type words into the box above" in client.get("/search").text
     assert 'data-search-suggest="/api/search/suggest"' in page and "data-search-keep" in page
+
+
+def test_a_page_past_the_end_of_the_results_is_the_last(con, cfg, lib):
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    page = client.get("/search?q=cake&per=25&page=7").text
+    assert "No photos found" not in page and f'href="/image/{lib["cake.jpg"]}' in page
+    assert "No photos found" in client.get("/search?q=elephant&page=7").text
+
+
+def test_stepping_through_a_search_doesnt_search_again(con, cfg, lib, monkeypatch):
+    """The photo page's ← → go by what the search page found, kept a minute, until something changes."""
+    asked, query = [], search.query
+    monkeypatch.setattr(search, "query", lambda *args, **more: asked.append(args[1]) or query(*args, **more))
+    client = TestClient(webapp.create_app(cfg), client=LAN, headers={"X-Requested-With": "lineagebox"})
+    ids = [int(i) for i in re.findall(r'class="tile" href="/image/(\d+)', client.get("/search?q=2018").text)]
+    assert set(ids) == {lib["cake.jpg"], lib["walk.jpg"]} and asked == ["2018"]
+    for n, i in enumerate(ids, 1):
+        assert f"{n} of 2" in client.get(f"/image/{i}?ctx=search:2018").text.replace("&nbsp;", " ")
+    assert asked == ["2018"]
+    client.get("/search?q=2018")  # the search page itself always looks
+    assert asked == ["2018"] * 2
+    assert client.post(f"/api/images/{lib['cake.jpg']}/date", json={"date": "1999"}).status_code == 200
+    page = client.get(f"/image/{lib['walk.jpg']}?ctx=search:2018").text
+    assert "1 of 1" in page.replace("&nbsp;", " ") and asked == ["2018"] * 3
 
 
 def test_nothing_found_says_what_to_try(con, cfg, lib):

@@ -18,10 +18,12 @@ import httpx
 
 from lineagebox import __version__, settings
 from lineagebox.config import Config
+from lineagebox.errors import Problem
 
 LATEST = "https://api.github.com/repos/{}/releases/latest"
 KEY = "update_latest"          # settings: what the last check found
 EVERY = timedelta(hours=20)    # once a day, give or take when the worker passes by
+AGAIN = timedelta(hours=1)     # after a look that GitHub didn't answer
 ALIVE = timedelta(minutes=3)   # the updater writes its status every minute while it runs
 _VERSION = re.compile(r"v?(\d+)\.(\d+)(?:\.(\d+))?([-.+]?[0-9A-Za-z.-]*)$")
 _REPOSITORY = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
@@ -42,12 +44,14 @@ def newer(latest: str, running: str = __version__) -> bool:
 
 
 def check(con: sqlite3.Connection, cfg: Config, http: httpx.Client | None = None, force: bool = False) -> dict | None:
-    """Ask GitHub for the newest release, at most once a day; keeps what it found (or why it couldn't) in settings."""
+    """Ask GitHub for the newest release, at most once a day; keeps what it found (or why it couldn't) in settings. A
+    look that failed for now (GitHub away, or too many from this address this hour: "passing") keeps the version found
+    before, and is tried again sooner."""
     if not (cfg.update_check and _REPOSITORY.fullmatch(cfg.update_repository or "")):
         return None
     last = settings.get(con, KEY) or {}
     if not force and last.get("checked_at") and \
-            datetime.now() - datetime.fromisoformat(last["checked_at"]) < EVERY:
+            datetime.now() - datetime.fromisoformat(last["checked_at"]) < (AGAIN if last.get("passing") else EVERY):
         return last
     found = {"checked_at": datetime.now().isoformat(timespec="seconds")}
     try:
@@ -57,7 +61,7 @@ def check(con: sqlite3.Connection, cfg: Config, http: httpx.Client | None = None
         if r.status_code == 404:
             found["problem"] = f"{cfg.update_repository} has no releases on GitHub yet."
         elif r.status_code != 200:
-            found["problem"] = f"GitHub answered {r.status_code}."
+            found.update(problem=f"GitHub answered {r.status_code}.", passing=True)
         else:
             data = r.json()
             tag = str(data.get("tag_name") or "")
@@ -68,7 +72,9 @@ def check(con: sqlite3.Connection, cfg: Config, http: httpx.Client | None = None
                 found.update(version=tag.lstrip("v"), url=url if url.startswith("https://github.com/") else "",
                              published=str(data.get("published_at") or "")[:10])
     except (httpx.HTTPError, ValueError) as e:
-        found["problem"] = f"GitHub could not be reached ({type(e).__name__})."
+        found.update(problem=f"GitHub could not be reached ({type(e).__name__}).", passing=True)
+    if found.get("passing"):
+        found = {**{k: last[k] for k in ("version", "url", "published") if k in last}, **found}
     settings.put(con, KEY, found)
     return found
 
@@ -101,5 +107,9 @@ def updater_state(cfg: Config) -> dict | None:
 
 def request_update(cfg: Config) -> None:
     """Ask the updater for an update: an empty file it looks for every few seconds, and never reads."""
-    folder(cfg).mkdir(parents=True, exist_ok=True)
-    (folder(cfg) / "requested").touch()
+    try:
+        folder(cfg).mkdir(parents=True, exist_ok=True)
+        (folder(cfg) / "requested").touch()
+    except OSError as e:
+        raise Problem(f"The updater can't be asked: LineageBox can't write in {folder(cfg)} ({e.strerror}). Give that "
+                      "folder to the user LineageBox runs as, or restart the updater, which does that.") from None

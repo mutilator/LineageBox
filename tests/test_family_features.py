@@ -10,7 +10,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from lineagebox import documents, events, family, gedcom, gedcom_import, people, places, search, tours
+from lineagebox import book, documents, events, family, gedcom, gedcom_import, people, places, search, tours
 from lineagebox.web import app as webapp
 from tests import family_fixture as fx
 from tests.conftest import LAN
@@ -385,6 +385,33 @@ def test_the_family_around_one_person(con, cfg):
     assert f'href="/family/tree?root={ids["Great"]}&amp;person={ids["Ana"]}"' in page and 'class="tree"' not in page
     climbed = client.get(f"/family?center={ids['Grandpa']}").text
     assert 'class="hint-path"' in climbed and ">You</a>" in climbed and "1 more generation" not in climbed
+
+
+def test_brothers_and_sisters_by_what_is_known_of_their_births(con, cfg):
+    """Older and younger go by the year alone when that is all there is. Where the dates don't say, neither does the
+    page; every list of children has them eldest first."""
+    ids = {n: people.person_id(con, n) for n in ("Pa", "Zoe", "Bo", "Al", "Bee", "Cy", "Dot", "Eve")}
+    for name, born in (("Zoe", "1940"), ("Bo", "June 12, 1950"), ("Al", "1960"), ("Bee", "1950"), ("Cy", "before 1945"),
+                       ("Dot", "about 1951"), ("Eve", None)):
+        family.link(con, ids[name], "parent", ids["Pa"])
+        if born:
+            events.save(con, None, tag="BIRT", person_id=ids[name], date_text=born)
+    con.commit()
+    g = family.load(con)
+    v = family.view(g, ids["Bo"])
+    called = lambda who: [g.name(p) for p in who]  # noqa: E731
+    assert called(v["older"]) == ["Zoe", "Cy"] and called(v["younger"]) == ["Al"]
+    assert called(v["beside"]) == ["Bee", "Dot", "Eve"]
+    assert called(family.view(g, ids["Eve"])["beside"]) == ["Zoe", "Cy", "Bee", "Bo", "Dot", "Al"]  # hers isn't known
+    eldest_first = ["Zoe", "Cy", "Bee", "Bo", "Dot", "Al", "Eve"]
+    assert called(c["id"] for c in family.links(g, ids["Pa"])["children"]) == eldest_first
+    assert called(c["id"] for c in family.tree(g, ids["Pa"])["unions"][0]["children"]) == eldest_first
+    assert called(p for p, _ in book.descendants(g, ids["Pa"])) == ["Pa", *eldest_first]
+    placed = [n["id"] for n in family.chart(g, ids["Pa"])["nodes"]]  # from the left
+    assert called(p for p in placed if p != ids["Pa"]) == eldest_first
+    page = TestClient(webapp.create_app(cfg), client=LAN).get(f"/family?center={ids['Bo']}").text
+    beside = page.split('<span class="branch-label">brothers and sisters</span>')[1].split('class="branch-label"')[0]
+    assert '<span class="name">Eve</span>' in beside and '<span class="name">Al</span>' not in beside
 
 
 def test_the_family_page_folds_away_all_but_the_family_around_you(con, cfg):

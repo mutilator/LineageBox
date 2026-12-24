@@ -52,9 +52,10 @@ PSF License (`/usr/local/lib/python3.12/LICENSE.txt`).
 Each Debian package's copyright and license is in `/usr/share/doc/<package>/copyright`. `/app/packages.txt` lists
 every Debian package in the image and its exact version.
 
-**Python packages**, in `/venv`. `docker/requirements.txt` pins the ones LineageBox asks for; `/app/python-packages.txt`
-lists the exact set. Each package's license files are in its `*.dist-info` folder in
-`/venv/lib/python3.12/site-packages`.
+**Python packages**, in `/venv`. `docker/requirements.txt` pins every one; `/app/python-packages.txt` lists the exact
+set. Each package's license files are in its `*.dist-info` folder in `/venv/lib/python3.12/site-packages`, but for two:
+onnxruntime's is `onnxruntime/LICENSE` in the same place, and InsightFace's package brings none, so the MIT License's
+text for it is `/app/licenses/insightface.txt` (`docker/licenses/` in the source).
 
 | License | Packages |
 |---|---|
@@ -80,7 +81,7 @@ or inside the package:
 - **rawpy:** LibRaw, compiled in (LGPL-2.1 or CDDL-1.0; rawpy ships it under the **LGPL-2.1**, in
   `rawpy-*.dist-info/licenses/LICENSE.LibRaw`), with JasPer (JasPer License 2.0), libjpeg-turbo, Little CMS (MIT) and
   GCC's OpenMP runtime (GPL-3.0-or-later with the GCC Runtime Library Exception).
-- **pillow-heif** (HEIC photos): libheif 1.23.6 and libde265 1.1.3 (**LGPL-3.0**), and the x265 4.3 encoder
+- **pillow-heif** (HEIC photos): libheif 1.23.7 and libde265 1.1.3 (**LGPL-3.0**), and the x265 4.3 encoder
   (**GPL-2.0-or-later**), which pillow-heif says makes its wheel as a whole GPL-licensed. Their versions and the
   links to their source are in `pillow_heif-*.dist-info/licenses/LICENSES_bundled.txt`; the texts of the GPL and LGPL
   are in `/usr/share/common-licenses`.

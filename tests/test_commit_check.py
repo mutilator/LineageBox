@@ -1,5 +1,6 @@
 """The checks git runs before each commit (.githooks/check_commit.py): no secrets, private words or files that stay on
 this machine. The made-up secrets here are put together while the test runs, so that this file passes the check."""
+import codecs
 import importlib.util
 import io
 import shutil
@@ -144,6 +145,16 @@ def test_a_picture_that_says_where_it_was_taken_is_refused():
     Image.new("RGB", (8, 8)).save(placed, "JPEG", exif=exif)
     files = [("docs/screenshots/plain.jpg", plain.getvalue()), ("docs/screenshots/placed.jpg", placed.getvalue())]
     assert [(f.rule, f.where) for f in cc.check(files, cc.Private())] == [("gps", "docs/screenshots/placed.jpg")]
+
+
+def test_text_saved_by_an_older_windows_program_is_read_too(monkeypatch):
+    """Windows PowerShell 5's > and Notepad's "Unicode" write UTF-16, which is full of zero bytes, as pictures are."""
+    monkeypatch.setattr(cc, "ignored", lambda paths: set())  # no git needed
+    text = f"Ada Quill\r\nROUTER_PASSWORD={ENV_SECRET}\r\n"
+    for data in (text.encode("utf-16"), codecs.BOM_UTF16_BE + text.encode("utf-16-be")):
+        found = cc.check([("notes.txt", data)], cc.Private(words=["Quill"]))
+        assert {(f.rule, f.where) for f in found} == {("private-word", "notes.txt:1"), ("assigned-secret", "notes.txt:2")}
+    assert cc.check([("notes.bin", b"\0\1" + text.encode("utf-16"))], cc.Private(words=["Quill"])) == []
 
 
 def test_a_file_over_the_limit_is_refused():

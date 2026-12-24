@@ -1,0 +1,10 @@
+{#- People: Find more photos of these people, or that the worker is at it (people.find_more). The page asks for this
+    part again meanwhile (data-live), and is loaded again once it is done. #}
+{%- if finding %}
+  <span role="status">{% trans %}Looking through every unnamed face for the people you've named.{% endtrans %}</span>
+  <span class="hint inline">{% trans %}The worker does it in the background, once it is done with what it is doing now (<a href="/status">Status</a> says what). This page shows what it finds when it is ready.{% endtrans %}</span>
+{%- else %}
+  {%- if polled %}<span data-reload-page hidden></span>{% endif %}
+  <button type="button" class="primary" data-api="/api/people/identify" data-busy="{{ _('Asking…') }}">{% trans %}Find more photos of these people{% endtrans %}</button>
+  <span class="hint inline">{% trans %}Labels unnamed faces that clearly match one named person and no one else, in the background: a minute or so, longer with tens of thousands of faces.{% endtrans %}</span>
+{%- endif %}

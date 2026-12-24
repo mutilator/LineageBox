@@ -20,7 +20,8 @@ scanned. Off until an admin turns it on: elsewhere, two photos named _a and _b n
    other way round, then the one the AI was surest is upright. A back with nothing written isn't asked about.
 4. apply(): the date is given to its fronts as a date set by hand would be (the family wrote it), unless someone
    dated a front by hand already: a person's word wins. It goes into the fronts' files too (write_waiting): the
-   worker only reads the photo folders in Docker, so there the copies service writes them, as it writes sidecars.
+   worker only reads the photo folders in Docker, so there the copies service writes them, as it writes sidecars. A
+   date taken back later (it was read wrong) is taken out of the file again.
 5. Cleanup → Backs of prints (routes/photo_backs.py): each back's date box starts with the date read on it, or else its
    photo's own, for someone to keep or change; Apply date gives it to the fronts (fix()), and the back goes to the
    Removed folder unless they untick it. A back with more on it (a name, a place, "1st grade") is always kept. What
@@ -36,6 +37,7 @@ handwriting misread (a 6 for an 8, 81 for 86) and a lab's faint print, seldom wh
 cut out, not the whole back: it is small on a big bare card. Asked without examples of dates: with them, the AI wrote
 their years for others it couldn't read (86 as 78).
 """
+import difflib
 import io
 import json
 import math
@@ -46,16 +48,18 @@ from datetime import date
 import numpy as np
 from PIL import Image
 
-from lineagebox import clock, dates, errors, events, retry
+from lineagebox import access, clock, dates, errors, events, retry
 from lineagebox.catalog import ORIGIN, VISIBLE
 
-VERSION = 1          # of looking and of the question: a new one looks at every back not checked by someone again
+VERSION = 2          # of looking, the question and how dates are read: a new one does every back not checked again...
+ASKED = 1            # ...the words of those looked at since this one are kept: only their date is read again
 STAGE = "backs"      # retry.py: backs the AI couldn't read just now
 WRITE_STAGE = "back dates"  # retry.py: fronts whose file couldn't take their date just now
 retry.STAGES[STAGE] = "backs of prints to read"
 retry.STAGES[WRITE_STAGE] = "photos to write the date from their back into"
 BACK_NAME = re.compile(r"^(?P<stem>.+)_b(?P<ext>\.(?:jpe?g|tiff?))$", re.I)  # Name_0001_b.jpg
 FRONT_EXTENSIONS = (".jpg", ".jpeg", ".tif", ".tiff")
+SCANNERS = 1995      # the year of the first EXIF standard: no scan is older
 # Looking at a back (writing(), from look_waiting() and read()), on its preview
 PAPER = 0.9          # the share of a back that is bare paper, at least
 INK = 200            # darker than this (of 255) is ink, or the print's edge...
@@ -140,9 +144,10 @@ def fronts(con: sqlite3.Connection, back_id: int) -> list[sqlite3.Row]:
         WHERE p.back_id = ? AND {VISIBLE} ORDER BY path""", (back_id,)).fetchall()
 
 
-def back_of(con: sqlite3.Connection, front_id: int) -> dict | None:
+def back_of(con: sqlite3.Connection, front_id: int, limited: bool = False) -> dict | None:
     """What a front's back says, for its page: {"back_id", "handwritten", "printed", "written", "date_text", "more",
-    "on_share" (the back is still in the photo folders)}, or None when it has no back read."""
+    "on_share" (the back is still in the photo folders)}, or None when it has no back read. limited, on a member's
+    connection: nor when an admin hid the back from the family and it isn't one they uploaded."""
     row = con.execute(f"""
         SELECT r.*, p.back_id, EXISTS (SELECT 1 FROM image i WHERE i.id = p.back_id AND {VISIBLE}) AS on_share
         FROM photo_back p JOIN back_reading r ON r.image_id = p.back_id
@@ -150,6 +155,10 @@ def back_of(con: sqlite3.Connection, front_id: int) -> dict | None:
                       (front_id, PAPER)).fetchone()
     if row is None or not (row["handwritten"] or row["printed"] or row["written"]):
         return None
+    if limited and not row["on_share"]:  # a back only not shared with them goes on saying its words with the front
+        hidden, args = access.hidden(con)
+        if con.execute(f"SELECT ? IN ({hidden})", (row["back_id"], *args)).fetchone()[0]:
+            return None
     return {k: row[k] for k in ("back_id", "handwritten", "printed", "written", "date_text", "more", "on_share")}
 
 
@@ -270,131 +279,188 @@ def _stacked(im: Image.Image) -> Image.Image:
 
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
            "november", "december")
-_MON = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+_MON = r"((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*)\.?"  # a word that may be a month's: _month()
+# the short months in other languages, which a slip of the pen isn't told from a name by
+_ABROAD = {"marz", "marzo", "mars", "aprile", "mayo", "juni", "junio", "juli", "julio", "janvier", "janeiro", "febrero",
+           "febbraio", "octubre"}
+_LIKE_MONTH = 0.8  # how alike (difflib) a long month's name is to one misspelled: Feburary, Septmber, Novembre
 # a holiday or season before a year, as dates.photo_date reads them
 _NAMED = (r"((?:early |mid |late )?(?:spring|summer|fall|autumn|winter)|christmas(?: eve| day)?|xmas|easter(?: sunday)?|"
           r"thanksgiving|halloween|new years?(?: eve| day)?|(?:4th|fourth) (?:of )?july|valentines?(?: day)?|"
           r"independence day)")
-# words that are part of a date as people write one on a print: the week of it, about it
+# words that are part of a date as people write one on a print, beside the date itself: the week of it, about it. A
+# month, season or holiday isn't one of them: away from the date read, June and April are as likely someone's name
 _DATE_WORDS = {"of", "the", "wk", "week", "about", "abt", "circa", "ca", "approx", "around", "early", "mid", "late",
-               "spring", "summer", "fall", "autumn", "winter", "christmas", "xmas", "easter", "thanksgiving",
-               "halloween", "new", "year", "years", "eve", "day", "fourth", "4th", "july", "valentine", "valentines",
-               "independence", *_MONTHS, "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov",
-               "dec"}
+               "day"}
+MOST_YEARS = 10  # a date in words ("between 1962 and 1965", "1950s") longer than this is a life's span, not a photo's
 
 
-def _year(y: str, latest: date) -> int:
-    """A year as written: two digits are the latest such year not after latest (the day it was scanned)."""
+def _year(y: str, latest: date, month: int = 1, day: int = 1) -> int:
+    """A year as written: two digits are the latest such year whose month and day aren't after latest (the day it was
+    scanned)."""
     n = int(y)
     if len(y) > 2:
         return n
     y4 = latest.year // 100 * 100 + n
-    return y4 if y4 <= latest.year else y4 - 100
+    return y4 if (y4, month, day) <= (latest.year, latest.month, latest.day) else y4 - 100
 
 
-def read_date(written: str, latest: date, day_first: bool = False,
-              south: bool = False) -> tuple[dates.Span | None, bool]:
+def _month(word: str) -> int | None:
+    """The month a word starting like one is: its name, whole or cut short, misspelled or in a language that writes it
+    nearly the same; None for another word. Mary 1962 isn't March 1962, nor Augusta 1962 August."""
+    n = next(n for n, month in enumerate(_MONTHS, 1) if month.startswith(word[:3]))
+    whole = _MONTHS[n - 1]
+    if len(word) == 3 or word in (whole, "sept") or word in _ABROAD:
+        return n
+    if whole in ("march", "may", "june", "july") or len(word) > len(whole) + (whole != "august"):
+        return None
+    return n if difflib.SequenceMatcher(None, word, whole).ratio() >= _LIKE_MONTH else None
+
+
+def _a_year(y: str, marked: bool) -> bool:
+    """Whether the number after a month is a year: 1987, 63, 05, or marked as one ('12). June 12, Dec 25 and 5-24 are
+    as likely a day with no year written, which can't date a photo."""
+    return len(y) > 2 or marked or y[0] == "0" or int(y) > 31
+
+
+def read_date(written: str, latest: date, day_first: bool = False, south: bool = False,
+              printed: bool = False) -> tuple[dates.Span | None, bool]:
     """The date a back says, as written there ("2-19-77", "11-89", "1987", "1989-90", "4th of July wk 1989",
-    "01/APR/1 03:21", "MAY/01"): (its span, or None; whether it reads as the family writes dates, day_first, rather
-    than only the other way round). Never after latest, the day the back was scanned; south: seasons are the southern
-    hemisphere's."""
+    "01/APR/1 03:21", "MAY/01", "2004/07/12", or as the date box takes one, "about 1950"): (its span, or None; whether
+    it reads as the family writes dates, day_first, rather than only the other way round). Never after latest, the day
+    the back was scanned; south: seasons are the southern hemisphere's; printed: a machine printed it, whose other
+    numbers are read as a date only in the forms labs print one."""
     t = " ".join(str(written or "").lower().replace("’", "'").split())
     t = re.sub(r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b,?|\bdate[d:]?\s*", " ", t)
     t = re.sub(r"\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?", " ", t)  # a lab's time
-    t = re.sub(r"'(\d\d)\b", r"\1", t)  # '87
+    t = re.sub(r"'([3-9]0s)\b", r"19\1", t)  # the '50s
+    t = re.sub(r"\b(\d{3}0)'s\b", r"\1s", t)  # the 1950's
+    t, marked = re.subn(r"'(\d\d)\b", r"\1", t)  # '87
     t = re.sub(r"\b(\d{1,2})(?:st|nd|rd|th)\b(?! (?:of )?july)", r"\1", t)  # June 3rd; but the 4th of July
-    t = " ".join(t.split()).strip(" ,.;")
-    about = bool(re.search(r"\b(?:wk|week)\b", t))
+    t = " ".join(t.split()).strip(" ,.;()")
+    about = bool(re.search(r"\b(?:wk|week)\b", t)) or t.endswith("?")  # 1950?
+    t = t.rstrip(" ?")
     t = " ".join(re.sub(r"\b(?:wk|week)(?: of)?\b", " ", t).split())
-    said, in_order = _said(t, latest, day_first)
+    said, in_order = _said(t, latest, day_first, bool(marked), printed)
     if said is None:
-        return None, False
+        if printed:
+            return None, False
+        said, in_order = t, True  # as the date box reads one: about 1950, the 1950s, summer of 1987
     try:
         span = dates.photo_date(f"about {said}" if about else said, south, day_first)
     except dates.Problem:
         return None, False
-    if span is None or span.first > latest:
+    if span is None or span.first > latest or span.last.year - span.first.year > MOST_YEARS:
         return None, False
     return span, in_order
 
 
-def find_date(text: str, latest: date, day_first: bool = False,
-              south: bool = False) -> tuple[dates.Span | None, bool, str]:
+def find_date(text: str, latest: date, day_first: bool = False, south: bool = False,
+              printed: bool = False) -> tuple[dates.Span | None, bool, str]:
     """A date among other words ("1st 1989-90"): read_date() of the longest run of them that is one. Returns (its
     span, whether in the family's order, the words), or (None, False, "")."""
     words = text.split()
     for n in range(min(len(words), 6), 0, -1):
         for i in range(len(words) - n + 1):
             part = " ".join(words[i:i + n])
-            span, in_order = read_date(part, latest, day_first, south)
+            if n > 1 and _not_its_date(words, i, part):
+                continue
+            span, in_order = read_date(part, latest, day_first, south, printed)
             if span is not None:
                 return span, in_order, part
     return None, False, ""
 
 
-def _said(t: str, latest: date, day_first: bool) -> tuple[str | None, bool]:
-    """What the date box should read for a date as written, and whether it reads in the family's order."""
-    if m := re.fullmatch(r"(\d{4})\s*[-/]\s*(\d{2}|\d{4})", t):  # a school year: 1989-90
+def _not_its_date(words: list[str], i: int, part: str) -> bool:
+    """Whether words that would read as one date are more likely a year beside something else: San Diego, CA 1950 (the
+    state, not about 1950), 1962 June and Bob, June 1950 12 kids."""
+    if words[i].rstrip(".") in ("C", "CA") or i > 0 and words[i].rstrip(".") == "Ca":
+        return True
+    m = re.search(rf"\b(?:1[89]|20)\d\d,?\s+(?:\d{{1,2}}\b|{_MON})", part.lower())
+    return bool(m and (m[1] is None or _month(m[1])))
+
+
+def _said(t: str, latest: date, day_first: bool, marked: bool, printed: bool) -> tuple[str | None, bool]:
+    """What the date box should read for a date as written, and whether it reads in the family's order. marked: its
+    two-digit year had an apostrophe ('87)."""
+    def day_of(y: str, month: int, day: int, in_order: bool = True) -> tuple[str | None, bool]:
+        try:
+            return date(_year(y, latest, month, day), month, day).isoformat(), in_order
+        except ValueError:
+            return None, False
+
+    def month_of(y: str, month: int, lab: bool = False) -> tuple[str | None, bool]:
+        if not 1 <= month <= 12 or not (lab or _a_year(y, marked)):
+            return None, False
+        return f"{_MONTHS[month - 1]} {_year(y, latest, month)}", True
+
+    if m := re.fullmatch(r"(\d{4})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})", t):  # 1987-08-14, 2004/07/12
+        return day_of(m[1], int(m[2]), int(m[3]))
+    if m := re.fullmatch(r"(\d{4})\s*[-/]\s*(\d{2}|\d{4})", t):  # a school year: 1989-90, 1999-00
         a, b = int(m[1]), int(m[2]) if len(m[2]) == 4 else int(m[1][:2] + m[2])
-        return (f"between {a} and {b}", True) if b == a + 1 else (None, False)
-    if m := re.fullmatch(r"(\d{1,2})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{2}|\d{4})", t):  # 2-19-77
-        a, b = int(m[1]), int(m[2])
+        b += 100 * (b < a and len(m[2]) == 2)
+        if b == a + 1:
+            return f"between {a} and {b}", True
+        return month_of(m[1], int(m[2])) if len(m[2]) == 2 and not printed else (None, False)  # 1989-10
+    if m := re.fullmatch(r"(\d{1,2})(\s*[-/.]\s*|\s)(\d{1,2})(\s*[-/.]\s*|\s)(\d{2}|\d{4})", t):  # 2-19-77
+        if not m[2].strip() and (m[4].strip() or printed or not _a_year(m[5], marked)):
+            return None, False  # 2 19 77 is a date by hand, but 5 7 10 may be any numbers, and "1st 11-89" a grade's
+        if m[2].strip() and not m[4].strip() and (printed or len(m[1]) + len(m[3]) < 3):
+            return None, False  # 2-19 77 is a date too, but 1/2 1962 may be half of something
+        a, b = int(m[1]), int(m[3])
         month, day = (b, a) if day_first else (a, b)
         in_order = True
         if month > 12 >= day:  # only the other way round
             month, day, in_order = day, month, False
-        year = _year(m[3], latest)
-        try:
-            when = date(year, month, day)
-        except ValueError:
-            return None, False
-        if when > latest and len(m[3]) == 2:
-            when = date(year - 100, month, day)
-        return when.isoformat(), in_order
+        return day_of(m[5], month, day, in_order)
     if m := re.fullmatch(r"(\d{1,2})\s*[-/.]\s*(\d{2}|\d{4})", t):  # 11-89
-        month = int(m[1])
-        return (f"{_MONTHS[month - 1]} {_year(m[2], latest)}", True) if 1 <= month <= 12 else (None, False)
+        return month_of(m[2], int(m[1]))
     if re.fullmatch(r"1[89]\d\d|20\d\d", t):
         return t, True
-    if m := re.fullmatch(rf"(\d{{1,2}})\s*[-/. ]\s*{_MON}\s*[-/. ,]\s*(\d{{1,4}})", t):  # 01/APR/1, 3 June 1952
-        day, month, y = int(m[1]), _MONTHS.index(next(n for n in _MONTHS if n.startswith(m[2][:3]))) + 1, m[3]
-        try:
-            return date(_year(y.zfill(2), latest), month, day).isoformat(), True
-        except ValueError:
+    if marked and re.fullmatch(r"\d\d", t):  # '87
+        return str(_year(t, latest)), True
+    if (m := re.fullmatch(rf"(\d{{1,2}})\s*[-/. ]\s*{_MON}\s*[-/. ,]\s*(\d{{1,4}})", t)) and (month := _month(m[2])):
+        return day_of(m[3].zfill(2), month, int(m[1]))  # 01/APR/1, 3 June 1952
+    if (m := re.fullmatch(rf"{_MON}\s*[-/. ]\s*(\d{{1,2}})\s*[-/. ,]\s*(\d{{2}}|\d{{4}})", t)) and (
+            month := _month(m[1])):  # June 3, 1952
+        if printed and "/" in t and not re.search(r"\d\s*/\s*\d", t):  # MAY/10 12: a lab's date beside a number
             return None, False
-    if m := re.fullmatch(rf"{_MON}\s*[-/. ]\s*(\d{{1,2}})\s*[-/. ,]\s*(\d{{2}}|\d{{4}})", t):  # June 3, 1952
-        month = _MONTHS.index(next(n for n in _MONTHS if n.startswith(m[1][:3]))) + 1
-        try:
-            return date(_year(m[3], latest), month, int(m[2])).isoformat(), True
-        except ValueError:
-            return None, False
-    if m := re.fullmatch(rf"{_MON}\s*[-/. ,]\s*(\d{{2}}|\d{{4}})", t):  # MAY/01, June 1987
-        return f"{next(n for n in _MONTHS if n.startswith(m[1][:3]))} {_year(m[2], latest)}", True
+        return day_of(m[3], month, int(m[2]))
+    if (m := re.fullmatch(rf"{_MON}\s*[-/. ,]\s*(\d{{2}}|\d{{4}})", t)) and (month := _month(m[1])):
+        return month_of(m[2], month, printed and "/" in t)  # MAY/01, June 1987; a lab's MAY/10 is the month and year
     if m := re.fullmatch(rf"{_NAMED}\s*,?\s*(\d{{2}}|\d{{4}})", t):  # 4th of July 1989, summer 87
         return f"{m[1]} {_year(m[2], latest)}", True
     return None, False
 
 
 def more_than_a_date(handwritten: str, written: str) -> bool:
-    """Whether words are written by hand besides the date: a name, a place, "1st" (grade). Numbers alone, and the
-    words of a date ("4th of July wk"), are not."""
-    date_words = set(re.findall(r"[a-z0-9]+", written.lower()))
-    for word in re.findall(r"[a-z0-9]+", handwritten.lower()):
-        if word in date_words or word in _DATE_WORDS or not re.search(r"[a-z]", word):
-            continue
-        return True
-    return False
+    """Whether words are written by hand, in any script, besides the date read there (written; "" when none was): a
+    name, a place, "1st" (grade). Beside a date, numbers alone and the words of a date ("4th of July wk") are not; with
+    no date read, whatever is written is."""
+    words = re.findall(r"[^\W_]+", handwritten.lower())
+    if not written:
+        return bool(words)
+    date_words = _DATE_WORDS.union(re.findall(r"[^\W_]+", written.lower()))
+    return any(word not in date_words and re.search(r"[^\W\d_]", word) for word in words)
 
 
 # ---- reading a back ------------------------------------------------------------------------------------------------
 
 def scanned_on(con: sqlite3.Connection, back_id: int) -> date:
-    """The day a back was scanned, which its date can't be after: its file's own date, else today."""
-    row = con.execute("SELECT coalesce(auto_taken_at, taken_at) FROM image WHERE id = ?", (back_id,)).fetchone()
-    try:
-        return min(date.fromisoformat(row[0][:10]), date.today())
-    except (TypeError, ValueError):
-        return date.today()
+    """The day a back was scanned, which its date can't be after: the scanner's own date in the file, else the day the
+    file was last saved (as it came in, before any copy that lost it), else today. A folder's date or a file name's is
+    about when the print was taken (1985/Photo_0001_b.jpg), as is a date from before SCANNERS, which someone gave the
+    file."""
+    row = con.execute("""SELECT CASE WHEN taken_at_source IN ('exif', 'camera', 'mtime') THEN taken_at
+                                     WHEN taken_at_source = 'user'
+                                          AND auto_taken_at_source IN ('exif', 'camera', 'mtime')
+                                     THEN auto_taken_at END,
+                                (SELECT max(f.mtime) FROM file f WHERE f.image_id = i.id AND NOT f.missing)
+                         FROM image i WHERE i.id = ?""", (back_id,)).fetchone()
+    for day in (row[0], dates.from_mtime(row[1]) if row[1] else None) if row else ():
+        if day and int(day[:4]) >= SCANNERS:
+            return min(date.fromisoformat(day[:10]), date.today())
+    return date.today()
 
 
 def read(con: sqlite3.Connection, cfg, back_id: int, client=None) -> sqlite3.Row:
@@ -457,24 +523,67 @@ def read(con: sqlite3.Connection, cfg, back_id: int, client=None) -> sqlite3.Row
     return reading(con, back_id)
 
 
+def _words_again(con: sqlite3.Connection, back_id: int) -> bool:
+    """The date of a back read under an earlier VERSION, read again from the words kept of it, without the AI, and
+    given to its fronts (apply()). A date that still reads the same as it was written stays as it is, unless more of
+    it can be read now (June 3, 1985, not just 1985): only one read wrong, or not at all, is read anew. Returns False
+    when the back has to be looked at (again)."""
+    r = reading(con, back_id)
+    if r is None or r["version"] < ASKED:
+        return False
+    if r["model"] is None:  # nothing written on it, or the AI is still to read it
+        con.execute("UPDATE back_reading SET version = ? WHERE image_id = ?", (VERSION, back_id))
+        con.commit()
+        return True
+    latest, day_first, south = scanned_on(con, back_id), events.day_first(con), dates.south(con)
+    s = said_on({"handwritten": r["handwritten"], "printed": r["printed"], "date": r["written"]},
+                latest, day_first, south)
+    was = r["date_text"] and _read_asked(r["written"], r["handwritten"], r["printed"], latest, day_first, south)[0]
+    if was and was.text == r["date_text"] and not (s["span"] and _within(s["span"], was)):
+        con.execute("UPDATE back_reading SET more = ?, version = ? WHERE image_id = ?",
+                    (int(more_than_a_date(r["handwritten"], r["written"])), VERSION, back_id))
+        con.commit()
+        return True
+    con.execute("""UPDATE back_reading SET written = ?, date_text = ?, more = ?, sure = ?, version = ?
+                   WHERE image_id = ?""", (s["written"], s["span"].text if s["span"] else None, s["more"],
+                                           r["sure"] if s["span"] and s["asked"] else None, VERSION, back_id))
+    con.commit()
+    apply(con, back_id)
+    return True
+
+
+def _read_asked(written: str, hand: str, printed: str, latest: date, day_first: bool,
+                south: bool) -> tuple[dates.Span | None, bool]:
+    """read_date() of what was copied as the date, by hand or (when only the printed words have it) by a machine."""
+    span, in_order = read_date(written, latest, day_first, south)
+    if span is None and written in printed and written not in hand:
+        span, in_order = read_date(written, latest, day_first, south, printed=True)
+    return span, in_order
+
+
+def _within(a: dates.Span, b: dates.Span) -> bool:
+    """Whether a date is one of another's, more exactly."""
+    return b.first <= a.first and a.last <= b.last and a.last - a.first < b.last - b.first
+
+
 def said_on(answer: dict, latest: date, day_first: bool = False, south: bool = False) -> dict:
     """What one answer says: the words written by hand and printed, the date as written ("written") and its span
-    ("span", or None) and whether it reads as the family writes dates ("in_order"). The AI often copies the whole date
-    among the words written by hand and only its year as the date ("5-24-86", "1986"): the more exact one is taken."""
+    ("span", or None), whether it reads as the family writes dates ("in_order") and whether more than a date is written
+    by hand ("more"). The AI often copies the whole date among the words written by hand and only its year as the date
+    ("5-24-86", "1986"): the more exact one is taken."""
     hand = " ".join(str(answer.get("handwritten") or "").split())[:300]
     printed = " ".join(str(answer.get("printed") or "").split())[:300]
     written = asked = " ".join(str(answer.get("date") or "").split())[:80]
-    span, in_order = read_date(written, latest, day_first, south) if written else (None, False)
-    for text in (hand, printed):  # a date the AI left among the words alone, or more exactly
-        found, order, words = find_date(text, latest, day_first, south) if text else (None, False, "")
-        if found is not None and (span is None or span.first <= found.first and found.last <= span.last
-                                  and found.last - found.first < span.last - span.first):
+    span, in_order = _read_asked(written, hand, printed, latest, day_first, south) if written else (None, False)
+    for text, lab in ((hand, False), (printed, True)):  # a date the AI left among the words alone, or more exactly
+        found, order, words = find_date(text, latest, day_first, south, lab) if text else (None, False, "")
+        if found is not None and (span is None or _within(found, span)):
             span, in_order, written = found, order, words
             break
         if span is not None:
             break
     return {"handwritten": hand, "printed": printed, "written": written, "span": span, "in_order": in_order,
-            "asked": written == asked}
+            "asked": written == asked, "more": int(more_than_a_date(hand, written if span else ""))}
 
 
 def _answer(turn: int, answer: dict, tokens: list, latest: date, day_first: bool, south: bool) -> dict:
@@ -484,7 +593,7 @@ def _answer(turn: int, answer: dict, tokens: list, latest: date, day_first: bool
     span = s["span"]
     up, mean = _upright(tokens), (sum(t.get("logprob", 0) for t in tokens) / len(tokens) if tokens else 0.0)
     return {"turn": turn, "handwritten": s["handwritten"], "printed": s["printed"], "written": s["written"],
-            "date_text": span.text if span else None, "more": int(more_than_a_date(s["handwritten"], s["written"])),
+            "date_text": span.text if span else None, "more": s["more"],
             "sure": _sureness(tokens, "date") if span and s["asked"] else None, "up": up,
             "rank": (span is not None, s["in_order"], up + math.exp(mean))}
 
@@ -515,9 +624,9 @@ def _sureness(tokens: list, key: str) -> float | None:
 
 def apply(con: sqlite3.Connection, back_id: int) -> int:
     """Give a back's date to its fronts, as a date set by hand (the family wrote it): never to a front dated by hand
-    by someone, whose word wins, nor again when it has it. A front whose date came from an earlier reading of its back
-    that now reads no date gets its own back. Each changed front's date is to be written into its file too. Returns
-    how many fronts changed."""
+    by someone, or put back to its own date after its back dated it: their word wins; nor again when it has it. A front
+    whose date came from an earlier reading of its back that now reads no date gets its own back. Each changed
+    front's date is to be written into its file too. Returns how many fronts changed."""
     from lineagebox import tagging
 
     r = reading(con, back_id)
@@ -525,8 +634,8 @@ def apply(con: sqlite3.Connection, back_id: int) -> int:
     changed = 0
     for f in fronts(con, back_id):
         ours = f["dated"] is not None and f["taken_at_source"] == "user" and f["date_text"] == f["dated"]
-        if f["taken_at_source"] == "user" and not ours:
-            continue  # dated by hand
+        if not ours and (f["taken_at_source"] == "user" or f["dated"] is not None):
+            continue  # dated by hand, or the back's date taken off it
         if said is None:
             if ours:
                 tagging.set_date(con, [f["id"]], "")
@@ -576,13 +685,21 @@ def fix(con: sqlite3.Connection, back_id: int, text: str) -> tuple[dates.Span | 
 
 
 def look_waiting(con: sqlite3.Connection, cfg, stop=None) -> int:
-    """Pair new backs with their fronts and look at those not looked at yet, without the AI. Returns how many were
-    looked at."""
+    """Pair new backs with their fronts and look at those not looked at yet (or under an earlier VERSION), without the
+    AI. A front found since its back was read (scanned again, or kept as scanned too) gets the back's date. Returns
+    how many were looked at."""
     find(con)
+    for (back_id,) in con.execute("""SELECT DISTINCT p.back_id FROM photo_back p JOIN image i ON i.id = p.front_id
+                                     JOIN back_reading r ON r.image_id = p.back_id
+                                     WHERE p.dated IS NULL AND i.taken_at_source != 'user' AND r.checked IS NULL
+                                       AND r.date_text IS NOT NULL AND r.version = ?""", (VERSION,)).fetchall():
+        apply(con, back_id)
     done = 0
     for back_id in waiting(con, None):
         if stop is not None and stop():
             break
+        if _words_again(con, back_id):
+            continue
         try:
             read(con, cfg, back_id)
             done += 1
@@ -615,43 +732,49 @@ def waiting(con: sqlite3.Connection, model: str | None) -> list[int]:
     """The backs still to look at (model None: new ones, and those looked at by an older VERSION), or for the AI to
     read (with model: those with writing on them it hasn't read). Never one someone checked; a back read by another
     model isn't read again (as papers aren't: Read it again does). Newest first."""
-    asked = "1" if model is None else "r.box IS NOT NULL AND r.paper >= :paper AND r.model IS NULL"
+    left = ("r.image_id IS NULL OR r.checked IS NULL AND r.version < :version" if model is None else
+            "r.checked IS NULL AND r.version = :version AND r.box IS NOT NULL AND r.paper >= :paper AND r.model IS NULL")
     return [r[0] for r in con.execute(f"""
         SELECT DISTINCT p.back_id FROM photo_back p JOIN image i ON i.id = p.back_id
         LEFT JOIN back_reading r ON r.image_id = p.back_id
-        WHERE {VISIBLE} AND {retry.waiting(STAGE, 'p.back_id')}
-          AND (r.image_id IS NULL AND :model IS NULL
-               OR r.checked IS NULL AND (r.version < :version AND :model IS NULL OR r.version = :version AND {asked}))
-        ORDER BY p.back_id DESC""", {"paper": PAPER, "model": model, "version": VERSION})]
+        WHERE {VISIBLE} AND {retry.waiting(STAGE, 'p.back_id')} AND ({left})
+        ORDER BY p.back_id DESC""", {"paper": PAPER, "version": VERSION})]
 
 
 def write_waiting(con: sqlite3.Connection, cfg, stop=None) -> int:
     """Write the dates fronts were given by their backs into their files (EXIF and XMP, as Write into the file
-    does). A front someone has dated otherwise since is left to them; one whose kind of file can't be written is
-    dated in the catalog only. Waits for ExifTool to be there. Returns how many were written."""
+    does). A front whose back's date was taken back since it was written (it was read wrong) gets its own date back in
+    its file too, and that date again when taking it back was undone. One someone has dated otherwise since is left to
+    them; one whose kind of file can't be written is dated in the catalog only. Waits for ExifTool to be there.
+    Returns how many were written."""
     from lineagebox import writeback
 
     if not writeback.exiftool():
         return 0
     done = 0
     for r in con.execute(f"""
-            SELECT p.front_id, p.to_write FROM photo_back p JOIN image i ON i.id = p.front_id
-            WHERE p.to_write IS NOT NULL AND {VISIBLE} AND {retry.waiting(WRITE_STAGE, 'p.front_id')}
+            SELECT p.front_id, p.to_write, p.written_at, p.dated FROM photo_back p JOIN image i ON i.id = p.front_id
+            WHERE (p.to_write IS NOT NULL OR p.written_at IS NOT NULL AND i.taken_at_source != 'user'
+                   OR p.written_at IS NULL AND i.taken_at_source = 'user' AND i.date_text = p.dated)
+              AND {VISIBLE} AND {retry.waiting(WRITE_STAGE, 'p.front_id')}
             ORDER BY p.front_id""").fetchall():
         if stop is not None and stop():
             break
         image = con.execute("SELECT * FROM image WHERE id = ?", (r["front_id"],)).fetchone()
-        if image["taken_at_source"] != "user" or image["date_text"] != r["to_write"] or writeback.why_not(image):
-            con.execute("UPDATE photo_back SET to_write = NULL WHERE front_id = ?", (r["front_id"],))
-            con.commit()
+        own = r["written_at"] is not None and image["taken_at_source"] != "user"  # the back's date is only in its file
+        if not own and (image["taken_at_source"] != "user" or image["date_text"] != (r["to_write"] or r["dated"])
+                        or writeback.why_not(image)):
+            if r["to_write"] is not None:
+                con.execute("UPDATE photo_back SET to_write = NULL WHERE front_id = ?", (r["front_id"],))
+                con.commit()
             continue
         try:
-            writeback.write_date(con, cfg, r["front_id"])
+            (writeback.write_own_date if own else writeback.write_date)(con, cfg, r["front_id"])
         except writeback.Problem as e:
             retry.later(con, WRITE_STAGE, r["front_id"], str(e))
             continue
-        con.execute("UPDATE photo_back SET to_write = NULL, written_at = ? WHERE front_id = ? AND to_write = ?",
-                    (clock.now(), r["front_id"], r["to_write"]))
+        con.execute("""UPDATE photo_back SET to_write = CASE WHEN to_write IS NOT ? THEN to_write END, written_at = ?
+                       WHERE front_id = ?""", (r["to_write"], None if own else clock.now(), r["front_id"]))
         retry.done(con, WRITE_STAGE, [r["front_id"]])
         con.commit()
         done += 1

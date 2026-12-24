@@ -112,6 +112,26 @@ def test_others_may_look_but_not_change(site, con, cfg):
                     headers=APP).status_code == 200
 
 
+def test_an_admin_adds_by_name_to_their_own_album_first(site, con):
+    """The admin's own album of a name, whoever changed theirs last; with none of their own, a relative's of that name,
+    and the message says whose it is."""
+    ph = site["photos"]
+    sam, cora = client(site, con, "Sam"), client(site, con, "Cora")  # Sam is the admin
+    his = add(sam, "Christmas", ph["cora_bart.jpg"]).json()["album_id"]
+    con.execute("UPDATE album SET changed_at = '2020-01-01T00:00:00'")  # Cora changes hers later
+    con.commit()
+    hers = add(cora, "Christmas", ph["rex.jpg"]).json()["album_id"]
+    assert hers != his
+    r = add(sam, "christmas", ph["zed.jpg"]).json()
+    assert r["album_id"] == his and r["message"] == "Added 1 to “Christmas”."
+    assert albums.photo_ids(con, hers) == [ph["rex.jpg"]]
+    picnic = add(cora, "The picnic", ph["rex.jpg"]).json()
+    assert picnic["message"] == "Added 1 to “The picnic”."
+    r = add(sam, "The picnic", ph["cora_bart.jpg"], ph["rex.jpg"]).json()
+    assert r["album_id"] == picnic["album_id"]
+    assert r["message"] == "Added 1 to Cora's album “The picnic” (1 already in it)."
+
+
 def test_ticking_some_of_an_album(site, con, cfg):
     """Select photos shows an album's photos to tick, in its order, with the tick-photos bar: some of them dated,
     placed or tagged together, and, in one's own album, taken out of it. Others it is shared with tick them too, to
@@ -194,6 +214,31 @@ def test_sharing_an_album_shares_its_photos(site, con, cfg):
     assert sharing.is_shared(con, "album", album_id)
     assert tina.get(f"/album/{album_id}").status_code == 200  # opening it keeps what it passes on again
     assert tina.get(f"/image/{ph['scenery.jpg']}").status_code == 200
+
+
+def test_undoing_what_was_put_in_a_shared_album(site, con, cfg):
+    """A photo put in a shared album by mistake is closed again to those it is shared with as soon as that is undone,
+    whichever Undo it was; one taken out by mistake is open to them again."""
+    ph = site["photos"]
+    sam, cora = client(site, con, "Sam"), client(site, con, "Cora")
+    album_id = add(sam, "The farm", ph["rex.jpg"]).json()["album_id"]
+    share(sam, album_id=album_id, to=str(site["who"]["Cora"]["id"]))
+    zed = f"/image/{ph['zed.jpg']}"
+    assert cora.get(zed).status_code == 404
+    undos = {
+        "Recent changes": lambda i: sam.post(f"/api/changes/{i}/undo", headers=APP),
+        "just after": lambda i: sam.post(f"/api/changes/{i}/undo-own", headers=APP),
+        "all since": lambda i: sam.post("/api/changes/undo-since", headers=APP,
+                                        json={"account_id": site["who"]["Sam"]["id"], "since": i})}
+    for how, undo in undos.items():
+        added = add(sam, "The farm", ph["zed.jpg"]).json()["undo"]
+        assert cora.get(zed).status_code == 200, how
+        assert undo(added).status_code == 200, how
+        assert cora.get(zed).status_code == 404 and fx.SECRET not in cora.get("/tags").text, how
+    add(sam, "The farm", ph["zed.jpg"])
+    gone = sam.post(f"/api/albums/{album_id}/remove", json={"image_ids": [ph["zed.jpg"]]}, headers=APP).json()["undo"]
+    assert cora.get(zed).status_code == 404
+    assert undos["Recent changes"](gone).status_code == 200 and cora.get(zed).status_code == 200
 
 
 def test_the_family_book(site, con, cfg):
@@ -303,7 +348,7 @@ def test_albums_by_category_and_by_name(site, con, cfg):
     assert card_ids(cora.get("/albums").text) == by_name
     assert card_ids(cora.get("/albums?category=Vacations").text) == [made["trip 2"], made["Trip 10"]]
     assert 'href="/albums?sort=changed&amp;category=Vacations"' in cora.get("/albums?category=Vacations").text
-    con.execute("UPDATE album SET changed_at = '2030-01-01 00:00:00' WHERE id = ?", (made["Odds and ends"],))
+    con.execute("UPDATE album SET changed_at = '9999-01-01 00:00:00' WHERE id = ?", (made["Odds and ends"],))
     con.commit()
     assert card_ids(cora.get("/albums?sort=changed").text)[0] == made["Odds and ends"]
     assert card_ids(cora.get("/albums?sort=sideways").text)[0] == made["Odds and ends"]  # not an order: kept as was

@@ -4,7 +4,7 @@
 {% block title %}{% trans name=person.name %}{{ name }}: faces{% endtrans %}{% endblock %}
 {% block main %}
 <nav class="crumbs"><a href="/people">{% trans %}People{% endtrans %}</a><span class="sep">/</span><a href="/person/{{ person.id }}">{{ person.name }}</a><span class="sep">/</span><h1>{% trans %}Faces{% endtrans %}</h1></nav>
-<p class="meta">{% trans confirmed_count=confirmed_count|number, auto_count=auto_count|number %}{{ confirmed_count }} faces named by you · {{ auto_count }} recognized automatically{% endtrans %}</p>
+<p class="meta">{{ ngettext("%(n)s face named by hand", "%(n)s faces named by hand", confirmed_count, n=confirmed_count|number) }} · {% trans auto_count=auto_count|number %}{{ auto_count }} recognized automatically{% endtrans %}</p>
 
 {% if auto_faces %}
 {%- set about = {"person_id": person.id}|tojson %}
@@ -36,8 +36,8 @@ its photo. Or untick any you aren't sure of and say yes to the rest at once; the
 {% endif %}
 
 {% if named_faces %}
-<h2>{% trans %}Named by you <small>least like the others first</small>{% endtrans %}</h2>
-<p class="meta">{% trans name=person.name %}Including every face of the groups you named. Recognition learns from these, so click × (not them) on any face that
+<h2>{% trans %}Named by hand <small>least like the others first</small>{% endtrans %}</h2>
+<p class="meta">{% trans name=person.name %}Including every face of a group named at once. Recognition learns from these, so click × (not them) on any face that
 isn't {{ name }}, such as someone else who was in the group: the name comes off, and it can be named as whoever it is
 on its photo.{% endtrans %}</p>
 {{ m.review_faces(named_faces, _("Not them: not %(name)s", name=person.name), "not") }}

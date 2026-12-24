@@ -34,8 +34,9 @@ def sharpness_of(im: Image.Image) -> float:
     return tiles[-2]
 
 
-def measure(con: sqlite3.Connection, cfg: Config, show_progress: bool = True) -> int:
-    """Score every image that has no score yet. Returns how many were scored."""
+def measure(con: sqlite3.Connection, cfg: Config, show_progress: bool = True, stop=None) -> int:
+    """Score every image that has no score yet, asking stop() before each batch. Returns how many were scored."""
+    scored = 0
     rows = con.execute(f"""SELECT i.id, i.sha256 FROM image i
                            WHERE i.sharpness IS NULL AND i.media = 'photo' AND {VISIBLE}""").fetchall()
 
@@ -48,10 +49,13 @@ def measure(con: sqlite3.Connection, cfg: Config, show_progress: bool = True) ->
     with ThreadPoolExecutor(cfg.ingest_threads) as pool, \
             tqdm(total=len(rows), unit="img", disable=not show_progress) as bar:
         for start in range(0, len(rows), BATCH):  # computed first, then saved in one quick write per batch
+            if stop and stop():
+                break
             batch = rows[start:start + BATCH]
             scores = list(pool.map(score, batch))
             con.executemany("UPDATE image SET sharpness = ? WHERE id = ?",
                             ((s, r["id"]) for r, s in zip(batch, scores)))
             con.commit()
+            scored += len(batch)
             bar.update(len(batch))
-    return len(rows)
+    return scored

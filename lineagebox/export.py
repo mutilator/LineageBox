@@ -5,15 +5,16 @@ A zip of:
 - family-tree.ged: the family tree as GEDCOM 7.0 (gedcom.py), which genealogy programs import;
 - photos.json: every photo and video, by its SHA-256 and its paths from the media root, with what people gave it: its
   date (as said, for a date set by hand), tags given and taken off by hand, names on faces with their boxes, people
-  added to it, captions and comments, and what a document records; and the places confirmed on the map, the
-  folders described by hand, people's life stories, chosen portraits and adoptions, and the written sources with
-  what each is cited for; the albums the family made, in their order with their captions, and whose favorite each
-  photo is. docs/export.md describes every field;
+  added to it, captions and comments, and what a document is, records and says, page by page; and the places
+  confirmed on the map, the folders described by hand, people's life stories, chosen portraits and adoptions, and the
+  written sources with what each is cited for; the albums the family made, in their order with their captions, and
+  whose favorite each photo is. docs/export.md describes every field;
 - README.txt: which file is what.
 
 Only what can't be worked out again from the photos is in it: no AI descriptions, transcripts or face embeddings
-(another program makes its own), and no pictures (the photos stay on the share, found again by their paths or their
-SHA-256). The nightly copies (backup.py) are for putting LineageBox back as it was; this is for leaving it.
+(another program makes its own; but a document's words are whole, those the AI copied out marked so), and no pictures
+(the photos stay on the share, found again by their paths or their SHA-256). The nightly copies (backup.py) are for
+putting LineageBox back as it was; this is for leaving it.
 
 It is read in one transaction, so it is the catalog of one moment, and only read: the web app and the worker carry on
 writing meanwhile (WAL). The rows of each photo come from queries in photo order, taken a photo at a time, so a big
@@ -27,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from lineagebox import __version__, gedcom, journeys
+from lineagebox import __version__, gedcom, historical, journeys
 from lineagebox import sidecars
 from lineagebox import stories as recorded  # stories the family recorded (stories.py)
 from lineagebox.config import Config
@@ -35,6 +36,7 @@ from lineagebox.config import Config
 FORMAT, FORMAT_VERSION = "lineagebox-export", 1
 TREE, PHOTOS, README = "family-tree.ged", "photos.json", "README.txt"
 NAMED_BY = {"user": "hand", "auto": "recognition"}  # face.assigned_by of the names exported
+WORDS_BY = {"user": "hand", "ai": "ai"}  # paper_page.text_source of the words exported: a file's own are in the file
 BOX_DIGITS = 4  # a face's box to a ten-thousandth of the photo
 
 ABOUT = """LineageBox export, made {made} by LineageBox {version}
@@ -42,9 +44,9 @@ ABOUT = """LineageBox export, made {made} by LineageBox {version}
 {tree}  The family tree, as GEDCOM 7.0: genealogy programs import it.
 {photos}      Every photo and video: its paths from the photo folders' root, its SHA-256, its date, tags given
                  or taken off by hand, names on faces with their boxes, people added to it, captions, comments,
-                 what a document records and whose favorite it is; and the family's albums, in their order with
-                 their captions. People are given by "id": the "people" list has each one's name,
-                 UID and record in {tree} (@I<id>@).
+                 what a document is, says page by page and records, and whose favorite it is; and the family's
+                 albums, in their order with their captions. People are given by "id": the "people" list has
+                 each one's name, UID and record in {tree} (@I<id>@).
 
 LineageBox's docs/export.md describes every field (format "{format}", version {format_version}).
 
@@ -71,7 +73,7 @@ def write(con: sqlite3.Connection, cfg: Config, out: str | Path | BinaryIO) -> d
     con.execute("BEGIN")  # one moment's catalog: a read transaction, which holds up nobody's writes
     try:
         version = con.execute("PRAGMA user_version").fetchone()[0]
-        tree, _, _ = gedcom.export_parts(con, cfg, "7.0")
+        tree, _, _ = gedcom.export_parts(con, cfg, "7.0", with_hidden=True)
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             z.writestr(README, ABOUT.format(made=made, version=__version__, tree=TREE, photos=PHOTOS, format=FORMAT,
                                             format_version=FORMAT_VERSION))
@@ -176,7 +178,14 @@ _QUERIES = {  # each in image order, for _ByImage
                    OR EXISTS (SELECT 1 FROM face_not_person n WHERE n.face_id = f.id)
                 ORDER BY f.image_id, f.frame, f.x1, f.id""",
     "people": "SELECT image_id, person_id FROM image_person ORDER BY image_id, person_id",
-    "document": "SELECT image_id, kind, title FROM document ORDER BY image_id",
+    "document": """SELECT image_id, kind, title, source, written, sender, recipient,
+                          CASE WHEN card_model = 'family' THEN summary END AS summary FROM document ORDER BY image_id""",
+    # its pages: the scans it is made of, and the words people typed or the AI copied out (a file's own are in the file)
+    "pages": """SELECT p.paper_id AS image_id, p.n, p.text, p.text_source, p.blank, i.sha256
+                FROM paper_page p LEFT JOIN image i ON i.id = p.image_id
+                WHERE p.image_id IS NOT NULL OR p.text_source IN ('user', 'ai') ORDER BY p.paper_id, p.n""",
+    "names": """SELECT paper_id AS image_id, person_id, role, name, state, pages FROM paper_person
+                WHERE state IN ('user', 'auto', 'not') ORDER BY paper_id, person_id""",
     "records": """SELECT c.image_id, c.person_id, e.person_id AS event_person, e.couple_a, e.couple_b, e.tag, e.type,
                          e.date, e.place
                   FROM citation c LEFT JOIN event e ON e.id = c.event_id ORDER BY c.image_id, c.id""",
@@ -274,9 +283,7 @@ def _photo(image, rows: dict, place_of: dict) -> dict:
     if rows["people"]:
         record["people"] = [r["person_id"] for r in rows["people"]]
     if rows["document"]:
-        d = rows["document"][0]
-        record["document"] = {"kind": d["kind"], "title": d["title"],
-                              "records": [_record_of(r) for r in rows["records"]]}
+        record["document"] = _document(rows["document"][0], rows)
     for c in rows["comments"]:
         said = _clean({"text": c["text"], "at": c["at"], "edited_at": c["edited_at"],
                        "by": _clean({"email": c["email"], "person": c["by_person"]}) or None})
@@ -289,6 +296,25 @@ def _photo(image, rows: dict, place_of: dict) -> dict:
     if image["error"]:
         record["unreadable"] = True
     return record
+
+
+def _document(d, rows: dict) -> dict:
+    """What a document is, who said so, what it is a record of, whom it names and what its pages say."""
+    named = [_clean({"person": r["person_id"], "role": r["role"], "name": r["name"],
+                     "pages": historical.page_list(r["pages"]), "named_by": NAMED_BY[r["state"]]})
+             for r in rows["names"] if r["state"] in NAMED_BY]
+    return {"kind": d["kind"], "title": d["title"], "records": [_record_of(r) for r in rows["records"]], **_clean({
+        "by_hand": d["source"] == "user" or None, "written": d["written"], "sender": d["sender"],
+        "recipient": d["recipient"], "summary": d["summary"], "people": named,
+        "not_people": [r["person_id"] for r in rows["names"] if r["state"] == "not"],
+        "pages": [_page(p) for p in rows["pages"]]})}
+
+
+def _page(p) -> dict:
+    """One page of a document: its scan, and its words with whose they are."""
+    words = p["text"] if p["text_source"] in WORDS_BY else None
+    return _clean({"page": p["n"], "sha256": p["sha256"], "words": words,
+                   "words_by": WORDS_BY[p["text_source"]] if words else None, "blank": bool(p["blank"]) or None})
 
 
 def _record_of(r) -> dict:

@@ -77,6 +77,19 @@ def test_the_wizard_asks_what_a_type_leaves_open(con, tlib):
     assert names(con, tours.photos(con, spec)) == ["jan24.jpg"]
 
 
+def test_the_built_in_types_are_there_before_anyone_looks(con, cfg):
+    """The web app adds them as it starts, once: a page asked for by two at once only reads them."""
+    names = [t["name"] for t in tours.DEFAULT_TYPES + tours.EVENT_TYPES]
+    stored = lambda: [r[0] for r in con.execute("SELECT name FROM tour_type ORDER BY id")]
+    assert stored() == []
+    webapp.create_app(cfg)
+    assert stored() == names
+    con.execute("DELETE FROM tour_type WHERE name = ?", (names[0],))  # deleted by an admin: it stays so
+    con.commit()
+    webapp.create_app(cfg)
+    assert stored() == names[1:] and [t["name"] for t in tours.types(con)] == names[1:]
+
+
 def test_picking(con, tlib):
     years = tours.answer(kind(con, "Throughout the years")["spec"], {"person": tlib["Owen"]})
     years["pick"]["count"] = 1
@@ -84,6 +97,11 @@ def test_picking(con, tlib):
     birthdays = tours.answer(kind(con, "Birthdays")["spec"], {"person": tlib["Owen"]})
     birthdays["words"] = ""  # the test photos have no descriptions
     assert names(con, tours.photos(con, birthdays)) == ["dec22.jpg", "xmas23.jpg", "jan24.jpg"]  # 28 Dec ± 21 days
+    # one known only by its folder's year is stored as that year's first day: no photo from around the birthday
+    con.execute("""UPDATE image SET taken_at = '2024-01-01T00:00:00', taken_at_source = 'folder'
+                   WHERE id = (SELECT image_id FROM file WHERE path = ?)""", (rel("Tours", "jan24.jpg"),))
+    assert names(con, tours.photos(con, birthdays)) == ["dec22.jpg", "xmas23.jpg"]
+    con.rollback()
     slide = tours.slides(con, tours.photos(con, birthdays))[0]
     assert slide["when"] == "December 20, 2022" and slide["people"] == "Owen (10)"
     assert family.plural("brother-in-law") == "brothers-in-law" and family.plural("child") == "children"
@@ -122,7 +140,9 @@ def test_tour_types_on_the_settings_page(con, cfg, tlib):
     client = TestClient(webapp.create_app(cfg), client=LAN)
     assert "Year in review" in client.get("/settings").text
     for t in tours.types(con):  # every kind of question and setting renders
-        assert client.get(f"/tours/new?type={t['id']}").status_code == 200
+        made = client.get(f"/tours/new?type={t['id']}")
+        assert made.status_code == 200
+        assert made.text.count("<select") == made.text.count(' required aria-label="')  # each says what to pick
         assert client.get(f"/settings/tour-types/{t['id']}").status_code == 200
     assert 'name="who"' in client.get("/settings/tour-types/new").text
     form = {"name": "Brothers by year", "title": "{relation} {year}", "who": "relation", "relation": "son",

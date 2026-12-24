@@ -63,7 +63,7 @@ function blankAnswers() {
     ollama: { where: "none", gpu: "cpu", url: "" },
     whisper: { where: "none", model: "ggml-large-v3-turbo-q5_0.bin", url: "", language: "auto" },
     about: "", tz: "", port: 8000, bind: "", host_network: false, host_address: "",
-    updater: true, socket: "", version: "", network_paths: {},
+    updater: true, socket: "", version: "",
   };
 }
 const A = blankAnswers();
@@ -75,9 +75,13 @@ const h = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<"
 const id = (path) => "f-" + path.replace(/\./g, "-");
 const sys = (sid = A.system) => (INFO.systems || []).find((s) => s.id === sid) || null;
 const hosted = () => INFO.mode === "hosted";
-/** whether to say how to start the wizard on the machine: it doesn't look at one here, and no key would let it */
-const canStartHere = () => !INFO.can_browse && !INFO.locked;
+const desktop = () => !!(INFO.detected && INFO.detected.docker_desktop);   // on Docker Desktop, which hides the computer
+/** whether to say how to start the wizard on the machine: it doesn't look at one here, no key would let it, and there
+ * it could (through Docker Desktop, it couldn't) */
+const canStartHere = () => !INFO.can_check && !INFO.locked && !(sys() || {}).docker_desktop;
 const lockedInstall = () => INFO.can_save && INFO.detected && INFO.detected.install_dir;
+/** Save knows no path for the folder it puts the file in (some Docker Desktops): the others are given from there */
+const unplaced = () => INFO.can_save && desktop() && !INFO.detected.install_dir;
 const fill = (t, v) => t.replace(/\{(\w+)\}/g, (m, k) => (k in v ? v[k] : m));
 const base = (p) => String(p || "").replace(/\/+$/, "").split("/").pop();
 const isNarrow = () => window.matchMedia("(max-width: 1080px)").matches;
@@ -163,11 +167,18 @@ function notice(text, bad) {
 }
 
 async function api(path, body) {
-  const r = await fetch(path, {
-    method: body === undefined ? "GET" : "POST",
-    headers: { "Content-Type": "application/json", "X-Setup-Key": KEY },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let r;
+  try {
+    r = await fetch(path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "Content-Type": "application/json", "X-Setup-Key": KEY },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {   // nothing answered: the network, or a setup that has stopped
+    throw new Error(!INFO || hosted() ? "The setup doesn't answer. Check this device's connection."
+      : "The setup doesn't answer. It stops by itself once it goes unused: start it again the way you started it, and "
+        + "open the address it then prints in this same tab, which keeps your answers.");
+  }
   let data = null;
   try { data = await r.json(); } catch (e) { /* not JSON */ }
   if (!r.ok && r.status !== 400 && r.status !== 409) {
@@ -196,6 +207,8 @@ async function copyText(text) {
 // ---- the answers sent, and what the server says of them
 function payload() {
   const a = JSON.parse(JSON.stringify(A));
+  a.network_paths = {};
+  A.sources.forEach((s) => { if (s.network_path) a.network_paths[nameOf(s)] = s.network_path; });
   a.sources = A.sources.map((s) => ({
     kind: s.choice === "smb" ? "smb" : "folder", new: s.choice === "new", name: s.name, path: s.path,
     writable: s.writable, size_gb: s.size_gb, server: s.server, share: s.share, username: s.username,
@@ -208,9 +221,12 @@ function secretsByIndex() {
   A.sources.forEach((s, i) => { if (s.choice === "smb" && secrets[s.id]) out[i] = secrets[s.id]; });
   return out;
 }
-/** what only this page can see: the passwords */
+/** a source's name as the server has it: trimmed, and its usual one while the box is empty */
+const nameOf = (s) => String(s.name || "").trim() || (s.choice === "smb" ? "nas" : "local");
+/** what only this page can see: the passwords, and a server that doesn't answer */
 function ownProblems() {
   const out = [];
+  if (lost) out.push({ level: "error", field: "setup", text: `${lost} The file may not have your last changes.` });
   A.sources.forEach((s, i) => {
     if (s.choice === "smb" && (secrets[s.id] || "").includes(",")) {
       out.push({ level: "error", field: `sources.${i}.password`, text: "Docker can't pass a password with a comma to "
@@ -229,34 +245,43 @@ function stepOf(field) {
   if (/^(puid|pgid|root)$/.test(field)) return stepIndex("owner");
   if (/^(sources|photos_count)/.test(field)) return stepIndex("photos");
   if (/^(ollama|whisper|about)/.test(field)) return stepIndex("ai");
+  if (field === "setup") return DONE;   // no answer of theirs: the server doesn't answer (ownProblems)
   return stepIndex("more");   // and the folders under its More settings: install_dir, data
 }
 
-let timer = null, asked = 0, dirty = false;
+// dirty: the answers have changed since those R is of. changes counts them, as they can while the server is asked.
+// lost: why the server didn't answer when last asked, "" when it did
+let timer = null, asked = 0, changes = 0, dirty = false, lost = "";
 function schedule(now) {
   dirty = true;
+  changes++;
   clearTimeout(timer);
   timer = setTimeout(refresh, now ? 0 : 300);
   remember();
 }
 async function refresh() {
-  const n = ++asked;
-  dirty = false;
+  const n = ++asked, of = changes;
   try {
     const { data } = await api("api/compose", { answers: payload() });
     if (n !== asked) return;
     R = data;
-    showResult();
+    lost = "";
+    if (of === changes) dirty = false;
   } catch (e) {
-    notice(e.message, true);
+    if (n !== asked) return;
+    if (!lost) notice(e.message, true);
+    lost = /[.!?]$/.test(e.message) ? e.message : `${e.message}.`;   // another program's answer has no full stop
+    if (of === changes) timer = setTimeout(refresh, 10000);   // it may be back; a newer change asks sooner
   }
+  showResult();
 }
-/** the file as of the last answers, before it is downloaded, copied or saved */
+/** the file as of the last answers, before it is downloaded, copied or saved; false when it can't be had */
 async function settle() {
-  if (dirty) {
+  do {
     clearTimeout(timer);
-    await refresh();
-  }
+    if (dirty) await refresh();
+  } while (dirty && !lost);
+  return !dirty;
 }
 
 function activeServices() {
@@ -276,7 +301,10 @@ function updatePreviewChrome() {
   const warns = warnings().length;
   const status = $("#preview-status");
   if (status) {
-    if (errs) {
+    if (lost) {
+      status.textContent = "Not answering";
+      status.className = "status-pill is-err";
+    } else if (errs) {
       status.textContent = `${errs} to fix`;
       status.className = "status-pill is-err";
     } else if (warns) {
@@ -307,8 +335,8 @@ function updatePreviewChrome() {
 }
 
 function showResult() {
-  if (!R) return;
-  $("#preview-text").innerHTML = highlight(masked(R.compose));
+  if (!R && !lost) return;
+  if (R) $("#preview-text").innerHTML = highlight(masked(R.compose));
   updatePreviewChrome();
   document.querySelectorAll("#step [data-from-server]").forEach((e) => e.remove());
   for (const p of problems()) {
@@ -320,7 +348,7 @@ function showResult() {
   }
   document.querySelectorAll("#step [data-out]").forEach((el) => { el.textContent = out(el.dataset.out); });
   document.querySelectorAll("#step [data-np]").forEach((el) => {
-    el.placeholder = (R.network_paths || {})[el.dataset.np] || "\\\\name\\share";
+    el.placeholder = ((R && R.network_paths) || {})[nameOf(A.sources[+el.dataset.np])] || "\\\\name\\share";
   });
   drawNav();
   if (step === DONE) drawDone();
@@ -384,11 +412,17 @@ function codeBlock(text) {
   return `<div class="code"><pre>${h(text)}</pre>`
     + `<button type="button" data-act="copy-code">Copy</button></div>`;
 }
+/** a path as one word of a shell command, as compose.py's shell has it: ~/ stays outside the quotes, where it is the
+ * home folder */
+function shell(path) {
+  if (path.startsWith("~/")) return "~/" + shell(path.slice(2));
+  return path && /^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replace(/'/g, `'"'"'`)}'`;
+}
 /** starting the wizard on the machine itself: LineageBox's compose.yaml, which starts the image's wizard */
 function setupCommand() {
-  const dir = A.install_dir || (sys() || {}).install_dir || "/opt/lineagebox";
+  const dir = shell(A.install_dir || (sys() || {}).install_dir || "/opt/lineagebox");
   const sudo = (sys() || {}).sudo ? "sudo " : "";
-  return `mkdir -p "${dir}" && cd "${dir}"\n`
+  return `mkdir -p ${dir} && cd ${dir}\n`
     + `curl -fsSLO https://raw.githubusercontent.com/${INFO.repository}/main/compose.yaml\n`
     + `${sudo}docker compose up -d && ${sudo}docker compose logs -f web`;
 }
@@ -495,12 +529,18 @@ DRAW.machine = () => {
   html += machineNotes();
   if (d && d.system) {
     html += `<div class="note good">${IC.good}<div class="note-body"><p><b>Detected:</b> ${h((sys(d.system) || {}).name || d.system)}`
-      + `${d.model ? ` (${h(d.model)})` : ""}${d.host_name ? `, named ${h(d.host_name)}` : ""}.</p></div></div>`;
+      + `${d.model ? ` (${h(d.model)})` : ""}${d.host_name ? `, named ${h(d.host_name)}` : ""}`
+      + `${d.docker_desktop ? ", with Docker Desktop" : ""}.</p></div></div>`;
   } else if (canStartHere()) {
     html += `<details class="good-to-know"><summary>Or let the setup look at your NAS for you</summary><p>Run it on `
       + `the NAS itself, and it finds your folders, who owns them and your users, and saves the file in place. Over `
       + `SSH on the NAS (pick your machine below first, for its folder):</p>${codeBlock(setupCommand())}<p class="hint">`
       + `${h(LOOK_HINT)}</p></details>`;
+  }
+  if (desktop()) {
+    html += `<div class="note">${IC.info}<div class="note-body"><p><b>Docker Desktop doesn't show the wizard this `
+      + `computer's folders</b>, only its own small Linux. Type or paste the folders' paths where it asks for them, such as `
+      + `<code>${h((sys() || {}).photos_example || "D:/Photos")}</code>.</p></div></div>`;
   }
 
   const s = sys();
@@ -639,7 +679,10 @@ DRAW.photos = () => {
   let html = stepHead("Where are your photos?",
     "LineageBox reads photos and videos where they are, with as many folders inside as you like, and never changes them. It only moves the ones you remove to a Removed folder beside them, saves uploads, and puts 720p copies of videos browsers can't play next to them.");
   A.sources.forEach((src, i) => { html += sourceCard(src, i); });
-  html += `<button type="button" class="add-card-btn" data-act="add-source">${IC.plus}Another place with photos</button>`;
+  html += `<div data-field="sources">` + (A.sources.length < INFO.max_sources
+    ? `<button type="button" class="add-card-btn" data-act="add-source">${IC.plus}Another place with photos</button>`
+    : `<p class="hint">That is as many places as the wizard writes. A folder that holds several of them can be one `
+      + `place: LineageBox's Settings page then has the ones to watch.</p>`) + `</div>`;
   html += `<div class="card"><div class="card-head"><div class="card-title-row">`
     + `<span class="card-icon">${IC.disk}</span><h3>Room for the catalog</h3></div>`
     + `<span class="badge soft">Optional</span></div>`
@@ -682,9 +725,10 @@ function sourceCard(src, i) {
   html += `<div class="sub">${field(`${p}.name`, "Its name in LineageBox", input(`${p}.name`, { cls: "short" }),
     "Its top folder in LineageBox, which starts each of its photos' paths: pick it once.")}`;
   html += field(`${p}.network_path`, `Where the family's PCs find it <span class="muted">(optional)</span>`,
-    `<input id="${id(p + ".network_path")}" data-np="${h(src.name)}" value="${h(A.network_paths[src.name] || "")}" `
-    + `autocomplete="off" spellcheck="false">`, "For each photo's Copy network path. Left empty, the wizard's guess in "
-    + "grey is used" + (A.host_name || src.choice === "smb" ? "." : " (it needs this machine's name, on the first "
+    `<input id="${id(p + ".network_path")}" data-a="${p}.network_path" data-np="${i}" `
+    + `value="${h(src.network_path || "")}" autocomplete="off" spellcheck="false">`,
+    "For each photo's Copy network path. Left empty, the wizard's guess in grey is used"
+    + (A.host_name || src.choice === "smb" ? "." : " (it needs this machine's name, on the first "
       + "step)."));
   html += check(`${p}.writable`, "Let LineageBox write here", "For the Removed folder, uploads and 720p copies. "
     + "Untick to keep it read-only.") + `</div>`;
@@ -761,7 +805,9 @@ function folderFields() {
 DRAW.ai = () => {
   const models = Object.entries(INFO.whisper_models).map(([k, v]) => option(k, `${k}: ${v}`, A.whisper.model)).join("");
   let html = stepHead("The AI helpers",
-    "Both are optional and can be added later on the Settings page. Faces are found and recognized on this machine's own processor, with nothing to set up.");
+    "Both are optional and can be added later on the Settings page. Faces are found and recognized on this machine's own "
+    + "processor, with nothing to set up. InsightFace, who make the face models it downloads, license them for non-commercial "
+    + "research purposes only: check that your use fits, or turn faces off on the Settings page.");
 
   html += `<div class="card"><div class="card-head"><div class="card-title-row">`
     + `<span class="card-icon">${IC.spark}</span><div><h3>Photo descriptions (Ollama)</h3></div></div>`
@@ -822,7 +868,7 @@ DRAW.ai = () => {
 };
 function withCheck(kind, path, placeholder) {
   const box = input(path, { placeholder });
-  if (!INFO.can_browse) return box;
+  if (!INFO.can_check) return box;
   return `<div class="with-button">${box}<button type="button" data-act="check" data-kind="${kind}">Check</button></div>`
     + `<p class="hint" data-check="${kind}" aria-live="polite"></p>`;
 }
@@ -887,7 +933,7 @@ function summaryChips() {
 }
 
 DRAW.done = () => {
-  const hasSecret = A.sources.some((s) => s.choice === "smb" && secrets[s.id]);
+  const hasSecret = A.sources.some((s) => s.choice === "smb" && s.username.trim() && secrets[s.id]);
   let html = `<div class="done-hero"><div class="done-hero-top"><div>`
     + `<p class="eyebrow">Step ${STEPS.length} of ${STEPS.length}</p>`
     + `<h1>Your compose file</h1>`
@@ -929,10 +975,11 @@ DRAW.done = () => {
 
 function drawDone() {
   const box = $("#done-problems");
-  if (!box || !R) return;
+  if (!box || (!R && !lost)) return;
   const all = problems();
   box.innerHTML = all.length ? `<ul class="problems">` + all.map((p) => `<li class="problem ${p.level}"><span>${h(p.text)}</span> `
-    + `<button type="button" class="link" data-act="go" data-step="${stepOf(p.field)}">Fix</button></li>`).join("")
+    + (p.field === "setup" ? `<button type="button" class="link" data-act="retry">Try again</button></li>`
+      : `<button type="button" class="link" data-act="go" data-step="${stepOf(p.field)}">Fix</button></li>`)).join("")
     + `</ul>` : `<div class="note good">${IC.good}<div class="note-body"><p><b>Everything is in place.</b> Your compose file is valid and ready to download, copy, or save.</p></div></div>`;
   const blocked = errors().length > 0;
   document.querySelectorAll('[data-act="download"], [data-act="copy"], [data-act="save"]').forEach((b) => {
@@ -942,10 +989,12 @@ function drawDone() {
   if (st) {
     const errs = errors().length;
     const warns = warnings().length;
-    if (errs) { st.textContent = `${errs} to fix`; st.className = "status-pill is-err"; }
+    if (lost) { st.textContent = "Not answering"; st.className = "status-pill is-err"; }
+    else if (errs) { st.textContent = `${errs} to fix`; st.className = "status-pill is-err"; }
     else if (warns) { st.textContent = `${warns} note${warns === 1 ? "" : "s"}`; st.className = "status-pill is-warn"; }
     else { st.textContent = "Ready"; st.className = "status-pill is-ok"; }
   }
+  if (!R) return;
   $("#next-steps").innerHTML = (R.steps || []).map((s) => `<li><h3>${h(s.title)}</h3>`
     + s.lines.map((l) => `<p>${h(l)}</p>`).join("") + (s.code ? codeBlock(s.code) : "") + `</li>`).join("");
   $("#done-file").innerHTML = highlight(masked(R.compose));
@@ -956,7 +1005,7 @@ function newSource(choice = "new") {   // the first: a new folder (on a NAS, a s
   const s = sys() || {};
   return { id: nextId++, choice, name: "", path: "", writable: true,
     new_where: s.kind === "nas" && s.share_how ? "nas" : "here",
-    size_gb: 500, server: "", share: "", username: "", version: "3.0", _t: {} };
+    size_gb: 500, server: "", share: "", username: "", version: "3.0", network_path: "", _t: {} };
 }
 function defaultName(src, i) {
   const stem = src.choice === "smb" ? "nas" : i === 0 ? "local" : "photos";
@@ -968,13 +1017,21 @@ function defaultName(src, i) {
 function newPath(src) {
   const s = sys() || {};
   if (src.new_where === "nas" && s.kind === "nas" && s.share_parent) return `${s.share_parent}/photos`;
-  const dir = A.install_dir || (s.install_dir && !s.install_dir.includes("<") ? s.install_dir : "");
-  return dir ? `${dir}/photos` : "./photos";
+  const usual = s.install_dir && !s.install_dir.includes("<") && !unplaced() ? s.install_dir : "";
+  const dir = A.install_dir || usual;
+  return dir ? `${dir.replace(/[\\/]+$/, "")}/photos` : "./photos";
 }
 /** a source's name and path follow its choices until they are typed or picked */
 function sourceDefaults(src, i) {
   if (!src._t.name) src.name = defaultName(src, i);
   if (!src._t.path) src.path = src.choice === "new" ? newPath(src) : "";
+}
+/** who LineageBox runs as until someone picks: the owner of the folder the setup was started in, or the one nas.toml
+ * suggests, or another of the machine's users when it has none of that id */
+function firstUser(s, d) {
+  const usual = (s.users || [])[0], here = d.users || [];
+  if (d.install_owner || !usual || !usual.uid) return d.install_owner || usual;
+  return here.find((u) => u.uid === usual.uid) || here[0] || usual;
 }
 function applySystem(sid) {
   const s = sys(sid);
@@ -982,10 +1039,10 @@ function applySystem(sid) {
   A.system = sid;
   if (!(s.models || []).some((m) => m.name === A.model)) A.model = "";
   const dir = s.install_dir && !s.install_dir.includes("<") ? s.install_dir : "";
-  if (!touched.has("install_dir") && !lockedInstall()) A.install_dir = dir;
+  if (!touched.has("install_dir") && !lockedInstall()) A.install_dir = unplaced() ? "" : dir;
   if (!touched.has("data")) A.data = A.install_dir ? `${A.install_dir}/data` : "";
   const d = INFO.detected || {};
-  const u = d.install_owner || (s.users || [])[0];
+  const u = firstUser(s, d);
   if (!touched.has("puid") && !touched.has("pgid") && u) { A.puid = u.uid; A.pgid = u.gid; }
   if (!touched.has("socket")) A.socket = d.socket || s.docker_socket || "/var/run/docker.sock";
   if (!touched.has("host_network")) A.host_network = !!s.host_network;
@@ -995,10 +1052,15 @@ function applySystem(sid) {
   });
 }
 function changed(path, value) {
-  if (path === "install_dir" && !touched.has("data")) {
-    A.data = value ? `${String(value).replace(/\/+$/, "")}/data` : "";
-    const box = document.getElementById(id("data"));
-    if (box) box.value = A.data;
+  if (path === "install_dir") {
+    if (!touched.has("data")) {
+      A.data = value ? `${String(value).replace(/[\\/]+$/, "")}/data` : "";
+      const box = document.getElementById(id("data"));
+      if (box) box.value = A.data;
+    }
+    A.sources.forEach((src) => {   // a new photos folder is next to it, until its path is typed
+      if (src.choice === "new" && !src._t.path) src.path = newPath(src);
+    });
   }
   const m = path.match(/^sources\.(\d+)\.(\w+)$/);
   if (m) {
@@ -1129,14 +1191,15 @@ async function browseTo(path) {
     html += `<div class="browser-meta">This folder belongs to <b>${h(ownerLabel(data))}</b>`
       + (data.free_gb !== undefined ? `, with <b>${data.free_gb} GB</b> free of ${data.total_gb} GB` : "") + `.`
       + (data.network ? ` <span class="warn">It is on a network share (${h(data.network)}).</span>` : "")
-      + (data.writable === false && !A.root ? ` <span class="warn">User ${A.puid}:${A.pgid} can't write it.</span>` : "")
+      + (data.writable === false && !A.root ? ` <span class="warn">User ${A.puid}:${A.pgid} can't `
+        + `${data.readable === false ? "read" : "write"} it.</span>` : "")
       + `</div>`;
   }
   html += `<ul class="folders">` + (data.folders || []).map((f) => `<li><button type="button" data-act="browse-to" `
     + `data-path="${h(f.path)}"><span class="folder-name">${IC.folder}<span>${h(f.name)}</span></span>`
     + `<span class="owner">${h(f.user || f.uid)}:${h(f.group || f.gid)}`
     + `${f.network ? ` · <span class="warn">share</span>` : ""}${f.writable === false && !A.root ? ` · <span class="warn">`
-    + `can't write</span>` : ""}</span></button></li>`).join("")
+    + `can't ${f.readable === false ? "read" : "write"}</span>` : ""}</span></button></li>`).join("")
     + ((data.folders || []).length ? "" : `<li class="empty">No folders in here.</li>`) + `</ul>`;
   html += `<div class="actions"><button type="button" class="primary" data-act="use-folder">Use ${h(data.path)}</button>`;
   if (data.exists && data.uid !== undefined && !(data.uid === A.puid && data.gid === A.pgid) && data.uid !== 0) {
@@ -1151,6 +1214,9 @@ const ACT = {
   next: () => go(step + 1),
   back: () => go(step - 1),
   go: (el) => go(+el.dataset.step),
+  retry: async () => {
+    if (!await settle()) notice(lost, true);
+  },
   tab: (el) => {
     machineTab = el.dataset.tab || "all";
     draw();
@@ -1211,7 +1277,7 @@ const ACT = {
     }
   },
   download: async () => {
-    await settle();
+    if (!await settle()) return notice(lost, true);
     if (errors().length) return notice("Put the problems above right first.", true);
     const blob = new Blob([filled(R.compose)], { type: "application/yaml" });
     const a = document.createElement("a");
@@ -1223,7 +1289,7 @@ const ACT = {
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   },
   copy: async () => {
-    await settle();
+    if (!await settle()) return notice(lost, true);
     if (errors().length) return notice("Put the problems above right first.", true);
     notice(await copyText(filled(R.compose)) ? "Copied: paste it into your Docker app." : "This browser wouldn't copy it: "
       + "download it instead.", false);
@@ -1259,7 +1325,7 @@ function go(to) {
 }
 
 async function saveHere(replace) {
-  await settle();
+  if (!await settle()) return notice(lost, true);
   if (errors().length) return notice("Put the problems above right first.", true);
   const box = $("#save-result");
   try {
@@ -1275,15 +1341,15 @@ async function saveHere(replace) {
       showResult();
       return notice("Put the problems above right first.", true);
     }
+    R = { ...R, ...data };
+    showResult();   // the steps, without the folders it made, and who a disk keeps those for
     const made = data.made.filter((m) => m.new).map((m) => m.path);
+    const refused = data.not_given || [];
     box.innerHTML = `<div class="note good">${IC.good}<div class="note-body"><p><b>Saved ${h(data.saved)}.</b>`
       + (data.kept ? ` The one that was there is kept as ${h(data.kept)}.` : "") + `</p>`
-      + (made.length ? `<p>Made, for LineageBox's user: ${made.map(h).join(", ")}.</p>` : "")
+      + (made.length ? `<p>Made${refused.length ? "" : ", for LineageBox's user"}: ${made.map(h).join(", ")}.</p>` : "")
       + (data.todo.length ? `<p>Still to make, as the steps below say: ${data.todo.map(h).join(", ")}.</p>` : "")
-      + ((data.not_given || []).length ? `<p>This disk wouldn't give ${data.not_given.map(h).join(", ")} to user `
-        + `${h(A.puid)}:${h(A.pgid)}. That is fine on Docker Desktop; elsewhere, give it to them as the steps below `
-        + `say.</p>` : "")
-      + (INFO.first ? `<p>Now start it in the wizard's place, as the steps below say.</p>`
+      + (refused.length ? "" : INFO.first ? `<p>Now start it in the wizard's place, as the steps below say.</p>`
         : `<p>You can stop the setup now: Ctrl+C where it runs.</p>`) + `</div></div>`;
   } catch (e) {
     notice(e.message, true);
@@ -1314,11 +1380,6 @@ document.addEventListener("input", (e) => {
     schedule();
     return;
   }
-  if (el.dataset.np !== undefined) {
-    A.network_paths[el.dataset.np] = el.value;
-    schedule();
-    return;
-  }
   if (el.dataset.user && el.checked) {
     A.owner_manual = el.dataset.user === "manual";   // the ids stay as they were, to change in the boxes it shows
     if (!A.owner_manual) [A.puid, A.pgid] = el.dataset.user.split(":").map(Number);
@@ -1331,16 +1392,6 @@ document.addEventListener("input", (e) => {
   if (!el.dataset.a || (el.type === "radio" && !el.checked)) return;
   let v = el.type === "checkbox" ? el.checked : el.value;
   if (el.dataset.type === "int") v = el.value === "" ? "" : Number(el.value);
-  const renamed = el.dataset.a.match(/^sources\.(\d+)\.name$/);
-  if (renamed) {   // a network path typed for a source is kept by its name: it follows the new one
-    const old = get(el.dataset.a);
-    if (old && old !== v && A.network_paths[old] !== undefined) {
-      A.network_paths[v] = A.network_paths[old];
-      delete A.network_paths[old];
-    }
-    const box = document.getElementById(id(`sources.${renamed[1]}.network_path`));
-    if (box) box.dataset.np = v;
-  }
   set(el.dataset.a, v);
   touched.add(el.dataset.a);
   const redraw = changed(el.dataset.a, v) || el.type === "radio" || el.type === "checkbox"

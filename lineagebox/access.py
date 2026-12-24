@@ -8,7 +8,8 @@ For a member who is person P (docs/access-control.md, "Who a member sees"):
   groups they made; then the admin's exceptions on the account (someone, alone or with their family, also shown or
   not shown). Friends, pets and other relationships are outside it.
 - photos: those someone they can see is in (a face named by hand or recognized, or added to the photo by hand), and
-  their own uploads. A photo an admin hid, or one in a hidden folder, is left out unless they uploaded it.
+  their own uploads. A photo an admin hid, or one in a hidden folder, is left out unless they uploaded it. Someone on
+  any page of a historical paper is in the paper; a page an admin hid is out of it, its words and who is on it too.
 - and what another account shared with them, or with everyone (sharing.py): a folder, a photo, a tour with the photos
   it shows its maker, or an album with the photos its maker may pass on (albums.py). Only shares that still hold count:
   from an account not switched off, of what is still theirs to share (a member's own uploads, tours and albums), and
@@ -48,11 +49,15 @@ SCOPED = {
     "video_frame": "image_id IN temp.seen_image",
     "transcript": "image_id IN temp.seen_image",
     "document": "image_id IN temp.seen_image",
-    # a historical paper's pages and words (historical.py), and whether a photo is one: with the paper's first page
-    "paper_page": "paper_id IN temp.seen_image",
+    # a historical paper's pages and words (historical.py), and whether a photo is one: with the paper's first page,
+    # but for a scan of a page they don't see (one an admin hid)
+    "paper_page": "paper_id IN temp.seen_image AND (image_id IS NULL OR image_id IN temp.seen_image)",
     "paper_check": "image_id IN temp.seen_image",
-    # who a paper names, of those they see (paper_cards.py); the papers they opened and were offered (introductions.py)
-    "paper_person": "paper_id IN temp.seen_image AND person_id IN temp.seen_person",
+    # who a paper names, of those they see (paper_cards.py), but not someone only on pages they don't; the papers they
+    # opened and were offered (introductions.py)
+    "paper_person": "paper_id IN temp.seen_image AND person_id IN temp.seen_person AND "
+                    "(coalesce(json_array_length(pages), 0) = 0 OR EXISTS (SELECT 1 FROM json_each(pages) j "
+                    "JOIN temp.paper_page p ON p.paper_id = paper_person.paper_id AND p.n = j.value))",
     "paper_seen": "account_id = {account}",
     "paper_offer": "account_id = {account}",
     "comment": "image_id IN temp.seen_image",
@@ -226,9 +231,21 @@ def people_for(g: family.Graph, pid: int | None, rules=(), added=()) -> set[int]
 
 
 def hidden(con: sqlite3.Connection) -> tuple[str, list]:
+    """SQL for the photos an admin hid from members (hidden_itself), with the later pages of a hidden paper, the clip
+    of a hidden Live Photo and the back of a hidden print (photo_backs.py; each of its fronts hidden), which are hidden
+    with it; and its arguments. One SELECT, so that it can follow EXCEPT."""
+    sql, args = hidden_itself(con)
+    return (f"""SELECT id FROM (WITH gone(id) AS ({sql}) SELECT id FROM gone
+                                UNION SELECT id FROM main.image WHERE page_of IS NOT NULL AND page_of IN gone
+                                UNION SELECT id FROM main.image WHERE live_of IS NOT NULL AND live_of IN gone
+                                UNION SELECT back_id FROM main.photo_back GROUP BY back_id
+                                      HAVING min(front_id IN gone))""", args)
+
+
+def hidden_itself(con: sqlite3.Connection) -> tuple[str, list]:
     """SQL for the photos an admin hid from members, one by one or by hiding a folder they have a copy in (or had,
-    before a reorganization moved it into a year and month folder: reorganize.py), and its arguments. One SELECT, so
-    that it can follow EXCEPT."""
+    before a reorganization moved it into a year and month folder: reorganize.py), and its arguments: a page or a
+    Live Photo's clip only when it was hidden itself."""
     folders = [r[0] for r in con.execute("SELECT path FROM main.folder WHERE hidden")]
     sql = "SELECT id FROM main.image WHERE hidden"
     if folders:
@@ -243,15 +260,25 @@ def hidden(con: sqlite3.Connection) -> tuple[str, list]:
 def images_for(con: sqlite3.Connection, people: set[int], account_id: int | None, upload_folder: str | None,
                alone: bool = False) -> set[int]:
     """The photos a member sees: someone they see is in it, by a face named by hand or recognized or added by hand,
-    or (a historical paper) named in it, linked by its card or by hand, unless hidden by an admin; and their own uploads, hidden or not. alone (a demo, demo.py): never what other
-    accounts uploaded, whoever is in it."""
+    or (a historical paper) on one of its pages, or named in it, linked by its card or by hand, unless hidden by an
+    admin; and their own uploads, hidden or not. alone (a demo, demo.py): never what other accounts uploaded, whoever
+    is in it."""
     not_shown, args = hidden(con)
+    # a paper is seen by whoever is on any of its pages, as the Historical page has it (historical.LINKS), but not
+    # through pages an admin hid alone
     of_people = con.execute(f"""
-        WITH seen(id) AS (SELECT value FROM json_each(?))
-        SELECT image_id FROM face WHERE person_id IN seen AND assigned_by IN ('user', 'auto')
-        UNION SELECT image_id FROM image_person WHERE person_id IN seen
-        UNION SELECT paper_id FROM paper_person WHERE person_id IN seen AND state IN ('auto', 'user')
-        EXCEPT {not_shown}""", (json.dumps(sorted(people)), *args))
+        WITH seen(id) AS (SELECT value FROM json_each(?)), hid(id) AS MATERIALIZED ({not_shown}),
+        partly(id) AS (SELECT paper_id FROM paper_page WHERE image_id IN hid), showing(id) AS (
+          SELECT image_id FROM face WHERE person_id IN seen AND assigned_by IN ('user', 'auto')
+          UNION SELECT image_id FROM image_person WHERE person_id IN seen
+          EXCEPT SELECT id FROM hid)
+        SELECT id FROM showing
+        UNION SELECT page_of FROM image WHERE page_of IS NOT NULL AND id IN showing
+        UNION SELECT paper_id FROM paper_person x WHERE person_id IN seen AND state IN ('auto', 'user')
+          AND (coalesce(json_array_length(pages), 0) = 0 OR paper_id NOT IN partly OR EXISTS (
+            SELECT 1 FROM json_each(x.pages) j JOIN paper_page p ON p.paper_id = x.paper_id AND p.n = j.value
+            WHERE p.image_id IS NULL OR p.image_id NOT IN hid))
+        EXCEPT SELECT id FROM hid""", (json.dumps(sorted(people)), *args))
     out = {r[0] for r in of_people}
     if alone:
         out -= others_uploads(con, account_id)
@@ -471,11 +498,11 @@ def compute(con: sqlite3.Connection, account: dict, shared: bool = True, alone: 
     granted = others.images - images
     images |= granted
     # the clip of each Live Photo they see, which its page plays (live.py), and the later pages of each paper they
-    # see, which its page shows (historical.py); no page lists one
-    images |= {clip for clip, still in con.execute("SELECT id, live_of FROM image WHERE live_of IS NOT NULL"
-                                                   " AND NOT hidden") if still in images}
-    images |= {page for page, first in con.execute("SELECT id, page_of FROM image WHERE page_of IS NOT NULL"
-                                                   " AND NOT hidden") if first in images}
+    # see, which its page shows (historical.py); no page lists one. Not one an admin hid, or in a folder they hid
+    not_shown, args = hidden_itself(con)
+    images |= {part for part, of in con.execute(f"""
+        SELECT id, coalesce(live_of, page_of) FROM image WHERE (live_of IS NOT NULL OR page_of IS NOT NULL)
+        AND id NOT IN ({not_shown})""", args) if of in images}
     shas = {r[0] for r in con.execute("SELECT sha256 FROM image WHERE id IN (SELECT value FROM json_each(?))",
                                       (json.dumps(sorted(images)),))}
     folders = folders_for(con, images, account["upload_folder"], others.folders)

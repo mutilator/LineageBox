@@ -15,7 +15,7 @@ A member's account is tied to their own person in the family tree. They see:
   nieces, aunts and so on);
 - the partners of all of those, and those partners' children. A brother's wife and her children are included, but not
   her parents;
-- former partners who share a child with someone in the tree;
+- their own former partners, and other people's former partners who share a child with someone in the tree;
 - their own partner's side, by the same rules, so a couple sees the same family;
 - people they added themselves, such as a friend they named on one of their photos;
 - any exceptions an admin set on the account: one person, or a whole branch, shown or hidden.

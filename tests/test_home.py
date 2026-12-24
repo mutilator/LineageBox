@@ -11,22 +11,28 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lineagebox import (access, accounts, albums, catalog, cleanup, db, events, family, memories, people, settings,
-                        storage, tours)
+                        storage, tagging, tour_suggestions, tours)
 from lineagebox.ingest import ingest
 from lineagebox.scan import scan
 from lineagebox.web import app as webapp
 from lineagebox.web.routes import home
 from lineagebox.web.routes.home import by_day
-from tests.conftest import LAN, rel, write_jpeg
+from tests.conftest import LAN, rel, stop_the_clock, write_jpeg
 from tests.test_access_web import signed_in, site  # noqa: F401 - site is a fixture
 
 APP = {"X-Requested-With": "lineagebox"}
-TODAY = date.today()
+NOW = datetime(2026, 10, 15, 12)  # what Home shows depends on the day: here it is always this one
+TODAY = NOW.date()
 FIVE_AGO = memories.same_day(TODAY, TODAY.year - 5)
 
 
+@pytest.fixture(autouse=True)
+def that_day(monkeypatch):
+    stop_the_clock(monkeypatch, NOW)
+
+
 @pytest.fixture
-def dated(con, cfg, library):
+def dated(con, cfg, library, that_day):
     """Five photos from this week five years ago (over two days), two from three years ago (too few for a memory),
     one from yesterday and one from 40 days ago. Returns file name -> image id."""
     shots = {f"ago5_{i}.jpg": FIVE_AGO - timedelta(days=i % 2) for i in range(5)}
@@ -219,11 +225,41 @@ def test_older_photos_of_her_family_however_long_ago(site, cfg, con, monkeypatch
     assert cora.get("/home/memories").status_code == 200
 
 
+def test_a_day_with_more_photos_than_are_shown_at_once_goes_on(con, cfg, library, monkeypatch):
+    """The rest of a wedding day comes with Show older photos, under the same day, before the days before it."""
+    monkeypatch.setattr(home, "FAMILY", 2)
+    monkeypatch.setattr(home, "FAMILY_MOST", 3)
+    monkeypatch.setattr(home, "FAMILY_MORE", 2)
+    ada = people.person_id(con, "Ada Baker")
+    for k in range(8):  # two were taken at once, the one shown last among them
+        day = date(2020, 6, 20) if k < 7 else date(2020, 6, 1)
+        write_jpeg(library / "Wedding" / f"{k}.jpg", size=(150, 100), color=(30 * k, 90, 140),
+                   taken=f"{day:%Y:%m:%d} 10:0{min(k, 3)}:00")
+    scan(con, cfg)
+    ingest(con, cfg)
+    con.execute("""INSERT INTO image_person(image_id, person_id, added_at)
+                   SELECT image_id, ?, '2026-01-01' FROM file WHERE path LIKE '%Wedding%'""", (ada,))
+    con.commit()
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    parts, shown = [client.get(f"/home/person/{ada}").text.split('class="days"', 1)[1]], []
+    while more := re.search(r'data-append="([^"]+)"', parts[-1]):
+        parts.append(client.get(more[1].replace("&amp;", "&")).text)
+    for part in parts:
+        shown.append([int(i) for i in re.findall(r'class="tile" href="/image/(\d+)', part)])
+    assert [len(ids) for ids in shown] == [3, 3, 2] and len({i for ids in shown for i in ids}) == 8
+    assert ["Sat, Jun 20" in part for part in parts] == [True, False, False]  # its heading is above them
+    assert "Mon, Jun 1" in parts[2] and "That's all of them." in parts[2]
+    # the last one shown was taken away meanwhile: on from the day before, rather than nothing
+    gone = client.get(f"/home/family?before=2020-06-20&after=99999&month=2020-06&person={ada}").text
+    assert "Mon, Jun 1" in gone
+
+
 def test_a_members_memories_are_her_familys_days(con, cfg, library):
     """Runs of days with photos of her family, however long ago, named by a life event on those days, the tags on
     them, or else their days and who is in them; the newest first."""
+    today = date(2026, 10, 1)  # none of these are this week in another year
     days = {"wed": date(2012, 6, 16), "xmas": date(2018, 12, 24), "married": date(2020, 7, 4),
-            "plain": TODAY - timedelta(days=400)}
+            "plain": today - timedelta(days=400)}
     for n, (key, day) in enumerate(days.items()):
         for i in range(5):
             write_jpeg(library / "Family" / f"{key}{i}.jpg", size=(150, 100), color=(40 * n, 30 * i, 120),
@@ -253,7 +289,7 @@ def test_a_members_memories_are_her_familys_days(con, cfg, library):
     con.commit()
     kin = family.immediate(family.load(con), ana)
     assert kin == [ana, grace, tom, ruth]
-    found = memories.family_occasions(con, kin, TODAY)
+    found = memories.family_occasions(con, kin, today)
     assert [(m["title"], m["sub"]) for m in found] == [
         (f"{plain:%B} {plain.day}, {plain.year}", "With Ana · 5 photos"),
         ("Ana Miller and Tom Miller's wedding", "July 4, 2020 · 5 photos"),
@@ -270,9 +306,9 @@ def test_a_members_memories_are_her_familys_days(con, cfg, library):
         con.execute("INSERT INTO image_tag(image_id, tag_id, source) VALUES (?, ?, 'user')",
                     (photo("plain", i), funeral))
     con.commit()
-    assert memories.family_occasions(con, kin, TODAY)[0]["title"] == "Remembering Grace Baker"
-    assert memories.years_ago(con, TODAY, people=kin) == []  # none of them this week in other years
-    assert memories.family_occasions(con, [grace], TODAY) == []  # nothing of her mother alone
+    assert memories.family_occasions(con, kin, today)[0]["title"] == "Remembering Grace Baker"
+    assert memories.years_ago(con, today, people=kin) == []
+    assert memories.family_occasions(con, [grace], today) == []  # nothing of her mother alone
 
 
 def test_in_a_year_of_everyday_photos_only_the_busiest_days_are_events():
@@ -298,11 +334,12 @@ def test_each_year_on_the_timeline_has_its_events(dated, cfg, con):
     con.commit()
     client = TestClient(webapp.create_app(cfg), client=LAN)
     page = client.get("/timeline").text
-    years = re.findall(r'<details class="year-glance" data-glance( open)?>\s*'
-                       r'<summary><a class="year" href="/timeline/(\d+)"', page)
-    assert [y for _, y in years] == sorted((y for _, y in years), reverse=True) and len(years) > 3
-    assert not any(o for o, _ in years) and all(f'data-on-open="/timeline/{y}/events"' in page for _, y in years)
-    decades = {int(y) // 10 * 10 for _, y in years}
+    # each a link to the year, and beside it, not around it, a fold for its events
+    years = re.findall(r'<a class="year" href="/timeline/(\d+)">(?:(?!</a>).)*</a>\s*'
+                       r'<details class="year-glance" data-glance>\s*<summary[^>]*>Events</summary>', page, re.S)
+    assert years == sorted(years, reverse=True) and len(years) > 3 and page.count('class="year"') == len(years)
+    assert all(f'data-on-open="/timeline/{y}/events"' in page for y in years) and "/static/timeline.js" in page
+    decades = {int(y) // 10 * 10 for y in years}
     assert all(f'href="#d{d}"' in page and f'<section class="decade-group" id="d{d}"' in page for d in decades)
     assert page.index(f'id="d{max(decades)}"') < page.index(f'id="d{min(decades)}"') or len(decades) == 1
     events = client.get(f"/timeline/{FIVE_AGO.year}/events").text
@@ -330,6 +367,34 @@ def test_memories_from_this_week_in_earlier_years(dated, cfg, con):
     r = client.post("/api/tours", content=body, headers={**APP, "Content-Type": "application/json"})
     saved = tours.tour(con, int(r.json()["go"].rsplit("/", 1)[1]))
     assert saved["name"] == found[0]["sub"] and len(tours.photos(con, saved["spec"])) == 5
+
+
+def test_memories_leave_out_photos_known_only_by_their_year(con, cfg, library):
+    """A folder named for a year puts its undated photos on January 1, and a date given by hand as a year in the
+    middle of it: a memory of days near those is still only of the photos taken then."""
+    for i in range(5):
+        write_jpeg(library / "New Year" / f"{i}.jpg", size=(150, 100), color=(40 * i, 90, 140),
+                   taken="2012:01:02 10:00:00")
+        write_jpeg(library / "Scans 2012" / f"{i}.jpg", size=(150, 100), color=(90, 40 * i, 20))
+        write_jpeg(library / "Lake" / f"{i}.jpg", size=(150, 100), color=(20, 90, 40 * i),
+                   taken="2012:07:02 10:00:00")
+    by_hand = library / "By hand" / "0.jpg"
+    write_jpeg(by_hand, size=(150, 100), color=(200, 200, 40))
+    scan(con, cfg)
+    ingest(con, cfg)
+    con.execute("UPDATE image SET sharpness = 100")
+    photo = con.execute("SELECT image_id FROM file WHERE path = ?", (rel("By hand", "0.jpg"),)).fetchone()[0]
+    tagging.set_date(con, [photo], "2012")
+    con.commit()
+    jan = memories.years_ago(con, date(2026, 1, 1))
+    assert [(m["title"], m["count"]) for m in jan] == [("14 years ago", 5)]
+    july = memories.years_ago(con, date(2026, 7, 2))
+    assert [(m["title"], m["count"]) for m in july] == [("14 years ago", 5)]
+    assert {(m["when"], m["count"]) for m in memories.year_events(con, 2012, date(2026, 1, 1))} == {
+        ("January 2, 2012", 5), ("July 2, 2012", 5)}
+    # and when it is opened or kept as a tour
+    spec = json.loads(parse_qs(urlsplit(jan[0]["href"]).query)["body"][0])["spec"]
+    assert len(tours.photos(con, tours.clean(spec))) == 5
 
 
 def test_a_tour_not_saved_yet_has_its_photos_ticked_and_put_in_an_album(dated, cfg, con):
@@ -376,7 +441,7 @@ def kept_a_while(con, account_id=None, title=None, **ago):
     a page showing them can be told from one showing new ones."""
     row = con.execute("SELECT cards FROM memories_kept WHERE account_id IS ?", (account_id,)).fetchone()
     cards = [{**x, "title": title or x["title"]} for x in json.loads(row[0])]
-    made = (datetime.now() - timedelta(**ago)).isoformat(timespec="seconds")
+    made = (NOW - timedelta(**ago)).isoformat(timespec="seconds")
     con.execute("UPDATE memories_kept SET made_at = ?, cards = ? WHERE account_id IS ?",
                 (made, json.dumps(cards), account_id))
     con.commit()
@@ -477,10 +542,46 @@ def test_each_person_has_their_own_memories(site, cfg, con):
     assert {r[0] for r in con.execute("SELECT account_id FROM memories_kept")} == {sam_id}
 
 
+def test_someone_no_longer_shown_leaves_the_memories_at_once(site, cfg, con, monkeypatch):
+    """An admin stops showing Bart to Cora: her kept memories and the tours suggested to her don't name him, though
+    she sees as many photos as she did (she is in his herself). With a photo hidden, the tours count what is left."""
+    p, who = site["people"], site["who"]
+    day, shots = FIVE_AGO - timedelta(days=60), list(site["photos"].values())[:6]
+    for n, i in enumerate(shots):
+        con.execute("UPDATE image SET taken_at = ?, taken_at_source = 'exif', sharpness = 100 WHERE id = ?",
+                    (f"{day}T1{n}:00:00", i))
+        con.executemany("INSERT OR IGNORE INTO image_person(image_id, person_id, added_at) VALUES (?, ?, '2026-01-01')",
+                        [(i, p["Cora"]), (i, p["Bart"])])
+    con.commit()
+
+    def suggest(c, *_):  # the real ones need a big library
+        n = c.execute("SELECT count(*) FROM image").fetchone()[0]
+        return [{"name": f"{who} through the years", "why": "", "count": n, "covers": [], "spec": spec, "body": {}}
+                for who in ("Bart", "Al")
+                for spec in [tours.clean({"title": who, "who": {"mode": "person", "person_ids": [p[who]]}})]]
+    monkeypatch.setattr(tour_suggestions, "suggest", suggest)
+    app = webapp.create_app(cfg)  # one site for both: what it keeps for her follows what he changes
+    sam, cora = (TestClient(app, client=LAN) for _ in range(2))
+    for c, name in ((sam, "Sam"), (cora, "Cora")):
+        c.cookies.set(accounts.COOKIE, accounts.new_session(con, who[name]["id"], 30))
+    shown = lambda: cora.get("/tours/suggested").text  # noqa: E731
+    memory = lambda: cora.get("/home/memories").text  # noqa: E731
+    assert "Bart through" in shown() and "Al through" in shown() and "With Cora, Bart" in memory()
+    r = sam.post(f"/api/accounts/{who['Cora']['id']}/rules", json={"name": "Bart", "show": False}, headers=APP)
+    assert r.status_code == 200
+    assert "Al through" in shown() and "Bart" not in shown()
+    assert "With Cora" in memory() and "Bart" not in memory()
+    count = int(re.search(r"(\d+) photos", shown())[1])
+    sam.post(f"/api/images/{shots[0]}/hidden", json={"hidden": True}, headers=APP)
+    assert f"{count - 1} photos" in shown()
+
+
 Usage = namedtuple("Usage", "total used free")
 
 
 def test_storage(dated, cfg, con, monkeypatch):
+    tb = 2**40
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: Usage(tb, tb // 2, tb // 2))  # room, wherever this runs
     disks = storage.disks(con, cfg)
     assert len(disks) == 1 and disks[0]["folders"] == ["lib"] and disks[0]["data"]  # one disk holds both
     on_disk = sum(p.stat().st_size for p in cfg.share_root.rglob("*") if p.is_file() and p.suffix != ".txt")
@@ -508,7 +609,6 @@ def test_storage(dated, cfg, con, monkeypatch):
     cleanup.empty_removed(con, cfg)
     assert storage.disks(con, cfg)[0]["removed"] == 0
     files -= gone["size"]
-    tb = 2**40
     monkeypatch.setattr(shutil, "disk_usage", lambda path: Usage(tb, tb - 5 * 2**30, 5 * 2**30))
     low = storage.disks(con, cfg)[0]
     assert low["low"] and low["other"] == tb - 5 * 2**30 - files - measured

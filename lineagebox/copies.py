@@ -11,6 +11,8 @@ finished as its video was moved goes after it. image.playable says what the web 
 - needed: a copy is still to be made; copy: one is next to one of the video's files; failed: <why> ffmpeg could not.
 Cleanup moves a copy along with its video (see cleanup._move_copy).
 """
+import errno
+import os
 import sqlite3
 import time
 import traceback
@@ -25,6 +27,7 @@ IDLE = 300  # seconds between looks for videos that need a copy
 BUSY_WAIT = 30  # seconds between looks while a reorganization moves the files
 BATCH = 25
 SIDECAR_MINUTES = 3  # each round writes XMP sidecars for this long at most, between the copies
+CANT_WRITE = "copies_cant_write"  # settings key: how many videos are in folders LineageBox may not write in (make)
 
 
 def present_files(con: sqlite3.Connection, image_id: int) -> list[str]:
@@ -56,44 +59,78 @@ def count_pending(con: sqlite3.Connection) -> int:
                            AND {retry.waiting("copies")}""").fetchone()[0]
 
 
+def _may_write(folder: str, asked: dict[str, bool]) -> bool:
+    """Whether a copy may go in this folder: not in a source mounted read-only, so that LineageBox never writes there,
+    nor in another user's folder. A folder that isn't there doesn't count: its disk or share is away, and its videos
+    wait for it. asked: the answers of this round."""
+    if folder not in asked:
+        asked[folder] = os.access(folder, os.W_OK | os.X_OK) or not os.path.isdir(folder)
+    return asked[folder]
+
+
+def _turned_away(e: Exception) -> bool:
+    """Whether something failed because LineageBox may not write (or read) there."""
+    return (str(e).endswith(("Permission denied", "Read-only file system"))
+            or getattr(e, "errno", None) in (errno.EACCES, errno.EPERM, errno.EROFS))
+
+
 def make(con: sqlite3.Connection, cfg: Config, limit: int | None = None, stop: Callable[[], bool] | None = None,
          failed: Callable[[str], None] = print) -> int:
-    """Make the copies that are needed, newest video first, one at a time; Live Photos' clips (live.py), a few
-    seconds each and played only from their still's page, after the videos. Returns how many were made. Each copy is
-    printed (the container's log); failures also go to failed()."""
+    """Make the copies that are needed (limit of them at most), newest video first, one at a time; Live Photos' clips
+    (live.py), a few seconds each and played only from their still's page, after the videos. Returns how many were
+    made. Each copy is printed (the container's log); failures also go to failed(). Videos in folders LineageBox may
+    not write in are left out, and looked at again on every round; when a disk or share is away or full, the others on
+    it wait for the next one. None of them keeps the videos elsewhere waiting."""
     rows = con.execute(f"""SELECT i.id, i.taken_at, i.duration FROM image i WHERE i.playable = 'needed' AND {ON_SHARE}
                            AND {retry.waiting("copies")}
-                           ORDER BY i.live_of IS NOT NULL, i.id DESC""").fetchall()[:limit]
-    from lineagebox import reorganize  # it needs more of LineageBox than this service does
-    made = 0
+                           ORDER BY i.live_of IS NOT NULL, i.id DESC""").fetchall()
+    from lineagebox import reorganize, scan, settings  # these need more of LineageBox than this service does
+    made, asked, todo, cant = 0, {}, [], 0
     for r in rows:
-        if (stop is not None and stop()) or reorganize.busy(con):
-            break
         files = present_files(con, r["id"])
-        if not files:
+        rel = next((f for f in files if _may_write(os.path.dirname(cfg.share_root / f), asked)), None)
+        if rel is not None:
+            todo.append((r, rel))
+        cant += rel is None and bool(files)
+    if cant != settings.get(con, CANT_WRITE, 0):  # for the Status page
+        settings.put(con, CANT_WRITE, cant)
+    gone: set[str] = set()  # watched folders whose disk or share is away, or full
+    refused: dict[str, str] = {}  # folders that turned a copy away, and what they said: Windows, or a share signed in
+    # to for reading only, doesn't tell before (_may_write)
+    for r, rel in todo:
+        if made == limit or (stop is not None and stop()) or reorganize.busy(con):
+            break
+        if any(rel.startswith(f"{folder}/") for folder in gone):
             continue
-        target = video.copy_path(cfg.share_root / files[0])
+        if why := refused.get(os.path.dirname(rel)):  # it would say the same
+            retry.later(con, "copies", r["id"], why)
+            continue
+        target = video.copy_path(cfg.share_root / rel)
         t0 = time.monotonic()
         try:
-            video.make_copy(cfg.source_path(files[0]), r["taken_at"], cfg.copy_threads, target)
+            video.make_copy(cfg.source_path(rel), r["taken_at"], cfg.copy_threads, target)
         except (video.Unavailable, video.TimedOut, OSError) as e:  # not the video: ffmpeg, the disk, the share
             retry.later(con, "copies", r["id"], str(e))
-            failed(f"720p copy of {files[0]} waits for a later try: {e}")
-            if isinstance(e, video.TimedOut):
-                continue
-            break  # ffmpeg isn't there, or the share or disk is away: the next videos would fail the same way
+            failed(f"720p copy of {rel} waits for a later try: {e}")
+            if not video.available():
+                break
+            if folder := scan.watched_folder(cfg, rel) if video.disk_full(e) else scan.away(con, cfg, rel):
+                gone.add(folder)  # the other videos there would fail the same way
+            elif _turned_away(e) and video.readable(cfg.source_path(rel)):
+                refused[os.path.dirname(rel)] = str(e)
+            continue
         except video.Error as e:  # ffmpeg can't read this one
             con.execute("UPDATE image SET playable = ? WHERE id = ?", (f"failed: {str(e)[:200]}", r["id"]))
             con.commit()
-            failed(f"720p copy of {files[0]} failed: {e}")
+            failed(f"720p copy of {rel} failed: {e}")
             continue
-        _follow(con, cfg, r["id"], files[0], target)
+        _follow(con, cfg, r["id"], rel, target)
         con.execute("UPDATE image SET playable = 'copy' WHERE id = ?", (r["id"],))
         retry.done(con, "copies", [r["id"]])
         con.commit()
         made += 1
         seconds = time.monotonic() - t0
-        print(f"720p copy of {activity.one_line(files[0])}: {seconds / 60:.1f} min"
+        print(f"720p copy of {activity.one_line(rel)}: {seconds / 60:.1f} min"
               + (f" for {r['duration'] / 60:.1f} min of video" if r["duration"] else ""), flush=True)
     return made
 
@@ -115,7 +152,7 @@ def _follow(con: sqlite3.Connection, cfg: Config, image_id: int, made_for: str, 
 
 
 def run_forever(con: sqlite3.Connection, base: Config) -> None:
-    from lineagebox import photo_backs, reorganize, settings, sidecars
+    from lineagebox import photo_backs, reorganize, settings, sidecars, writeback
     from lineagebox.activity import log, note_problem
 
     def write_sidecars(cfg: Config) -> None:
@@ -133,6 +170,7 @@ def run_forever(con: sqlite3.Connection, base: Config) -> None:
             log(con, f"backs of prints: wrote the date into {n} photo{'' if n == 1 else 's'}")
 
     log(con, "720p copies: started")
+    writeback.settle(con, base)  # a photo's file it was writing into when it was stopped
     while True:
         try:
             cfg = settings.current(con, base)

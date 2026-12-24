@@ -2,6 +2,8 @@
 look at pictures; the models it has; embeddings of words (search by meaning, embeddings.py); pulling a model."""
 import base64
 import json
+import math
+import re
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -46,6 +48,7 @@ class Ollama:
     def __init__(self, cfg: Config, timeout: float = 600):
         self.model = cfg.ollama_model
         self.embed_model = cfg.ollama_embed_model  # search by meaning: "" when it is off
+        self.read_model = cfg.ollama_read_model  # reading documents: "" for the one above
         self.keep_alive = cfg.ollama_keep_alive
         # a sleeping or switched-off Ollama PC should fail fast, not after the long answer timeout
         self.http = httpx.Client(base_url=cfg.ollama_url, timeout=httpx.Timeout(timeout, connect=10))
@@ -65,9 +68,12 @@ class Ollama:
         return self._thinks
 
     def reachable(self) -> bool:
+        """Whether Ollama answers there: with its version, as another program's page, or a sign-in page in front of
+        it, answers anything too."""
         try:
-            return self.http.get("/api/version", timeout=10).is_success
-        except httpx.HTTPError:
+            r = self.http.get("/api/version", timeout=10)
+            return r.is_success and "version" in r.json()
+        except (httpx.HTTPError, ValueError, TypeError):  # TypeError: JSON, but a number
             return False
 
     def graphics_card(self) -> str | None:
@@ -83,20 +89,26 @@ class Ollama:
             return None
         return "all" if on_card >= size else "part" if on_card else "none"
 
-    def model_problem(self) -> ModelProblem | None:
-        """None when the model is there and can look at pictures (or this Ollama is too old to say)."""
+    def model_problem(self, model: str | None = None) -> ModelProblem | None:
+        """None when the model (the one that describes, or another named) is there and can look at pictures (or this
+        Ollama is too old to say)."""
+        model = model or self.model
         try:
-            r = self.http.post("/api/show", json={"model": self.model, "name": self.model}, timeout=30)
+            r = self.http.post("/api/show", json={"model": model, "name": model}, timeout=30)
         except httpx.HTTPError:
             return None  # not answering: the worker deals with that on its own
         if r.status_code == 404:
-            return ModelProblem(f"Ollama has no model named {self.model}. Download it with the button on the Settings "
+            return ModelProblem(f"Ollama has no model named {model}. Download it with the button on the Settings "
                                 f"page, or pick another model.", missing=True)
         if not r.is_success:
-            return ModelProblem(f"Ollama could not say what {self.model} is: {_error_text(r)}")
-        capabilities = r.json().get("capabilities")
+            return ModelProblem(f"Ollama could not say what {model} is: {_error_text(r)}")
+        try:
+            capabilities = r.json().get("capabilities")
+        except (ValueError, AttributeError):
+            return ModelProblem(f"What answers at {self.http.base_url} doesn't answer like Ollama: is the address "
+                                "right?")
         if capabilities is not None and "vision" not in capabilities:
-            return ModelProblem(f"{self.model} can't look at pictures (it can do: {', '.join(capabilities) or 'nothing'})."
+            return ModelProblem(f"{model} can't look at pictures (it can do: {', '.join(capabilities) or 'nothing'})."
                                 f" Pick a model with vision, such as {VISION_MODELS}.", text_ok=True)
         return None
 
@@ -105,9 +117,10 @@ class Ollama:
         try:
             version = self.http.get("/api/version", timeout=10).json().get("version", "?")
             names = [m.get("name", "") for m in self.http.get("/api/tags", timeout=10).json().get("models", [])]
-        except (httpx.HTTPError, ValueError) as e:
+        except (httpx.HTTPError, ValueError, AttributeError) as e:  # AttributeError: JSON, but not Ollama's
             return f"Not answering ({type(e).__name__}). Is the machine on and Ollama running?"
-        if not any(n == self.model or n.split(":")[0] == self.model for n in names):
+        has = lambda model: any(n == model or n.split(":")[0] == model for n in names)
+        if not has(self.model):
             if not names:  # "pick one of those" with none to pick read oddly on a new Ollama
                 return (f"Ollama {version} answers, but has no models yet. Download {self.model} with the button"
                         " below.")
@@ -115,11 +128,16 @@ class Ollama:
                     " Download it with the button below, or pick one of those.")
         if problem := self.model_problem():
             return f"Ollama {version} answers and has {self.model}, but: {problem.message}"
-        meaning = ""
-        if self.embed_model and not any(n == self.embed_model or n.split(":")[0] == self.embed_model for n in names):
-            meaning = (f" It has no {self.embed_model} for search by meaning yet: download it with the button below,"
-                       f" and until then search finds words only.")
-        return f"Ollama {version} answers and has {self.model}, which can look at pictures.{meaning}"
+        others = ""
+        if self.embed_model and not has(self.embed_model):
+            others = (f" It has no {self.embed_model} for search by meaning yet: download it with the button below,"
+                      f" and until then search finds words only.")
+        if self.read_model and not has(self.read_model):
+            others += (f" It has no {self.read_model} for reading documents yet: download it with the button below, and"
+                       f" until then papers and the backs of prints aren't read.")
+        elif self.read_model and (problem := self.model_problem(self.read_model)):
+            others += f" Papers and the backs of prints aren't read, though: {problem.message}"
+        return f"Ollama {version} answers and has {self.model}, which can look at pictures.{others}"
 
     def models(self) -> list[dict]:
         """The models this Ollama has, each with what it can do: [{"name", "vision", "embedding"}], by name. Empty
@@ -159,8 +177,10 @@ class Ollama:
         it is cut off; the longest photo descriptions are about 400 tokens, and a question whose answer grows
         with it (a batch of folders) passes more. logprobs: also how likely each token of the answer was, with that
         many others the model could have written there, in Usage.tokens (an Ollama too old to give them leaves it
-        empty). Raises ValueError for an answer that is not valid JSON (CutOff when it stopped at max_tokens),
-        OllamaError when Ollama answers with an error."""
+        empty). Raises ValueError for an answer that is not a JSON object (CutOff when it stopped at max_tokens),
+        OllamaError when Ollama answers with an error. What the catalog can't keep is out of the answer (_storable),
+        and one thing where a list was asked for is a list of one; a field may still be of another type than asked for,
+        from an Ollama that doesn't hold the model to the schema (words, word_list)."""
         message = {"role": "user", "content": user}
         if images:
             message["images"] = [base64.b64encode(im).decode() for im in images]
@@ -179,14 +199,52 @@ class Ollama:
         if not r.is_success:
             raise OllamaError(f"Ollama answered {r.status_code}: {_error_text(r)}")
         body = r.json()
+        if not isinstance(body, dict) or not isinstance(body.get("message"), dict):
+            raise ValueError("not an answer of Ollama's")
         usage = Usage(body.get("prompt_eval_count", 0), body.get("eval_count", 0), body.get("total_duration", 0) / 1e9,
                       body.get("logprobs") or [])
         try:
-            return json.loads(body["message"]["content"]), usage
+            answer = json.loads(body["message"].get("content") or "")
         except ValueError as e:
             if body.get("done_reason") == "length":
                 raise CutOff(f"the answer was cut off at {max_tokens} tokens ({e})") from e
             raise
+        if not isinstance(answer, dict):
+            raise ValueError("the answer isn't the JSON object asked for")
+        for key, kind in schema.get("properties", {}).items():
+            if kind.get("type") == "array" and answer.get(key) is not None and not isinstance(answer[key], list):
+                answer[key] = [answer[key]]
+        return _storable(answer), usage
+
+
+_HALF = re.compile("[\ud800-\udfff]")  # half of a character written as two, such as an emoji
+
+
+def _storable(value):
+    """An answer as the catalog can keep it. JSON allows what SQLite doesn't: half an emoji, where an answer was cut
+    in the middle of one, becomes the sign for a character that can't be shown; a number of more than 64 bits, or
+    none at all (NaN), is left out (None)."""
+    if isinstance(value, str):
+        return _HALF.sub("\ufffd", value)
+    if isinstance(value, list):
+        return [_storable(v) for v in value]
+    if isinstance(value, dict):
+        return {_storable(k): _storable(v) for k, v in value.items()}
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    return None if isinstance(value, int) and not -2 ** 63 <= value < 2 ** 63 else value
+
+
+def words(value) -> str | None:
+    """What an answer says in a field for words, whatever type it came as; None for nothing."""
+    if isinstance(value, list):
+        return ", ".join(word_list(value)) or None
+    return None if value is None or isinstance(value, (dict, bool)) else str(value)
+
+
+def word_list(value) -> list[str]:
+    """What an answer says in a field for a list of words, whatever type it came as."""
+    return [w for v in (value if isinstance(value, list) else [value]) if (w := words(v))]
 
 
 def pull(cfg: Config, con: sqlite3.Connection, model: str | None = None) -> None:

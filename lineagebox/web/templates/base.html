@@ -97,14 +97,14 @@
       <a href="/connected-apps">{% trans %}Connected apps{% endtrans %}</a>
       {%- endif %}
       {#- how the site looks, kept in this browser only (app.js, theme.js) #}
-      <div class="theme-pick" role="group" aria-labeledby="theme-pick-label">
+      <div class="theme-pick" role="group" aria-labelledby="theme-pick-label">
         <span id="theme-pick-label">{% trans %}Colors{% endtrans %}</span>
         <button type="button" data-theme-choice="" aria-pressed="false" title="{{ _('Light or dark as this computer or phone is set') }}">{% trans %}Automatic{% endtrans %}</button>
         <button type="button" data-theme-choice="light" aria-pressed="false">{% trans %}Light{% endtrans %}</button>
         <button type="button" data-theme-choice="dark" aria-pressed="false">{% trans %}Dark{% endtrans %}</button>
       </div>
       {#- how grids of photos look, kept in this browser too (app.js, theme.js) #}
-      <div class="theme-pick" role="group" aria-labeledby="tiles-pick-label">
+      <div class="theme-pick" role="group" aria-labelledby="tiles-pick-label">
         <span id="tiles-pick-label">{% trans %}Photo tiles{% endtrans %}</span>
         <button type="button" data-look="tiles" data-look-value="" aria-pressed="false" title="{{ _('Every photo in a square, cropped around the faces in it') }}">{% trans %}Squares{% endtrans %}</button>
         <button type="button" data-look="tiles" data-look-value="whole" aria-pressed="false" title="{{ _('Every photo in its own shape, in rows') }}">{% trans %}Whole photos{% endtrans %}</button>
@@ -117,7 +117,7 @@
       {#- once a translation is installed (i18n.py): the pages' language in this browser, kept in a cookie
           (routes/language.py); Automatic is the first the browser asks for that is here #}
       {%- set picked_language = request.cookies.get("lang", "") if request is defined else "" %}
-      <div class="theme-pick" role="group" aria-labeledby="language-pick-label">
+      <div class="theme-pick" role="group" aria-labelledby="language-pick-label">
         <span id="language-pick-label">{% trans %}Language{% endtrans %}</span>
         <button type="button" data-api="/api/language" data-body='{"lang": ""}' aria-pressed="{{ 'false' if picked_language else 'true' }}" title="{{ _('As this browser asks for') }}">{% trans %}Automatic{% endtrans %}</button>
         {%- for code in languages() %}

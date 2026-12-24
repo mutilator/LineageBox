@@ -2,13 +2,16 @@
 import json
 import math
 import sqlite3
+import zlib
 from collections import Counter, defaultdict
 
 import numpy as np
+from scipy.sparse import coo_matrix, csr_matrix
+from scipy.sparse.csgraph import connected_components
 from sklearn.cluster import HDBSCAN
 from sklearn.decomposition import PCA
 
-from lineagebox import errors, events, face_ages, family, search, settings, tours
+from lineagebox import clock, errors, events, face_ages, family, search, settings, tours
 from lineagebox.catalog import VISIBLE
 from lineagebox.faces import MIN_QUALITY, usable_faces_sql
 from lineagebox.folders import FolderIndex
@@ -116,7 +119,9 @@ def cluster(con: sqlite3.Connection) -> tuple[int, int]:
             # groups, and 3.7% unreduced) and ran 7x faster than the full 512 dimensions.
             X = PCA(n_components=128, random_state=0).fit_transform(X)
             X /= np.linalg.norm(X, axis=1, keepdims=True)
-        labels = HDBSCAN(min_cluster_size=4, min_samples=2, copy=True).fit_predict(X)
+        # as HDBSCAN(min_cluster_size=4, min_samples=2) groups the faces themselves, from links worked out here
+        labels = HDBSCAN(min_cluster_size=4, min_samples=1, metric="precomputed", copy=True).fit_predict(
+            _closest_links(X))
     if len(rows) >= 2:
         labels = _small_groups(rows, labels)
     # Written only once the (minute-long) clustering is done, so the database is not locked meanwhile. A face named
@@ -127,6 +132,76 @@ def cluster(con: sqlite3.Connection) -> tuple[int, int]:
     con.commit()
     clustered = int((labels >= 0).sum())
     return len(set(labels[labels >= 0].tolist())), clustered
+
+
+# The faces most like each one, kept while they are linked (_closest_links), and how many faces are compared with all
+# the others at a time: 45,000 faces then take about 150 MB
+LINK_NEAR = 16
+LINK_ROWS = 256
+
+
+def _closest_links(X: np.ndarray) -> csr_matrix:
+    """The links HDBSCAN groups faces by: of all the ways to join every face to the others, the one with the shortest
+    distances in all (their minimum spanning tree), as a sparse table of distances. HDBSCAN given these makes the very
+    groups it makes from the faces: with min_samples=2 how close two faces count as is their distance, and it goes by
+    nothing but this tree. It works the tree out itself one face at a time, comparing it with all the others, which
+    for 12,000 faces took 24 s and for 20,000 four minutes on a fast PC; here faces are compared hundreds at a time,
+    as numpy is quick at: 1 s and 3 s, and 17 s for 45,000.
+
+    X: the faces, a row of length 1 each. Every group of linked faces (at first each face alone) is linked to the face
+    outside it that is most like one of its own, until all are one (Boruvka's way), but for the largest group, which
+    the others are linked to: looking for its own closest would take the longest."""
+    n = len(X)
+    kept = min(LINK_NEAR, n - 1)
+    group = np.arange(n)
+    near, alike = np.empty((n, kept), dtype=np.int64), np.empty((n, kept), dtype=np.float32)
+
+    def look(faces: np.ndarray) -> None:
+        """The faces outside its group most like each of these, the most alike first."""
+        for start in range(0, len(faces), LINK_ROWS):
+            some = faces[start:start + LINK_ROWS]
+            sims = X[some] @ X.T
+            sims[group[some][:, None] == group[None, :]] = -np.inf
+            top = np.argpartition(sims, n - kept, axis=1)[:, n - kept:]
+            score = np.take_along_axis(sims, top, axis=1)
+            order = np.argsort(-score, axis=1)
+            near[some] = np.take_along_axis(top, order, axis=1)
+            alike[some] = np.take_along_axis(score, order, axis=1)
+
+    def closest() -> tuple[np.ndarray, np.ndarray]:
+        """Each face's closest one outside its group, of those kept, and how alike (-inf: all kept are inside)."""
+        outside = group[near] != group[:, None]
+        first = outside.argmax(axis=1)
+        rows = np.arange(n)
+        return near[rows, first], np.where(outside.any(axis=1), alike[rows, first], -np.inf)
+
+    look(np.arange(n))
+    links = np.zeros((0, 2), dtype=np.int64)
+    scores = np.zeros(0, dtype=np.float32)
+    count = n
+    while count > 1:
+        largest = np.bincount(group).argmax()
+        to, score = closest()
+        best = np.full(count, -np.inf)
+        np.maximum.at(best, group, score)
+        # those whose kept faces are all in their own group now, unless even the last of them was less alike than what
+        # their group has found: nothing beyond it can be its closest
+        again = np.nonzero((score == -np.inf) & (alike[:, -1] > best[group]) & (group != largest))[0]
+        if len(again):
+            look(again)
+            to, score = closest()
+        order = np.lexsort((-score, group))
+        lead = order[np.r_[True, np.diff(group[order]) > 0]]  # each group's most alike
+        lead = lead[group[lead] != largest]
+        links = np.concatenate([links, np.stack([lead, to[lead]], axis=1)])
+        scores = np.concatenate([scores, score[lead]])
+        count, group = connected_components(coo_matrix((np.ones(len(links)), links.T), shape=(n, n)), directed=False)
+    # two groups that chose each other have one link, not two
+    links, once = np.unique(np.sort(links, axis=1), axis=0, return_index=True)
+    # never 0, which a sparse table takes for no link: the same picture twice
+    distance = np.sqrt(np.maximum(2 - 2 * scores[once].astype(np.float64), 1e-12))
+    a, b = links.T
+    return coo_matrix((np.r_[distance, distance], (np.r_[a, b], np.r_[b, a])), shape=(n, n)).tocsr()
 
 
 # Groups of 2 or 3: HDBSCAN groups 4 faces or more (smaller made it split people's groups up: at 2, 1,649 groups of
@@ -242,6 +317,7 @@ def name_as(con: sqlite3.Connection, face_ids: list[int], pid: int, by: int | No
     ids = json.dumps(face_ids)
     renamed = [r[0] for r in con.execute("""SELECT id FROM face WHERE id IN (SELECT value FROM json_each(?))
                                             AND person_id IS NOT ?""", (ids, pid))]
+    wrong = _named_in_videos(con, renamed)
     con.execute("""INSERT OR IGNORE INTO face_not_person(face_id, person_id)
                    SELECT id, person_id FROM face WHERE id IN (SELECT value FROM json_each(?))
                      AND person_id IS NOT NULL AND person_id != ?""", (ids, pid))
@@ -249,6 +325,7 @@ def name_as(con: sqlite3.Connection, face_ids: list[int], pid: int, by: int | No
                 (ids, pid))
     con.executemany(f"UPDATE face SET {_BY_HAND} WHERE id = ?", ((pid, by, f) for f in face_ids))
     _reindex_faces(con, renamed)  # only photos whose names changed: the search doesn't tell by hand from recognized
+    _take_back_in_videos(con, wrong)
     name_in_videos(con, _videos_of(con, renamed))
     return pid
 
@@ -276,6 +353,14 @@ def suggest_name(folders: FolderIndex, image_ids: list[int], taken: set[str]) ->
     return None
 
 
+def names_given(con: sqlite3.Connection) -> set[str]:
+    """The names, in small letters, of everyone in a photo: the ones suggest_name leaves out."""
+    # made small here: SQLite's lower() knows only A to Z, and Élodie would be suggested for a stranger
+    return {name.lower() for (name,) in con.execute("""SELECT name FROM person WHERE id IN
+                                                       (SELECT person_id FROM face UNION SELECT person_id FROM image_person)
+                                                    """)}
+
+
 def rename(con: sqlite3.Connection, pid: int, new_name: str, merge_same: bool = True) -> int:
     """Rename a person. With merge_same, when one other person already has the name, they are the same person typed
     twice ("jak" and "Jake") and are merged. Family members' renames never merge: they don't see everyone, and two
@@ -289,7 +374,7 @@ def rename(con: sqlite3.Connection, pid: int, new_name: str, merge_same: bool = 
     con.execute("UPDATE person SET name = ?, given_name = ?, surname = ?, names_checked = 0 WHERE id = ?",
                 (new_name, given, surname, pid))  # kept in place, so tours still find them
     _reindex_faces(con, [r[0] for r in con.execute("SELECT id FROM face WHERE person_id = ?", (pid,))])
-    _reindex_images(con, _added_to(con, pid))  # and photos they were added to by hand, found by the name too
+    _reindex_images(con, _linked_to(con, pid))  # and photos and papers they were linked to, found by the name too
     return pid
 
 
@@ -309,7 +394,7 @@ def merge(con: sqlite3.Connection, pid: int, into: int) -> int:
     if pid == into:
         return into
     moved = [r[0] for r in con.execute("SELECT id FROM face WHERE person_id = ?", (pid,))]
-    added = _added_to(con, pid)  # photos pid was added to by hand: found by the name kept, after
+    added = _linked_to(con, pid)  # photos pid was added to by hand, and pid's papers: found by the name kept, after
     con.execute("UPDATE face SET person_id = ? WHERE person_id = ?", (into, pid))
     con.execute("""UPDATE person SET sex = coalesce(sex, (SELECT sex FROM person WHERE id = :old)),
                                      notes = coalesce(notes, (SELECT notes FROM person WHERE id = :old)),
@@ -345,7 +430,7 @@ def merge(con: sqlite3.Connection, pid: int, into: int) -> int:
 def _carry_papers(con: sqlite3.Connection, pid: int, into: int) -> None:
     """The papers pid is linked to go to into (paper_person; deleting pid would drop them). A paper both are linked to
     keeps into's link, with the pages each is on; a person's word (user) beats the AI's guess, and a "not them" for
-    into gives way to pid's link by hand."""
+    into gives way only to pid's link by hand. A "not them" for pid says nothing of into."""
     rank = {"user": 3, "auto": 2, "suggested": 1, "not": 0}
     for r in con.execute("SELECT * FROM paper_person WHERE person_id = ?", (pid,)).fetchall():
         have = con.execute("SELECT * FROM paper_person WHERE paper_id = ? AND person_id = ?",
@@ -356,6 +441,8 @@ def _carry_papers(con: sqlite3.Connection, pid: int, into: int) -> None:
             continue
         pages = sorted({*_page_numbers(have["pages"]), *_page_numbers(r["pages"])}) if have["pages"] and r["pages"]             else None if not (have["pages"] or r["pages"]) else _page_numbers(have["pages"] or r["pages"])
         better = r if rank.get(r["state"], 0) > rank.get(have["state"], 0) else have
+        if have["state"] == "not" and r["state"] != "user":
+            better = have
         con.execute("""UPDATE paper_person SET state = ?, role = ?, pages = ?, name = coalesce(name, ?)
                        WHERE paper_id = ? AND person_id = ?""",
                     (better["state"], better["role"], json.dumps(pages) if pages else None, r["name"],
@@ -511,11 +598,13 @@ def unnamed_faces(con: sqlite3.Connection, image_id: int) -> list[int]:
 def not_them(con: sqlite3.Connection, face_ids: list[int]) -> None:
     """Faces named as the wrong person: their name comes off and it is noted they are not that person, so they are
     neither suggested nor recognized as them again, and stay on their photo to be named as whoever they are."""
+    wrong = _named_in_videos(con, face_ids)
     con.execute("""INSERT OR IGNORE INTO face_not_person(face_id, person_id)
                    SELECT id, person_id FROM face WHERE id IN (SELECT value FROM json_each(?)) AND person_id IS NOT NULL""",
                 (json.dumps(face_ids),))
     con.executemany(f"UPDATE face SET {_UNNAMED} WHERE id = ?", ((None, f) for f in face_ids))
     _reindex_faces(con, face_ids)
+    _take_back_in_videos(con, wrong)
 
 
 def least_typical_first(con: sqlite3.Connection, pid: int) -> list[sqlite3.Row]:
@@ -551,25 +640,30 @@ _TEACHING = """(SELECT * FROM (SELECT face.*, row_number() OVER (PARTITION BY pe
 # when read, people, embeddings, each person's rows). A photo's page asks who its faces look like, and reading every face named
 # by hand again for it took most of its time on a big library; kept while none of them changes (~2 KB a face).
 _HAND_NAMED: dict[str, tuple] = {}
+COMPARED = 256  # faces compared with all of those at a time (_person_scores)
 
 
-def _hand_named_faces(con: sqlite3.Connection) -> tuple[list[int], np.ndarray, list[np.ndarray]]:
-    """(the people named by hand, their faces' embeddings, the rows of each person's), read again only when the faces
-    named by hand changed (by face_assigned, the index alone). A member's connection sees only their part of the
-    faces: theirs is read each time, never kept."""
-    limited = con.execute("SELECT 1 FROM temp.sqlite_master WHERE name = 'face'").fetchone() is not None
+def _limited(con: sqlite3.Connection) -> bool:
+    """Whether this is a member's connection, on which only their part of the faces is there to read."""
+    return con.execute("SELECT 1 FROM temp.sqlite_master WHERE name = 'face'").fetchone() is not None
+
+
+def _hand_named_faces(con: sqlite3.Connection) -> tuple[list[int], np.ndarray, list[slice]]:
+    """(the people named by hand, their faces' embeddings, the rows of each person's, which are side by side), read
+    again only when the faces named by hand changed (by face_assigned, the index alone). A member's connection sees
+    only their part of the faces: theirs is read each time, never kept."""
+    limited = _limited(con)
     if not limited:
         mark = tuple(con.execute("""SELECT count(*), coalesce(max(id), 0), total(person_id), total(id * person_id)
                                     FROM face WHERE assigned_by = 'user'""").fetchone())
         where = next((r[2] for r in con.execute("PRAGMA database_list") if r[1] == "main"), "")
         if (kept := _HAND_NAMED.get(where)) is not None and kept[0] == mark:
             return kept[1:]
-    known = con.execute(f"SELECT person_id, embedding FROM {_TEACHING}").fetchall()
-    people = sorted({r["person_id"] for r in known})
-    column = {p: n for n, p in enumerate(people)}
-    owner = np.array([column[r["person_id"]] for r in known], dtype=int)
-    found = (people, _embeddings(known) if known else np.zeros((0, 0), np.float32),
-             [np.nonzero(owner == n)[0] for n in range(len(people))])
+    known = con.execute(f"SELECT person_id, embedding FROM {_TEACHING} ORDER BY person_id").fetchall()
+    of = Counter(r["person_id"] for r in known)
+    ends = np.cumsum([of[p] for p in sorted(of)])
+    found = (sorted(of), _embeddings(known) if known else np.zeros((0, 0), np.float32),
+             [slice(int(end) - of[p], int(end)) for p, end in zip(sorted(of), ends)])
     if not limited:
         _HAND_NAMED[where] = (mark, *found)
     return found
@@ -584,20 +678,37 @@ def _person_scores(con: sqlite3.Connection, faces: list[sqlite3.Row]) -> tuple[l
     if not people or not faces:
         return people, scores
     U = _embeddings(faces)
-    for start in range(0, len(U), 4096):
-        sims = U[start:start + 4096] @ K.T
+    for start in range(0, len(U), COMPARED):
+        sims = K @ U[start:start + COMPARED].T
+        each = np.arange(sims.shape[1])
         for p, rows in enumerate(theirs):
-            s = sims[:, rows]
-            k = min(TOP_K, s.shape[1])
-            scores[start:start + 4096, p] = np.sort(s, axis=1)[:, -k:].mean(axis=1)
+            s, total = sims[rows], np.zeros(sims.shape[1], dtype=np.float32)
+            k = min(TOP_K, len(s))
+            for _ in range(k):  # the best, then the best but that one...: a quarter of the time sorting them all took
+                closest = s.argmax(axis=0)
+                total += s[closest, each]
+                s[closest, each] = -np.inf
+            scores[start:start + COMPARED, p] = total / k
     return people, scores
 
 
-def _named_in(con: sqlite3.Connection) -> defaultdict[int, set[int]]:
-    """image id -> the people named there by face (by hand or recognized)."""
-    out = defaultdict(set)
-    for image_id, pid in con.execute("SELECT image_id, person_id FROM face WHERE person_id IS NOT NULL"):
-        out[image_id].add(pid)
+NAMED_IN_FEW = 1000  # photos asked about one by one (_named_in)
+
+
+def _named_in(con: sqlite3.Connection, image_ids=None) -> defaultdict[int, set[int]]:
+    """image id -> the people named there by face (by hand or recognized): in every photo, or in these."""
+    out, only = defaultdict(set), None if image_ids is None else set(image_ids)
+    if only is not None and len(only) <= NAMED_IN_FEW:
+        for image_id, pid in con.execute("""SELECT image_id, person_id FROM face WHERE person_id IS NOT NULL
+                                            AND image_id IN (SELECT value FROM json_each(?))""",
+                                         (json.dumps(sorted(only)),)):
+            out[image_id].add(pid)
+        return out
+    # many: from two indexes, without the faces themselves, whose embeddings are hundreds of megabytes to read
+    named = dict(con.execute("SELECT id, person_id FROM face WHERE person_id IS NOT NULL").fetchall())
+    for image_id, face_id in con.execute("SELECT image_id, id FROM face"):
+        if face_id in named and (only is None or image_id in only):
+            out[image_id].add(named[face_id])
     return out
 
 
@@ -627,7 +738,8 @@ def identify(con: sqlite3.Connection, face_ids: list[int] | None = None) -> int:
     margin = best_score - (scores[rows, second] if second is not None else -1.0)
     # one person appears at most once per photo, including people already named there; and never as someone the face
     # was said not to be
-    taken, not_them, births = _named_in(con), _not_them(con), face_ages.births(con)
+    taken = _named_in(con, None if face_ids is None else [r["image_id"] for r in unknown])
+    not_them, births = _not_them(con), face_ages.earliest_births(con)
     labeled = []
     for i in np.argsort(-best_score):
         if best_score[i] < AUTO_SIMILARITY or margin[i] < AUTO_MARGIN:
@@ -637,10 +749,50 @@ def identify(con: sqlite3.Connection, face_ids: list[int] | None = None) -> int:
             continue
         taken[r["image_id"]].add(pid)
         labeled.append((pid, float(best_score[i]), float(margin[i]), r["id"]))
-    con.executemany("""UPDATE face SET person_id = ?, assigned_by = 'auto', assign_score = ?, assign_lead = ?,
-                       cluster_id = NULL WHERE id = ?""", labeled)
-    _reindex_faces(con, [f for *_, f in labeled])
-    return len(labeled) + name_in_videos(con, _videos_of(con, face_ids) if face_ids is not None else None)
+    return (len(_recognized(con, labeled))
+            + name_in_videos(con, _videos_of(con, face_ids) if face_ids is not None else None))
+
+
+def _recognized(con: sqlite3.Connection, found: list[tuple[int, float, float | None, int]]) -> list[int]:
+    """Name faces recognized as someone: (person, score, lead over the next likeliest or None, face). Working out who
+    they are takes a minute or more on a big library, and what people said meanwhile stands: a face named or set aside
+    since, one said not to be them and one beside a face now named as them keep that, and nobody merged or removed
+    since is named. Returns the faces named."""
+    named = [f for pid, score, lead, f in found if con.execute("""
+        UPDATE face SET person_id = :p, assigned_by = 'auto', assign_score = :score, assign_lead = :lead, cluster_id = NULL
+        WHERE id = :f AND person_id IS NULL AND assigned_by IS NULL
+          AND EXISTS (SELECT 1 FROM person WHERE id = :p)
+          AND NOT EXISTS (SELECT 1 FROM face_not_person WHERE face_id = :f AND person_id = :p)
+          AND NOT EXISTS (SELECT 1 FROM face n WHERE n.image_id = face.image_id AND n.frame IS face.frame
+                          AND n.person_id = :p)""", {"p": pid, "score": score, "lead": lead, "f": f}).rowcount]
+    _reindex_faces(con, named)
+    return named
+
+
+FIND_MORE_KEY = "find_more"  # settings: when someone asked for more photos of the people named (People), until it is done
+
+
+def ask_find_more(con: sqlite3.Connection) -> None:
+    """Have the worker look for more photos of the people named, and group the faces left, right away (find_more)."""
+    settings.put(con, FIND_MORE_KEY, clock.now())
+    settings.put(con, "run_requested", clock.now())
+
+
+def finding_more(con: sqlite3.Connection) -> bool:
+    """Whether that was asked for and isn't done yet."""
+    return settings.get(con, FIND_MORE_KEY) is not None
+
+
+def find_more(con: sqlite3.Connection) -> tuple[int, int]:
+    """The faces that clearly match someone named are recognized, and those left are grouped again: the worker's, as
+    asked on People (ask_find_more). On a big library it takes a minute or more, and in the web app it would keep
+    everyone's pages waiting. Returns (faces recognized, unnamed groups)."""
+    asked = settings.get(con, FIND_MORE_KEY)
+    done = identify(con), cluster(con)[0]
+    if settings.get(con, FIND_MORE_KEY) == asked:  # not asked again meanwhile, with more people named
+        settings.forget(con, FIND_MORE_KEY)
+        con.commit()
+    return done
 
 
 def name_in_videos(con: sqlite3.Connection, video_ids: list[int] | None = None) -> int:
@@ -648,7 +800,7 @@ def name_in_videos(con: sqlite3.Connection, video_ids: list[int] | None = None) 
     (IN_VIDEO_SIMILARITY). Returns how many were named."""
     if video_ids is not None and not video_ids:
         return 0
-    not_them, births, labeled = _not_them(con), face_ages.births(con), []
+    not_them, births, labeled = _not_them(con), face_ages.earliest_births(con), []
     for faces in _video_faces(con, video_ids).values():
         found = [(f, hit) for f in faces
                  if f["person_id"] is None and (hit := _in_video(faces, f, not_them, IN_VIDEO_SIMILARITY))]
@@ -656,11 +808,36 @@ def name_in_videos(con: sqlite3.Connection, video_ids: list[int] | None = None) 
         for f, (pid, score) in sorted(found, key=lambda x: -x[1][1]):
             if pid not in on_frame[f["frame"]] and not _before_birth(f, births.get(pid)):
                 on_frame[f["frame"]].add(pid)
-                labeled.append((pid, score, f["id"]))
-    con.executemany("""UPDATE face SET person_id = ?, assigned_by = 'auto', assign_score = ?, cluster_id = NULL
-                       WHERE id = ? AND person_id IS NULL AND assigned_by IS NULL""", labeled)
-    _reindex_faces(con, [f for _, _, f in labeled])
-    return len(labeled)
+                labeled.append((pid, score, None, f["id"]))  # its lead: measure_recognized
+    return len(_recognized(con, labeled))
+
+
+def _named_in_videos(con: sqlite3.Connection, face_ids: list[int]) -> list[tuple[int, int]]:
+    """(video, person named) of those of these faces that are on videos and named: asked before the name changes, for
+    _take_back_in_videos after."""
+    return [tuple(r) for r in con.execute("""SELECT DISTINCT image_id, person_id FROM face WHERE frame IS NOT NULL
+                                             AND person_id IS NOT NULL AND id IN (SELECT value FROM json_each(?))""",
+                                          (json.dumps(face_ids),))]
+
+
+def _take_back_in_videos(con: sqlite3.Connection, wrong: list[tuple[int, int]]) -> None:
+    """A name put right on a face of a video, or taken off it, is put right on the video's other faces that took it
+    from that one (name_in_videos): wrong is each (video, person it wasn't). Only names recognized: one given by hand
+    stays, and so does one recognized that is like a face still named as them by hand there. Those that lose it are
+    looked at again, for whoever they clearly are now: that may be the same person, by their other photos."""
+    freed = []
+    for video, pid in wrong:
+        faces = con.execute("""SELECT id, assigned_by, embedding FROM face WHERE image_id = ? AND person_id = ?
+                               AND assigned_by IN ('user', 'auto')""", (video, pid)).fetchall()
+        by_hand = [np.frombuffer(f["embedding"], np.float32) for f in faces if f["assigned_by"] == "user"]
+        for f in faces:
+            e = np.frombuffer(f["embedding"], np.float32)
+            if f["assigned_by"] == "auto" and max((float(e @ h) for h in by_hand), default=-1.0) < IN_VIDEO_SIMILARITY:
+                freed.append(f["id"])
+    if freed:
+        con.executemany(f"UPDATE face SET {_UNNAMED} WHERE id = ? AND assigned_by = 'auto'", ((None, f) for f in freed))
+        _reindex_faces(con, freed)
+        identify(con, freed)
 
 
 def measure_recognized(con: sqlite3.Connection) -> int:
@@ -679,7 +856,7 @@ def measure_recognized(con: sqlite3.Connection) -> int:
                            FROM face f JOIN image i ON i.id = f.image_id WHERE f.assigned_by = 'auto'""").fetchall()
     who, scores = _person_scores(con, faces)
     column = {p: n for n, p in enumerate(who)}
-    named_in, not_them, births = _named_in(con), _not_them(con), face_ages.births(con)
+    named_in, not_them, births = _named_in(con), _not_them(con), face_ages.earliest_births(con)
     out = []
     for f, s in zip(faces, scores):
         own = column.get(f["person_id"])
@@ -819,7 +996,7 @@ def to_finish(con: sqlite3.Connection, offset: int = 0, limit: int = 25) -> tupl
                                 AND f.assigned_by IS NULL AND {usable_faces_sql()} ORDER BY f.frame, f.x1""",
                           (ids,)).fetchall()
     guess = {f["id"]: pid for (_, pid), (_, f, _) in
-             _likeliest(con, [f for f in unnamed if f["frame"] is None], _named_in(con)).items()}
+             _likeliest(con, [f for f in unnamed if f["frame"] is None], _named_in(con, named)).items()}
     videos, not_them = _video_faces(con, [r["id"] for r in shown if r["media"] == "video"]), _not_them(con)
     for f in unnamed:
         if f["frame"] is not None and (found := _in_video(videos.get(f["image_id"], []), f, not_them,
@@ -845,25 +1022,146 @@ def beside_named(con: sqlite3.Connection) -> int:
     return con.execute(sql).fetchone()[0]
 
 
-def together(con: sqlite3.Connection) -> list[dict]:
-    """Unnamed faces in photos where someone is already named, by who they most likely are (see _likeliest). Each
-    group has the person, their faces (the likeliest first) and who else is in those photos as (person id, photos), the
-    largest group first. On a member's connection, only people they see are in it, in the groups and beside them."""
+# Who the unnamed faces beside people named most likely are, kept in the settings: comparing each of them with every face
+# named by hand takes seconds on a big library (3 s on a fast PC for 16,000 with 27,000), and People → Name faces and
+# Cleanup → Confirm faces would have someone wait for it. {"mark": what it goes by, as it was (_beside_mark), "faces":
+# [[face, person, score, lead over the next likeliest], ...], "waiting": every unnamed face then (_waiting), "said":
+# [[face, person it isn't], ...]}. The worker keeps it up on every pass (keep_beside).
+BESIDE_KEY = "faces_beside"
+# Faces to name times faces named by hand compared while someone waits when what is kept is behind: a tenth of a second
+# on a PC, a second or so on a small router
+BESIDE_AT_ONCE = 4_000_000
+
+
+def _beside_mark(con: sqlite3.Connection) -> list:
+    """What likely_beside goes by, in a few numbers: the faces named, set aside and waiting and what they were said not
+    to be (the indexes alone), when people were born, and which photos there are to see, with their dates (one shown
+    again, or whose date was put right)."""
+    faces = con.execute("""SELECT coalesce(assigned_by, ''), count(*), total(id), total(person_id), total(id * person_id)
+                           FROM face GROUP BY assigned_by ORDER BY 1""").fetchall()
+    said = con.execute("SELECT count(*), total(face_id), total(face_id * person_id) FROM face_not_person").fetchone()
+    births = zlib.crc32(json.dumps(sorted(face_ages.earliest_births(con).items())).encode())
+    photos = con.execute(f"""SELECT i.id || coalesce(i.taken_at_source, '') || coalesce(
+                                    CASE i.taken_at_source WHEN 'user' THEN i.date_to ELSE i.taken_at END, '')
+                             FROM image i WHERE {VISIBLE} ORDER BY i.id""")
+    return [[*map(list, faces)], list(said), births, zlib.crc32("\n".join(r[0] for r in photos).encode())]
+
+
+def _waiting(con: sqlite3.Connection) -> list[int]:
+    """Every face nobody has named or set aside, whatever photo it is in (the index alone)."""
+    return [i for (i,) in con.execute("SELECT id FROM main.face WHERE person_id IS NULL AND assigned_by IS NULL")]
+
+
+def _said_not(con: sqlite3.Connection) -> set[tuple[int, int]]:
+    """Every (face, person) where someone said the face isn't them."""
+    return set(map(tuple, con.execute("SELECT face_id, person_id FROM main.face_not_person")))
+
+
+def likely_beside(con: sqlite3.Connection, only=None) -> list[list]:
+    """Who the unnamed faces (every one, or only these) in photos where someone is named most likely are (_likeliest),
+    as [face, person, score, lead]: worked out against everyone, on a connection that sees everyone."""
+    these = "AND f.id IN (SELECT value FROM json_each(:only))" if only is not None else ""
     faces = con.execute(f"""SELECT f.id, f.image_id, f.embedding, i.taken_at, i.taken_at_source, i.date_to FROM face f
-                            JOIN image i ON i.id = f.image_id WHERE {_BESIDE_NAMED}""").fetchall()
-    named_in = _named_in(con)
-    shown = {pid for (pid,) in con.execute("SELECT id FROM person")}
-    groups = {}
-    for (image_id, pid), (score, f, lead) in _likeliest(con, faces, named_in).items():
-        if pid not in shown:
+                            JOIN image i ON i.id = f.image_id WHERE {_BESIDE_NAMED} {these}""",
+                        {"only": json.dumps(list(only or []))}).fetchall()
+    named_in = _named_in(con, None if only is None else [f["image_id"] for f in faces])
+    return [[f["id"], pid, round(score, 4), round(lead, 4)]
+            for (_, pid), (score, f, lead) in _likeliest(con, faces, named_in).items()]
+
+
+def keep_beside(con: sqlite3.Connection) -> list[list]:
+    """likely_beside, worked out again when what it goes by changed, and kept (BESIDE_KEY)."""
+    mark, kept = _beside_mark(con), settings.get(con, BESIDE_KEY)
+    if kept is not None and kept["mark"] == mark:
+        return kept["faces"]
+    waiting, said, faces = _waiting(con), _said_not(con), likely_beside(con)
+    settings.put(con, BESIDE_KEY, {"mark": mark, "faces": faces, "waiting": waiting, "said": sorted(said)})
+    return faces
+
+
+def kept_beside(con: sqlite3.Connection) -> tuple[list[list], bool]:
+    """(likely_beside as last kept, whether it is still what it would be), for someone waiting: worked out now only
+    when that takes a moment (BESIDE_AT_ONCE), or when it never was. Else only for the faces that wait now and didn't
+    then, or were said not to be someone and aren't any more, if they are few: an answer undone, which whoever undid
+    it looks for next, or a face found since."""
+    kept, mark = settings.get(con, BESIDE_KEY), _beside_mark(con)
+    if kept is not None and kept["mark"] == mark:
+        return kept["faces"], True
+    if kept is not None:
+        count = {by: n for by, n, *_ in mark[0]}
+        by_hand = count.get("user", 0)
+        if count.get("", 0) * by_hand > BESIDE_AT_ONCE:
+            since = set(_waiting(con)).difference(kept["waiting"])
+            since |= {face for face, _ in set(map(tuple, kept["said"])) - _said_not(con)}
+            few = since and len(since) * by_hand <= BESIDE_AT_ONCE
+            return kept["faces"] + (likely_beside(con, since) if few else []), False
+    return keep_beside(con), True
+
+
+def together(con: sqlite3.Connection, likely: list[list] | None = None) -> list[dict]:
+    """Unnamed faces in photos where someone is already named, by who they most likely are. Each group has the person,
+    their faces (the likeliest first) and who else is in those photos as (person id, photos), the largest group first.
+    On a member's connection, only photos and people they see are in it. likely: likely_beside as it was a while ago
+    (kept_beside), else worked out now; what no longer holds is left out of it: a face named or set aside since, one
+    said not to be them, a photo where they are named since or that is from before they were born. Of two faces of one
+    photo that may be them, only the likelier is in it (nobody is in a photo twice)."""
+    found = {face: (pid, score, lead) for face, pid, score, lead in (likely_beside(con) if likely is None else likely)}
+    ids = json.dumps(list(found))
+    faces = con.execute(f"""SELECT f.id, f.image_id, i.taken_at, i.taken_at_source, i.date_to FROM face f
+                            JOIN image i ON i.id = f.image_id WHERE f.id IN (SELECT value FROM json_each(?))
+                            AND f.person_id IS NULL AND f.assigned_by IS NULL AND {VISIBLE}""", (ids,)).fetchall()
+    named_in = _named_in(con, [f["image_id"] for f in faces])
+    not_them = set(map(tuple, con.execute("""SELECT face_id, person_id FROM face_not_person
+                                             WHERE face_id IN (SELECT value FROM json_each(?))""", (ids,))))
+    shown, births = {pid for (pid,) in con.execute("SELECT id FROM person")}, face_ages.earliest_births(con)
+    groups, there = {}, set()
+    for f in sorted(faces, key=lambda f: -found[f["id"]][1]):
+        pid, score, lead = found[f["id"]]
+        beside = named_in[f["image_id"]]
+        if (pid not in shown or not beside or pid in beside or (f["id"], pid) in not_them
+                or (f["image_id"], pid) in there or _before_birth(f, births.get(pid))):
             continue
+        there.add((f["image_id"], pid))
         g = groups.setdefault(pid, {"person_id": pid, "faces": [], "seen_with": Counter()})
-        g["faces"].append({"id": f["id"], "image_id": image_id, "score": score, "sure": how_sure(score, lead)})
-        g["seen_with"].update(named_in[image_id] & shown)
+        g["faces"].append({"id": f["id"], "image_id": f["image_id"], "score": score, "sure": how_sure(score, lead)})
+        g["seen_with"].update(beside & shown)
     for g in groups.values():
-        g["faces"].sort(key=lambda f: -f["score"])
+        g["faces"].sort(key=lambda f: (-f["score"], f["id"]))
         g["seen_with"] = g["seen_with"].most_common()
     return sorted(groups.values(), key=lambda g: (-len(g["faces"]), g["person_id"]))
+
+
+_PEOPLE = 10 ** 8  # more than there are: a face and its person as one number (names_given_now)
+
+
+def names_given_now(con: sqlite3.Connection) -> np.ndarray:
+    """Each named face with its person, as one number: what still_together tells the names given since by. It is read
+    for every card of Name faces, so from the index alone, and of every face, whoever is looking."""
+    return np.fromiter((n for (n,) in con.execute(f"""SELECT id * {_PEOPLE} + person_id FROM main.face
+                                                      WHERE person_id IS NOT NULL""")), dtype=np.int64)
+
+
+def still_together(con: sqlite3.Connection, groups: list[dict], names: np.ndarray) -> list[dict]:
+    """together()'s groups as they were a while ago, without what was answered since: faces named or set aside, those
+    said not to be them, and those in a photo where they were named since (names: names_given_now at the time), or of
+    someone who is gone; and, on a member's connection, without photos and people they no longer see. A tenth of what
+    working them out again takes."""
+    waiting, shown = set(_waiting(con)), {pid for (pid,) in con.execute("SELECT id FROM person")}
+    if _limited(con):
+        waiting &= {i for (i,) in con.execute("SELECT id FROM face WHERE id IN (SELECT value FROM json_each(?))",
+                                              (json.dumps([f["id"] for g in groups for f in g["faces"]]),))}
+    not_them = _said_not(con)
+    since = (np.setdiff1d(names_given_now(con), names, assume_unique=True) // _PEOPLE).tolist()
+    named = set(map(tuple, con.execute("""SELECT image_id, person_id FROM main.face
+                                          WHERE id IN (SELECT value FROM json_each(?))""", (json.dumps(since),))))
+    out = []
+    for g in groups:
+        pid = g["person_id"]
+        faces = [f for f in g["faces"] if f["id"] in waiting and (f["id"], pid) not in not_them
+                 and (f["image_id"], pid) not in named]
+        if faces and pid in shown:
+            out.append({**g, "faces": faces})
+    return out
 
 
 def suggest_for_photo(con: sqlite3.Connection, image_id: int) -> dict[int, tuple[int, float, float]]:
@@ -876,10 +1174,8 @@ def suggest_for_photo(con: sqlite3.Connection, image_id: int) -> dict[int, tuple
                               AND (f.assigned_by IS NULL OR f.assigned_by = 'rejected')""", (image_id,)).fetchall()
     if not faces:
         return {}
-    named_in = defaultdict(set, {image_id: {pid for (pid,) in con.execute(
-        "SELECT person_id FROM face WHERE image_id = ? AND person_id IS NOT NULL", (image_id,))}})
     return {f["id"]: (pid, score, how_sure(score, lead))
-            for (_, pid), (score, f, lead) in _likeliest(con, faces, named_in).items()}
+            for (_, pid), (score, f, lead) in _likeliest(con, faces, _named_in(con, [image_id])).items()}
 
 
 def _likeliest(con: sqlite3.Connection, faces: list[sqlite3.Row],
@@ -889,7 +1185,7 @@ def _likeliest(con: sqlite3.Connection, faces: list[sqlite3.Row],
     SUGGEST_MARGIN. (photo, person) -> (score, face, its lead over the next); of two faces in one photo, only the
     likelier."""
     people, scores = _person_scores(con, faces)
-    not_them, births = _not_them(con), face_ages.births(con)
+    not_them, births = _not_them(con), face_ages.earliest_births(con)
     likeliest = {}
     for f, s in zip(faces, scores):
         found = []  # the closest two who can be this face
@@ -912,15 +1208,12 @@ def _likeliest(con: sqlite3.Connection, faces: list[sqlite3.Row],
 
 
 def confirm(con: sqlite3.Connection, pid: int, yes: list[int], no: list[int], by: int | None = None) -> int:
-    """Faces suggested as someone (People → Seen together): those ticked are named as them, as if by hand; those
-    unticked are noted as not them, so they are neither suggested nor recognized as them again and stay free to be
-    named as anyone else. Faces named meanwhile keep their name. Returns how many were named."""
-    named = con.executemany(f"UPDATE face SET {_BY_HAND} WHERE id = ? AND person_id IS NULL",
-                            ((pid, by, f) for f in yes)).rowcount
-    con.executemany("INSERT OR IGNORE INTO face_not_person(face_id, person_id) SELECT id, ? FROM face WHERE id = ?",
-                    ((pid, f) for f in no))
-    _reindex_faces(con, yes)
-    return named + name_in_videos(con, _videos_of(con, yes))
+    """Faces suggested as someone (People → Seen together): those ticked are named as them by hand (is_them); those
+    unticked are noted as not them (not_this_person), so they are neither suggested nor recognized as them again and
+    stay free to be named as anyone else. What was said by hand of a face since the page was opened stays. Returns how
+    many are them now."""
+    not_this_person(con, pid, no)
+    return len(is_them(con, pid, yes, by))
 
 
 # ---- one face at a time (People → Name faces, Check faces, a face tapped on its photo) -----------------------------
@@ -947,8 +1240,10 @@ def not_this_person(con: sqlite3.Connection, pid: int, face_ids: list[int]) -> l
                    SELECT id, ? FROM face WHERE id IN (SELECT value FROM json_each(?))""", (pid, ids))
     theirs = [r[0] for r in con.execute("""SELECT id FROM face WHERE id IN (SELECT value FROM json_each(?))
                                            AND person_id = ?""", (ids, pid))]
+    wrong = _named_in_videos(con, theirs)
     con.executemany(f"UPDATE face SET {_UNNAMED} WHERE id = ?", ((None, f) for f in theirs))
     _reindex_faces(con, theirs)
+    _take_back_in_videos(con, wrong)
     return theirs
 
 
@@ -976,7 +1271,7 @@ def looks_more_like(con: sqlite3.Connection, face_id: int) -> tuple[int, float, 
                                                 AND person_id IS NOT NULL
                                               UNION SELECT person_id FROM face_not_person WHERE face_id = ?""",
                                            (f["image_id"], face_id, face_id))}
-    births = face_ages.births(con)
+    births = face_ages.earliest_births(con)
     found = [p for p in np.argsort(-scores[0]) if who[p] not in cannot and not _before_birth(f, births.get(who[p]))][:2]
     if not found or who[found[0]] == f["person_id"] or scores[0][found[0]] < SUGGEST_SIMILARITY:
         return None
@@ -989,10 +1284,12 @@ def recognized_to_check(con: sqlite3.Connection) -> list[tuple[int, int]]:
     """Faces recognized automatically that nobody has said yes or no to, as (face, person), the least sure first
     (how_sure): the likeliest to be wrong, and those that teach recognition the most once confirmed (it learns only
     from faces named by hand). On a member's connection, those in photos they see, of people they see."""
+    # the photos once, not again for each of their faces: a third of the time with 50,000 recognized
+    there = {i for (i,) in con.execute(f"SELECT i.id FROM image i WHERE {VISIBLE}")}
     return [(r[0], r[1]) for r in con.execute(f"""
-        SELECT f.id, f.person_id FROM face f JOIN image i ON i.id = f.image_id
-        WHERE f.assigned_by = 'auto' AND {VISIBLE} AND f.person_id IN (SELECT id FROM person)
-        ORDER BY {_LEAST_SURE_FIRST}""")]
+        SELECT f.id, f.person_id, f.image_id FROM face f
+        WHERE f.assigned_by = 'auto' AND f.person_id IN (SELECT id FROM person)
+        ORDER BY {_LEAST_SURE_FIRST}""") if r[2] in there]
 
 
 def recognized_sure(con: sqlite3.Connection, bar: float) -> dict[int, list[int]]:
@@ -1061,7 +1358,8 @@ def looks_like(con: sqlite3.Connection, cluster_ids) -> dict[int, tuple[int, flo
     if len(people) < 1 or not faces:
         return {}
     column = {p: n for n, p in enumerate(people)}
-    named_in, not_them, births = _named_in(con), _not_them(con), face_ages.births(con)
+    named_in = _named_in(con, [f["image_id"] for f in faces])
+    not_them, births = _not_them(con), face_ages.earliest_births(con)
     able = np.ones(scores.shape, dtype=bool)
     unborn = np.zeros(scores.shape, dtype=bool)
     for n, f in enumerate(faces):
@@ -1111,17 +1409,21 @@ def _reindex_faces(con: sqlite3.Connection, face_ids: list[int]) -> None:
     _reindex_images(con, image_ids)
 
 
-def _added_to(con: sqlite3.Connection, pid: int) -> list[int]:
-    """The photos someone was added to by hand (their face wasn't found): search finds those by their name too."""
-    return [r[0] for r in con.execute("SELECT image_id FROM image_person WHERE person_id = ?", (pid,))]
+def _linked_to(con: sqlite3.Connection, pid: int) -> list[int]:
+    """The photos someone was added to by hand (their face wasn't found), and the historical papers they are linked
+    to: search finds those by their name too."""
+    return [r[0] for r in con.execute("""SELECT image_id FROM image_person WHERE person_id = :pid
+                                         UNION SELECT paper_id FROM paper_person WHERE person_id = :pid
+                                         UNION SELECT c.image_id FROM citation c JOIN document d
+                                           ON d.image_id = c.image_id WHERE c.person_id = :pid""", {"pid": pid})]
 
 
 def _reindex_images(con: sqlite3.Connection, image_ids) -> None:
-    """The search index of photos whose names changed, after committing that change: a few photos per write, so
-    nobody waits on it."""
+    """The search index of photos whose names changed (and their copies), after committing that change: a few photos
+    per write, so nobody waits on it."""
     con.commit()
     folders = FolderIndex(con)
-    for n, image_id in enumerate(image_ids, 1):
+    for n, image_id in enumerate(search.with_copies(con, image_ids), 1):
         search.index_image(con, image_id, folders)
         if n % search.COMMIT_EVERY == 0:
             con.commit()

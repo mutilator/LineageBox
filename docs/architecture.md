@@ -6,7 +6,8 @@ debugging. [Design notes](design-notes.md) explain why it is built this way, wit
 ## The pieces
 
 ```
-        photo folders (local or a network share; read-only except Cleanup, uploads, copies, rotations)
+        photo folders (local or a network share; written only by Cleanup, uploads, copies, rotations,
+        Reorganize folders, XMP sidecars, and names or dates written into files)
                                   │
      ┌────────────────────────────▼─────────────────────────────┐
      │ worker          python -m lineagebox worker                  │──► Ollama        descriptions, folder names
@@ -48,19 +49,28 @@ videos wait for it instead.
 
 1. **scan** (`scan.py`) walks the watched folders and records `folder` and `file` rows. No file contents are read.
    Files that vanish are flagged `missing`, never deleted. A source that is empty or unreadable is treated as offline,
-   and nothing in it is marked missing.
+   and nothing in it is marked missing, unless someone says on the Settings page that they emptied it; nor is anything
+   in a folder that can't be listed. A file whose size or time changed is flagged `changed` and stays the photo it was
+   until ingest has read it again.
 2. **ingest** (`ingest.py`, `media.py`, `video.py`) reads each new file once. It computes the SHA-256 (identical files
-   become one `image`), EXIF, a perceptual hash, a 400 px thumbnail and a 2048 px preview. JPEG, PNG, TIFF (16-bit
-   scans scaled to 8 bits; a file of several pages by its first), HEIC (through pillow-heif) and cameras' raw files
-   (through rawpy) are read; whatever the kind, browsers are shown the JPEG preview and thumbnail. Videos get ffprobe metadata and sampled frames (one
-   every 10 s for the first 20, then one a minute, up to 120), and the clearest frame becomes the preview; after a
-   frame that takes too long (a tape with no index, decoded from its start) the video keeps the frames it has. A sound
-   file (a digitized cassette, a voice memo, a "video" with no picture) is a recording, `image.media = 'audio'`:
-   its preview is a picture of its sound wave, and the faces and describing stages skip it; one tagged as a song
-   from an album is left out as music. Later stages use the previews, never the originals. At the end, a Live
-   Photo's short clip is paired with its still (`live.py`, `image.live_of`), so it shows only through the still.
-   Then **chapters** (`chapters.py`): a video over 10 minutes gets chapters where a recording on the tape starts or
-   the picture changes completely, found from its keyframes, with a frame at each (`video_chapters`).
+   become one `image`), EXIF, a perceptual hash, a 400 px thumbnail and a 2048 px preview (in sRGB, by the file's color
+   profile). JPEG, PNG, TIFF (16-bit scans scaled to 8 bits; a file of several pages by its first), HEIC (through
+   pillow-heif) and cameras' raw files (through rawpy) are read; whatever the kind, browsers are shown the JPEG preview
+   and thumbnail. Videos get ffprobe metadata and sampled frames, and the clearest frame becomes the preview. A longer
+   video gets more frames, spread evenly over it: the count goes up by one every 10 s of the first 200 s and then one
+   a minute, from 3 to 120 (`video.frame_count`, `video.sample_times`). After a frame that takes too long (a tape with
+   no index, decoded from its start) the video keeps the frames it has. A sound file (a digitized cassette, a voice
+   memo, a "video" with no picture) is a recording, `image.media = 'audio'`: its preview is a picture of its sound
+   wave, and the faces and describing stages skip it; one tagged as a song from an album is left out as music. A changed
+   file with the same picture (written into, turned, brighter, smaller) keeps its photo's row, with everything people
+   gave it, and its faces turned along; with another picture it is a photo of its own, hidden if the old one was. A
+   folder renamed or moved on the share is known by its photos, and takes over what was set for it: its meaning,
+   hiding, sharing and place (`renamed_folders.py`). The photos and papers being decoded are noted in
+   `data/tmp/reading`, so that one that ends the whole process is found at the next starts and put in `retry`. Later
+   stages use the previews, never the originals. At the end, a Live Photo's short clip is paired with its still
+   (`live.py`, `image.live_of`), so it shows only through the still. Then **chapters** (`chapters.py`): a video over
+   10 minutes gets chapters where a recording on the tape starts or the picture changes completely, found from its
+   keyframes, with a frame at each (`video_chapters`).
 3. **dedup** (`dedup.py`) groups near-duplicates by perceptual hash, and a copy dated only by its file's time or a
    folder takes its group's camera date (`share_dates`, source `copy`). **folders** (`folders.py`) reads place,
    event, people hints and dates from folder names, by regex and the LLM. Then, in the describing hours while Ollama
@@ -68,12 +78,17 @@ videos wait for it instead.
    the model asked for) and **meaning** (`embeddings.embed_new`: new and changed descriptions and captions read by the
    embedding model for search by meaning), each for 20 minutes a pass at most (`worker.ASKED_MINUTES`), so that a
    thousand photos asked for leave the stages after them their time; the next pass starts at once while some are
-   left. **dates** (`dates.py`) picks each photo's
-   date from EXIF, else the folder, else the file name, else the file time. A camera whose clock was put right
-   (`camera_clock.py`, Cleanup → Camera clocks) has its new photos' dates moved as they are read.
+   left. A photo's date (`dates.py`) is its EXIF date, else the one in its file name, else the file time, picked as it
+   is read; a date in a folder's name then replaces a file time (`folders.date_from_folders`). A camera whose clock was
+   put right (`camera_clock.py`, Cleanup → Camera clocks) has its new photos' dates moved as they are read.
 4. **faces** (`faces.py`) runs InsightFace on the previews. **people** (`people.py`) recognizes faces of named people
    (`identify`) and groups the rest with HDBSCAN (`cluster`), then the faces it leaves alone in twos and threes
-   where they are plainly one person (`_small_groups`). Then **other apps' names** (`imports.py`, when `[xmp] import`
+   where they are plainly one person (`_small_groups`). Then, for 20 minutes a pass at most each, the photos ticked to
+   be **looked at again** (`faces.look_again_waiting`) and the round that **looks closely at every photo**
+   (`faces.look_again_all`, again every few months: Settings → Faces). A video's faces that are plainly someone named
+   on its other frames are named (`name_in_videos`). Who the unnamed faces beside people named may be is kept ready
+   for Name faces and Confirm faces (`keep_beside`), and **Find more photos of these people** has the worker recognize
+   and group again first thing (`find_more`). Then **other apps' names** (`imports.py`, when `[xmp] import`
    is on): each photo is read once (`metadata_read`) for what other apps left, from the start of the original
    (`xmp.embedded`: XMP and IPTC), other programs' XMP sidecars, Picasa's `.picasa.ini` and Google Takeout's JSON;
    keywords, captions, dates and places come in at once, and names on faces (`imported`, state `waiting`) once the
@@ -86,14 +101,18 @@ videos wait for it instead.
    for disk damage, up to 20 minutes a pass), the **search index** (`search.py`), **news** (`outbox.after_pass`: new
    photos once their faces were looked for, and admins' alerts, for New for you), **transcribe** (`speech.py`: the
    family's recorded stories first, then videos and recordings) and **describe** (`describe.py`). Before describing,
+   **turned photos** (`orientation.check_with_ai`: the AI's second opinion on photos their faces say are turned);
    **document dates** (`scan_dates.read_waiting`): the AI reads the dates written on each scan Cleanup → Suggested
-   dates lists, once, documents first, for 20 minutes a pass at most; then **count people**
+   dates lists, once, documents first, for 20 minutes a pass at most; then, with Backs of prints on, the **backs of
+   prints** (`photo_backs.py`: each paired with its front and looked at for writing without the AI, then read by it,
+   and the date written into the front's file, which in Docker the copies service does); then **count people**
    (`headcount.count_waiting`): the AI counts the people in each photo whose faces don't add up to its description's
    count, and says how many show their face, once, for 20 minutes a pass at most; then **read papers**
    (`paper_reading.read_waiting`): the reading model copies out each page of a historical paper with no words yet, and
    asks of each photo described as a document whether it is a paper, for 30 minutes a pass at most; and **sum up
-   papers** (`paper_cards.make_waiting`): once a paper's pages are read, the describing model says what it is, when it
-   was written, by whom, to whom, and whom it names, matched to the family tree.
+   papers** (`paper_cards.make_waiting`): once a paper's pages are read (but for one that failed three times), and
+   again when they change, the describing model says what it is, when it was written, by whom, to whom, and whom it
+   names, matched to the family tree.
 
 Before ingest, **slideshow videos** (`slideshow.make_waiting`): the tours and albums someone asked to have as one
 video file, the oldest first, so whoever asked waits minutes, not hours. Asking sets a settings key that starts a
@@ -103,19 +122,24 @@ them the stage gives way after 30 minutes. One that can't be made, whatever the 
 is made; one cut off by a restart is made again from the start, and what it was writing (`videos/.making-*`) is
 deleted. Each pass also deletes the videos older than 30 days.
 
-Describing goes newest first, and stops after one interval so that a scan can run. New photos never wait behind a
-backlog. Describing and transcribing keep to the describing schedule. Both wait while their service is unreachable,
-and the worker checks every 5 minutes whether it is back.
+Describing goes newest first, and stops once the pass has gone on for an interval so that a scan can run. New photos
+never wait behind a backlog. When the stages before it have used up the interval, describing still gets 20 minutes of
+the pass, and each of the AI's other stages and transcribing 5. A backlog to transcribe gets half an interval (20
+minutes at least) of a pass with that much left of its interval, and the videos still to be heard are described once
+they are. Describing and transcribing keep to the describing schedule. Both wait while their
+service is unreachable, and the worker checks every 5 minutes whether it is back.
 
 Once a day, before ingest, previews, thumbnails and video frames that have gone missing get their photo's ingest bit
-cleared, and ingest makes them again from the original (`check.rebuild_derivatives`). A photo whose files were all
-gone for a while (its folder moved) loses its preview and thumbnail after the scan (`cleanup.drop_derivatives`); when
-the photo is found again, under any name, ingest makes them again in the same pass, once it has linked the new files
+cleared, and ingest makes them again from the original (`check.rebuild_derivatives`). A photo whose files were all gone
+and aren't found under another name loses its preview and thumbnail after ingest (`cleanup.drop_derivatives`); when the
+photo comes back, under any name, ingest makes them again in the same pass, once it has linked the new files
 (`ingest._rebuild`). The scan never walks the Removed folders, so a file deleted in one by hand is noticed by
-`cleanup.forget_deleted` instead, which runs after each clean scan and forgets it as emptying the folder would. Meanwhile the web app makes a photo's again when a page asks for one that is gone
-(`web/remake.py`). On the first pass of each day,
-right after the scan, `backup.py` makes a copy of the catalog with SQLite's backup API, checks it whole, and only then
-deletes the copies no longer kept ([backups](install.md#updating-and-backups)); the recorded stories' sound files go
+`cleanup.forget_deleted` instead, which runs after each clean scan and forgets it as emptying the folder would. A file
+on its way to Removed has `file.removed_path` before it is moved and `removed_at` after, so one moved when the power
+went is recorded by whoever comes by next (`cleanup.settle`). Meanwhile the web app makes a photo's again when a page
+asks for one that is gone (`web/remake.py`). On the first pass of each day, right after the scan, `backup.py` makes a
+copy of the catalog with SQLite's backup API, checks it whole, and only then deletes the copies no longer kept
+([backups](install.md#updating-and-backups)); the recorded stories' sound files and the family's own slideshow music go
 beside it. Once a day too, recorded stories taken away a month ago are deleted for good, with their files
 (`stories.purge`), and sound files no story refers to; but never one whose story undoing a change would bring back
 (someone removed, with the stories taken away from them).
@@ -160,7 +184,7 @@ The main tables:
 | `document`, `paper_page`, `paper_check`, `paper_person`, `paper_fts`, `paper_seen`, `paper_offer` | Historical papers (`historical.py`; the [user guide](user-guide.md#historical-papers) says what they are for): a paper is a `document` row on its first page's image (a scan, or a file of its own: `image.media` 'document', read by `papers.py`), with its pages and their words (`paper_page`: the file's, the AI's or a person's, the lines the AI was unsure of), whether a photo is one (`paper_check`, asked once), whom it names (`paper_person`: linked at once, suggested, confirmed or set aside), its words to search a page at a time (`paper_fts`, `paper_search.py`), and the papers each account opened and was offered (`introductions.py`). A later page of a paper scanned page by page points at the first (`image.page_of`) and is left out of every list. |
 | `scan_reading` | The dates the AI found written on a scan (`scan_dates.py`, Cleanup → Suggested dates): `dates`, JSON `[{"written", "what"}]` as it copied them, the document's own first; one row a scan, read again for a new model or prompt `version`. |
 | `reorganize_run`, `reorganize_move` | Settings → Reorganize folders (`reorganize.py`): each reorganization (folders by kind or not, who, its state, how far, the first problems) and every file it moved, from where to where, to put the latest back. |
-| `camera_clock` | A camera's clock put right (`camera_clock.py`): a stretch of its photos, from the first it dated wrong to the last (by the dates it wrote; or on to every later one), and `pins`, the photos in it someone said were really taken when. One pin moves them all as much; two or more spread a drift over the photos between. `image.camera_taken_at` keeps what the camera wrote. |
+| `camera_clock` | A camera's clock put right (`camera_clock.py`): a stretch of its photos, from the first it dated wrong to the last (by the dates it wrote; or on to every later one), and `pins`, the photos in it someone said were really taken when. One pin moves them all as much; two or more spread a drift over the photos between. `right_at` is the first later photo that would end up in the future, moved as much: the clock was set right by then, so that one and those after it keep the camera's dates. `image.camera_taken_at` keeps what the camera wrote. |
 
 `VISIBLE` (`catalog.py`) is the SQL filter for images that still have a file present and are their own item (not a
 Live Photo's clip). `ON_SHARE` is the same without the clip rule, for what clips need too (720p copies, rebuilt
@@ -177,8 +201,13 @@ answers in time (`search._with_meaning`): the photos closest by meaning, held to
 that name people or years, are blended with the word matches by their places in both lists (reciprocal rank fusion).
 
 **Migrations** are `lineagebox/migrations/NNN_name.sql`, or `NNN_name.py` with an `upgrade(con, cfg)` function.
-`db.migrate` applies those above `PRAGMA user_version`, each under the write lock. The web UI and the worker start
-together and both run it, so the second process finds the work done. A migration is never changed once released.
+`db.migrate` applies those above `PRAGMA user_version`, each under the write lock. The web UI, the worker and the copies
+service start together and all run it: one holds `.upgrade.lock` in the data folder, copies the catalog and upgrades
+it, and the others wait and find the work done. Until the last migration is through, the table `upgrading` holds the
+name of that copy, so an upgrade cut short goes on without making another. A migration is never changed once released.
+
+**Read as memory.** Each connection maps the catalog's first gigabyte (`PRAGMA mmap_size`, `db.connect`), so nothing
+but SQLite may write over or shorten `lineagebox.db` while LineageBox runs.
 
 **Write in short transactions.** A long write locks out the web UI, which then answers "busy" (503).
 
@@ -256,17 +285,26 @@ Templates are in `web/templates`, and `web/static/app.js` drives the pages.
   A photo frame's device link may open only `frames.ROUTES`, whatever their class.
 - Every POST API depends on `from_app`, which requires the header `X-Requested-With: lineagebox`. With SameSite
   cookies, that stops cross-site requests.
-- Every change goes through `changes.tracking`, which keeps it on Recent changes with what it altered. A route
+- Changes go through `changes.tracking`, which keeps them on Recent changes with what they altered
+  ([access-control.md](access-control.md#members-changes) names the few that don't). A route
   returns its change's id as `undo`, and `app.js` shows a note at the foot of the page with an Undo button
   (`notice()`); errors show there too, never in a browser alert.
 - `app.js` works through data attributes, so most UI needs no new JavaScript:
-  - `data-api` (with `data-body`) posts. `data-reload`, `data-remove`, `data-go`, `data-show`, `data-html` and
-    `data-busy` say what happens around it;
+  - `data-api` (with `data-body`, or `data-with` for what a form holds) posts. `data-reload`, `data-remove`, `data-go`,
+    `data-show`, `data-html` and `data-busy` say what happens around it;
+  - what is typed in a form about the family (`DRAFT_FORMS`) and not sent yet is kept in the tab (sessionStorage) as
+    the page is left, and put back when it is opened again: a change that loads the page again, or a step to the next
+    photo, doesn't lose a half-written comment. Settings, passwords, codes and tokens are never kept, and signing out
+    forgets the rest, in every tab. A draft goes by its form's address and hidden fields; where the address only says
+    which in order (a paper's pages), `data-draft` says whose it is;
+  - after a change made with the keyboard, the focus goes back to what was pressed, or to the control after it where
+    that is gone, also when the page is loaded again (`keysPlace`);
   - `data-key` is a keyboard shortcut, which the help panel lists;
   - `data-names` is the person-name autocomplete;
   - `form.select-form` with the `bulk_bar` macro is the tick-photos bar. Its ticks are kept in sessionStorage for the
     list (its address without page, part or select), so they survive more of it loading and its other pages;
-    Shift and a click ticks a range; `script[data-everything]` (the whole list's ids) is what Select all ticks;
+    Shift and a click ticks a range; `script[data-everything]` (the whole list's ids) is what Select all ticks. On a
+    phone the bar shows only those, and `data-bulk-more` opens the rest (`.bulk-tools`) over it;
   - `[data-pieces]` (`_pieces.html`) loads the next piece as it is scrolled near (IntersectionObserver) and the piece
     before on Show earlier photos, keeps `?skip=`/`?upto=` in the address (`history.replaceState`) so Back and a reload
     show the same tiles, and `[data-scrubber]` marks the year and month in view. Grids' parts are
@@ -305,11 +343,11 @@ LineageBox is written in English and ships only English, but everything the web 
 translation is a catalog added under `lineagebox/locale/<language>/LC_MESSAGES/` ([translating](translating.md)).
 `i18n.py` holds it together:
 
-- **Which language**: the gate in `web/app.py` picks one for each request (`i18n.choose`: the browser's own choice
-  from the round button → Language, a `lang` cookie set by `web/routes/language.py`; else the first language its Accept-Language
-  asks for that is installed; else `[web] language`; else English) and sets it for the request (`i18n.speaking`, a
-  context variable), so templates, the help and any Python code that runs for the request speak it. With English
-  only, every visitor gets English and nothing in a page changes.
+- **Which language**: the gate in `web/app.py` picks one for each request (`i18n.choose`: the browser's own choice from
+  the round button → Language, a `lang` cookie set by `web/routes/language.py`; else the first language its
+  Accept-Language asks for that is installed; else `[web] language`; else English) and sets it for the request
+  (`i18n.speaking`, a context variable), so templates, the help and any Python code that runs for the request speak it.
+  With English only, every visitor gets English and nothing in a page changes.
 - **Templates**: Jinja's i18n extension (`i18n.install`, from `site.py`), with `trimmed` blocks. `{% trans %}` holds
   the page's HTML text; its translation is HTML too, and quotes in it outside tags become character references, so a
   translation can't end an attribute. `_()` is plain text (escaped where it is shown, right inside `|tojson`), for
@@ -329,20 +367,20 @@ translation is a catalog added under `lineagebox/locale/<language>/LC_MESSAGES/`
 
 | Area | Modules |
 |---|---|
-| Entry points | `cli.py` (commands), `worker.py`, `web/app.py`, `copies.py`, `health.py` (Docker health check), `updater.py` (the update service) |
+| Entry points | `cli.py` (commands), `worker.py`, `web/app.py`, `copies.py`, `health.py` (Docker health check), `updater.py` (the update service), `demo.py` (the public demo) |
 | Installing | `setup/`: the setup wizard, its own small app apart from the web UI, which the image's `serve` starts instead until a compose file says `LINEAGEBOX_SETUP: done` (`first_start`). `compose.py` (answers into one compose file and the steps after it), `profiles.py` and `nas.toml` (what it knows of each NAS), `host.py` (the machine through `/host`), `server.py`, `static/` |
 | Config and storage | `config.py`, `settings.py`, `db.py`, `migrations/`, `mounts.py` (refuses a catalog on a network share) |
-| Reading files | `scan.py`, `ingest.py`, `media.py` (decoding, thumbnails, previews), `video.py` (ffmpeg: frames, chapters, sound waves, copies), `chapters.py` (long videos' chapters), `check.py` |
-| Understanding photos | `dates.py`, `dedup.py`, `folders.py`, `faces.py`, `people.py`, `describe.py`, `llm.py`, `speech.py`, `quality.py`, `orientation.py`, `places.py` (the map, places by hand), `towns.py` (the nearest town, from `data/towns.tsv.gz`), `face_ages.py` (what faces' ages can say: names that don't fit, a birth-year hint), `date_hints.py` (a probable date for a scan), `camera_clock.py`, `scan_dates.py` (scans dated by the day they were scanned: what can tell their real date), `headcount.py` (the AI's careful count of the people in a photo, and how sure it is) |
+| Reading files | `scan.py`, `ingest.py`, `renamed_folders.py` (a folder renamed on the share keeps what was set for it), `media.py` (decoding, thumbnails, previews), `video.py` (ffmpeg: frames, chapters, sound waves, copies), `chapters.py` (long videos' chapters), `check.py`, `photo_backs.py` (the backs of prints) |
+| Understanding photos | `dates.py`, `dedup.py`, `folders.py`, `faces.py`, `people.py`, `describe.py`, `llm.py`, `speech.py`, `quality.py`, `orientation.py`, `places.py` (the map, places by hand), `towns.py` (the nearest town, from `data/towns.tsv.gz`), `face_ages.py` (what faces' ages can say: names that don't fit, a birth-year hint), `date_hints.py` (a probable date for a scan), `camera_clock.py`, `scan_dates.py` (scans dated by the day they were scanned: what can tell their real date), `headcount.py` (the AI's careful count of the people in a photo, and how sure it is), `private.py` (photos that look like private papers) |
 | Apps: the API and MCP | `apps.py` (apps registering, letting them in, their codes and tokens: OAuth 2.1 with PKCE), `web/api_tools.py` (every tool: what it takes, its checks, its address), `web/routes/api.py` (the API at `/api/v1/` and the MCP endpoint `/mcp`, both made from the tools), `web/routes/connect.py` (OAuth's discovery, registering, the approval page, tokens, Connected apps); see [The API and MCP](api.md) |
 | Historical papers | `papers.py` (files that are papers: their words and first page), `historical.py` (papers in the catalog: pages, grouping scans, the Historical page's lists: by person, each person's papers in galleries, and all of them), `paper_reading.py` (the AI copying out pages, finding papers among photos), `paper_cards.py` (what each paper is and whom it names), `paper_search.py` (searching their words), `introductions.py` (one paper of one's family at a time), `web/routes/historical.py` |
-| Finding photos | `search.py` (words, filters, suggestions), `embeddings.py` (search by meaning, More like this), `catalog.py` (shared read queries), `tagging.py` (also tags across the library), `tours.py`, `tour_suggestions.py`, `albums.py` (albums picked by hand), `favorites.py` (hearts), `slideshow.py` (a tour or album saved as a video), `music.py` (the music behind slideshows), `comments.py` (captions and comments), `stories.py` (recorded stories), `live.py` (Live Photos) |
-| Family | `family.py` (relationship words from a `Graph`), `events.py`, `documents.py` (documents and written sources), `family_check.py`, `gedcom.py`, `gedcom_import.py`, `life.py` (a person's life by age, for their page), `book.py` (a family book to print or save as a PDF, `static/book.css`) |
-| Cleanup | `cleanup.py` (moves to Removed, restore, empty; a photo's sidecar goes with it), `writeback.py` (ExifTool: a rotation, and what the family gave a photo, into its file), `reorganize.py` (the photo folders moved into year and month folders by LineageBox, the catalog following each file; put back) |
+| Finding photos | `search.py` (words, filters, suggestions), `embeddings.py` (search by meaning, More like this), `catalog.py` (shared read queries), `tagging.py` (also tags across the library), `tours.py`, `tour_suggestions.py`, `albums.py` (albums picked by hand), `favorites.py` (hearts), `slideshow.py` (a tour or album saved as a video), `journeys.py` (an album as a trip on the map), `memories.py` (Home's memories), `face_years.py` (Through the years), `music.py` (the music behind slideshows), `comments.py` (captions and comments), `stories.py` (recorded stories), `live.py` (Live Photos) |
+| Family | `family.py` (relationship words from a `Graph`), `family_reader.py` (Read into the family tree), `moments.py` (the Historical page's moments), `gedcom_checks.py` (what may be wrong in an import), `events.py`, `documents.py` (documents and written sources), `family_check.py`, `gedcom.py`, `gedcom_import.py`, `life.py` (a person's life by age, for their page), `book.py` (a family book to print or save as a PDF, `static/book.css`) |
+| Cleanup | `cleanup.py` (moves to Removed, restore, empty; a photo's sidecar goes with it), `writeback.py` (ExifTool: a rotation, what the family gave a photo, or a date from its back, into its file), `png_turn.py` (turning a PNG's picture), `removal.py` (photos members suggest removing), `reorganize.py` (the photo folders moved into year and month folders by LineageBox, the catalog following each file; put back) |
 | Other photo programs | `xmp.py` (XMP written and read, IPTC read), `sidecars.py` (XMP sidecars beside the photos, in zips and the export), `imports.py` (names, tags and dates from other apps, Picasa and Google Takeout) |
 | Keeping the family's work | `backup.py` (the nightly copy of the catalog), `export.py` (the portable export: GEDCOM plus `photos.json`, [export](export.md)) |
-| Accounts | `accounts.py`, `passkeys.py`, `access.py`, `changes.py`, `uploads.py`, `downloads.py`, `https.py` (certificates), `serving.py` (the web server following them) |
-| Status | `progress.py`, `downloads.py`, `activity.py` (activity lines, services' problems), `retry.py`, `updates.py` (new releases), `first_run.py` (the first steps on a new LineageBox), `telemetry.py` (the daily usage report, [usage reports](telemetry.md)) |
+| Accounts | `accounts.py`, `passkeys.py`, `access.py`, `sharing.py`, `changes.py`, `uploads.py`, `https.py` (certificates), `address.py` (a free address, `acme.py` its certificate), `serving.py` (the web server following them) |
+| Status | `progress.py`, `downloads.py`, `storage.py` (how full the disks are), `activity.py` (activity lines, services' problems), `retry.py`, `updates.py` (new releases), `first_run.py` (the first steps on a new LineageBox), `telemetry.py` (the daily usage report, [usage reports](telemetry.md)) |
 | Telling the family | `outbox.py` (New for you: events, who may see each, admins' alerts), `devices.py` (photo frames' device links), `web/frames.py` |
 | Shared | `errors.py` (`Problem`: what can't be done, in words for the person), `i18n.py` (other languages: the request's language, the templates' and help's gettext, the formats of dates and numbers; `web/routes/language.py` keeps a browser's choice), `tools.py` (running ffmpeg and ExifTool), `power.py` (keeps Windows awake through a long stage) |
 | Whisper service | `whisper_service/` (FastAPI in front of whisper.cpp; its own image) |
@@ -354,8 +392,10 @@ translation is a catalog added under `lineagebox/locale/<language>/LC_MESSAGES/`
 step-brother, "wife's ex-husband") are worked out from a `Graph`, relative to the person marked "me" (or whoever is
 signed in). A couple are married, partners sharing a life, or going out together (`family.BONDS`, from
 `partner.married` and `partner.dating`), each current or former; in-laws and step-family come of the first two, while
-a boyfriend's or girlfriend's family are described by the way to them ("girlfriend's mother"). Siblings entered without parents share a stand-in parent with a negative id. Life events and names follow
-GEDCOM (`events.py`), with import and export in `gedcom*.py`.
+a boyfriend's or girlfriend's family are described by the way to them ("girlfriend's mother"). Siblings entered as
+such share the birth parents entered for any of them, as far as those can be one couple; two who have none in common
+share a stand-in parent with a negative id (`family.shared_parents`). Life events and names follow GEDCOM
+(`events.py`), with import and export in `gedcom*.py`.
 
 A child belongs to each parent by birth, by adoption or as a foster child (`parent.pedi`, GEDCOM's FAMC.PEDI): two
 birth parents and two adoptive ones at most, foster parents besides. The `Graph` walks every kind for ancestors and

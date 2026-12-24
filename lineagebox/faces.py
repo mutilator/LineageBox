@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import itertools
 import json
+import os
 import shutil
 import sqlite3
 import threading
@@ -71,6 +72,7 @@ class FaceStats:
     seconds: float = 0.0
     provider: str = ""
     unreadable: int = 0          # photos whose preview or frames couldn't be opened: handed back to ingest
+    stopped: bool = False        # stop() asked to: the rest waits for the next run
 
 
 class Unavailable(RuntimeError):
@@ -123,8 +125,12 @@ def ensure_models(con: sqlite3.Connection, models_dir: Path) -> None:
 
 
 def load_model(models_dir: Path, gpu: bool = True, det_size=None, det_thresh: float = 0.5):
+    # Microsoft's builds of onnxruntime report the machine they run on to Microsoft. It reads this as it is imported;
+    # what it adds to Windows' own diagnostic data is switched off by the call
+    os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
     import onnxruntime as ort
 
+    getattr(ort, "disable_telemetry_events", lambda: None)()
     providers = ["CPUExecutionProvider"]
     gpu = gpu and "CUDAExecutionProvider" in ort.get_available_providers()  # only onnxruntime-gpu builds have it
     if gpu:
@@ -132,14 +138,22 @@ def load_model(models_dir: Path, gpu: bool = True, det_size=None, det_thresh: fl
         providers.insert(0, "CUDAExecutionProvider")
     from insightface.app import FaceAnalysis
 
+    options = {}
+    if hasattr(os, "sched_getaffinity") and (cores := len(os.sched_getaffinity(0))) < (os.cpu_count() or 1):
+        # Kept to some of the cores (Docker's cpuset, Unraid's CPU pinning): left to itself, onnxruntime makes a thread
+        # for each core of the machine, and logs an error for each one it can't tie to a core it may not use
+        options["sess_options"] = ort.SessionOptions()
+        options["sess_options"].intra_op_num_threads = cores
     app = FaceAnalysis(name="buffalo_l", root=str(models_dir), providers=providers,
-                       allowed_modules=["detection", "recognition", "genderage"])
+                       allowed_modules=["detection", "recognition", "genderage"], **options)
     app.prepare(ctx_id=0 if gpu else -1, det_thresh=det_thresh, det_size=det_size)
     return app
 
 
 def detect(con: sqlite3.Connection, cfg: Config, limit: int | None = None, gpu: bool = True,
-           show_progress: bool = True) -> FaceStats:
+           show_progress: bool = True, stop=None) -> FaceStats:
+    """Look for faces in every photo and video not looked at yet. stop() is asked between them: what was found is
+    kept, and the rest waits for the next run."""
     rows = con.execute(f"""SELECT i.id, i.sha256, i.media FROM image i WHERE NOT (i.stage & {STAGE_FACES}) AND {VISIBLE}
                            ORDER BY i.id""").fetchall()[:limit]
     stats = FaceStats(pending=len(rows))
@@ -210,11 +224,14 @@ def detect(con: sqlite3.Connection, cfg: Config, limit: int | None = None, gpu: 
                         found = []
                     saved_at = time.monotonic()
                 bar.update()
+                if stop is not None and ahead and stop():
+                    stats.stopped = True
+                    break
         except KeyboardInterrupt:
             stats.interrupted = True
-            for fut in ahead:
-                fut.cancel()
         finally:
+            for fut in ahead:  # none, unless it was stopped
+                fut.cancel()
             if found and not _save(con, found):
                 stats.images -= len(found)  # not saved: found again on the next run
             if unreadable:  # ingest makes their previews and frames again from the originals, then faces come
@@ -244,10 +261,9 @@ def look_again(con: sqlite3.Connection, cfg: Config, image_id: int, app=None, ba
     pictures = [(frame, path) for frame, path in pictures if path.is_file()]
     if not pictures:
         raise FileNotFoundError("There is no preview of this photo to look at yet.")
-    known = con.execute("SELECT id, x1, y1, x2, y2, frame, assigned_by, embedding FROM face WHERE image_id = ?",
-                        (image_id,)).fetchall()
     found, back = [], set()
     with _looking:
+        known = _faces_on(con, image_id)  # read once it is this one's turn: the look before may have added some
         if app is None:
             ensure_models(con, cfg.models_dir)
             app = closer_look_model(cfg)
@@ -279,14 +295,14 @@ def look_again(con: sqlite3.Connection, cfg: Config, image_id: int, app=None, ba
                 and all(k["assigned_by"] == "not_a_face" for k in known)):
             found = _found_turned(app, rgb, image_id)
             found_turned = bool(found)
-    if img["media"] == "video":  # one face per person, and none of someone the video already has a face of
-        seen = [np.frombuffer(k["embedding"], dtype=np.float32) for k in known]
-        found = [f for f in one_per_person(found) if not seen or max(
-            float(np.frombuffer(f[10], dtype=np.float32) @ e) for e in seen) < SAME_PERSON_IN_VIDEO]
-    new = [con.execute("""INSERT INTO face(image_id, x1, y1, x2, y2, landmarks, det_score, quality, est_age, est_sex,
-                                           embedding, frame) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                       f).lastrowid for f in found]
-    con.executemany("UPDATE face SET assigned_by = NULL WHERE id = ?", ((i,) for i in back))
+    if img["media"] == "video":
+        found = one_per_person(found)
+    if not con.in_transaction:
+        con.execute("BEGIN IMMEDIATE")  # the worker's process may have looked at this photo meanwhile
+    new = [con.execute(INSERT_FACE, f).lastrowid for f in _not_there_yet(con, image_id, found)]
+    # what someone said of one while it looked stays
+    con.executemany("UPDATE face SET assigned_by = NULL WHERE id = ? AND assigned_by = 'not_a_face'",
+                    ((i,) for i in back))
     con.execute("UPDATE image SET faces_again = ? WHERE id = ?",  # off the list of photos with faces missed (missed)
                 (datetime.now().isoformat(timespec="seconds"), image_id))
     con.commit()
@@ -402,18 +418,25 @@ def no_faces(con: sqlite3.Connection, offset: int = 0, limit: int = 50) -> tuple
     return [rows[i] for i in shown if i in rows], len(ids)
 
 
+def _make_pictures_again(con: sqlite3.Connection, image_ids) -> None:
+    """Photos and videos whose preview or frames can't be opened (gone, or damaged on the data disk): ingest makes
+    them again from the originals on the next pass, and their faces are looked for after that."""
+    con.executemany(f"UPDATE image SET stage = stage & ~{STAGE_INGEST} WHERE id = ?", ((i,) for i in sorted(image_ids)))
+    con.commit()
+
+
 def look_again_waiting(con: sqlite3.Connection, cfg: Config, stop=None) -> tuple[int, list[int]]:
     """Look again, more closely, at the photos ticked for it (LOOK_AGAIN_KEY), the models loaded once, until stop()
-    says so; each is taken off the waiting list as it is done. Returns (photos looked at, faces found or brought
-    back)."""
+    says so; each is taken off the waiting list as it is done. One whose preview can't be opened waits for it to be
+    made again, and keeps no other waiting. Returns (photos looked at, faces found or brought back)."""
     from lineagebox import settings
 
     if not settings.get(con, LOOK_AGAIN_KEY, []):
         return 0, []
     ensure_models(con, cfg.models_dir)
     app = closer_look_model(cfg)
-    done, faces = 0, []
-    while waiting := settings.get(con, LOOK_AGAIN_KEY, []):
+    done, faces, unreadable = 0, [], set()
+    while waiting := [i for i in settings.get(con, LOOK_AGAIN_KEY, []) if i not in unreadable]:
         if stop is not None and stop():
             break
         image_id = waiting[0]
@@ -422,6 +445,9 @@ def look_again_waiting(con: sqlite3.Connection, cfg: Config, stop=None) -> tuple
             faces += new + back
         except FileNotFoundError:  # no preview to look at (it is being made again), or the photo is gone
             pass
+        except (OSError, ValueError):
+            unreadable.add(image_id)
+            continue
         except sqlite3.OperationalError as e:  # the web app holds the catalog: the rest wait for the next pass
             con.rollback()
             if "locked" not in str(e):
@@ -430,6 +456,8 @@ def look_again_waiting(con: sqlite3.Connection, cfg: Config, stop=None) -> tuple
         # read again: someone may have ticked more meanwhile
         settings.put(con, LOOK_AGAIN_KEY, [i for i in settings.get(con, LOOK_AGAIN_KEY, []) if i != image_id])
         done += 1
+    if unreadable:
+        _make_pictures_again(con, unreadable)
     return done, faces
 
 
@@ -493,7 +521,8 @@ def look_again_all(con: sqlite3.Connection, cfg: Config, every_months: int, stop
     once, until stop() says so. Starts the first round, and a new one when the last finished more than every_months
     ago (0: only when asked); marks a round finished when no photo is left. New faces are kept from ROUND_BAR, a face
     marked as not a face stays so, and a photo where the AI sees people but no face is found is looked at turned.
-    Returns (photos looked at, new faces)."""
+    One whose preview can't be opened is left for a later pass, once it is made again. Returns (photos looked at, new
+    faces)."""
     from lineagebox import settings
 
     now = now or datetime.now()
@@ -517,7 +546,7 @@ def look_again_all(con: sqlite3.Connection, cfg: Config, every_months: int, stop
                             (json.dumps(ids),)).fetchall())
     ensure_models(con, cfg.models_dir)
     app = closer_look_model(cfg)
-    done, found = 0, []
+    done, found, unreadable = 0, [], set()
     for image_id in ids:
         if stop is not None and stop():
             break
@@ -527,12 +556,17 @@ def look_again_all(con: sqlite3.Connection, cfg: Config, every_months: int, stop
             found += new
         except FileNotFoundError:  # no preview to look at just now (it is being made again): a later pass
             continue
+        except (OSError, ValueError):
+            unreadable.add(image_id)
+            continue
         except sqlite3.OperationalError as e:  # the web app holds the catalog: the rest wait for the next pass
             con.rollback()
             if "locked" not in str(e):
                 raise
             break
         done += 1
+    if unreadable:
+        _make_pictures_again(con, unreadable)
     return done, found
 
 
@@ -593,14 +627,44 @@ def one_per_person(faces: list[tuple]) -> list[tuple]:
     return [best for _, _, best in tracks]
 
 
+INSERT_FACE = """INSERT INTO face(image_id, x1, y1, x2, y2, landmarks, det_score, quality, est_age, est_sex,
+                                  embedding, frame) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+
+
+def _faces_on(con: sqlite3.Connection, image_id: int) -> list[sqlite3.Row]:
+    return con.execute("SELECT id, x1, y1, x2, y2, frame, assigned_by, embedding FROM face WHERE image_id = ?",
+                       (image_id,)).fetchall()
+
+
+def _not_there_yet(con: sqlite3.Connection, image_id: int, found: list[tuple]) -> list[tuple]:
+    """Of the faces found in a photo or video (rows for INSERT_FACE), those it doesn't have: a face where it has one
+    already is the same face found twice, and a video keeps one face per person. Asked while no one else can write,
+    just before they are saved."""
+    known = _faces_on(con, image_id)
+    in_video = [np.frombuffer(k["embedding"], dtype=np.float32) for k in known if k["frame"] is not None]
+
+    def there(f: tuple) -> bool:
+        if any(k["frame"] == f[11] and _overlap(f[1:5], k) >= SAME_FACE for k in known):
+            return True
+        e = np.frombuffer(f[10], dtype=np.float32)
+        return f[11] is not None and any(float(e @ x) >= SAME_PERSON_IN_VIDEO for x in in_video)
+    return [f for f in found if not there(f)] if known else found
+
+
 def _save(con: sqlite3.Connection, found: list) -> bool:
     """Write the faces of a few photos in one short transaction, so the web app never waits on face detection
-    (writing as each photo was done held the database for a minute or more on an ARM board). False, with nothing
-    written, if the database stayed locked: the caller keeps the batch for next time."""
+    (writing as each photo was done held the database for a minute or more on an ARM board). A photo looked at
+    meanwhile (by another process: the faces command beside the worker) is left as it is, and one that someone had
+    looked at again before this first look gets only the faces it doesn't have. False, with nothing written, if the
+    database stayed locked: the caller keeps the batch for next time."""
     try:
-        con.executemany("""INSERT INTO face(image_id, x1, y1, x2, y2, landmarks, det_score, quality, est_age, est_sex,
-                                            embedding, frame) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                        [face for _, faces in found for face in faces])
+        if not con.in_transaction:
+            con.execute("BEGIN IMMEDIATE")
+        waiting = {i for (i,) in con.execute(f"""SELECT id FROM image WHERE NOT (stage & {STAGE_FACES})
+                                                 AND id IN (SELECT value FROM json_each(?))""",
+                                             (json.dumps([i for i, _ in found]),))}
+        found = [(i, faces) for i, faces in found if i in waiting]
+        con.executemany(INSERT_FACE, [face for i, faces in found for face in _not_there_yet(con, i, faces)])
         con.executemany("UPDATE image SET stage = stage | ? WHERE id = ?", [(STAGE_FACES, i) for i, _ in found])
         con.commit()
         return True

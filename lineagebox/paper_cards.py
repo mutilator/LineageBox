@@ -8,9 +8,10 @@ in full, of someone alive when it was written, is linked at once ('auto', as a r
 in that person's part of the family, for who sees it); a likely one is suggested, for the paper's page to ask about
 ('suggested'). A person's word wins: one confirmed ('user') or said not to be them ('not') stays as it is.
 
-A card is made once a paper's pages all have words, again when someone corrects them (the trigger in migration 042
-clears card_at), and with a new VERSION (but not one the family wrote, card_model 'family'). Details someone saved
-(document.source 'user') are never written over.
+A card is made once a paper's pages all have words (or the AI has tried TRIES times to read those that don't), again
+when its words change (one corrected or read again, a page put in or taken out: paper_page's triggers clear card_at),
+and with a new VERSION; never over one the family wrote (card_model 'family'). Details someone saved (document.source
+'user') are never written over.
 
 The kind is asked for from documents.KINDS, but in the AI's own words, mapped onto them (documents.kind_from): held
 to the list (VERSION 1), the AI began the word it meant and had to end it as the list's, so receipts were "Recipe", an
@@ -21,9 +22,10 @@ import json
 import re
 import sqlite3
 import unicodedata
+from contextlib import contextmanager
 from datetime import date
 
-from lineagebox import clock, documents, historical, retry
+from lineagebox import access, clock, documents, historical, retry
 from lineagebox.catalog import VISIBLE
 
 VERSION = 2  # 2: the kind in the AI's own words (see above), so every card held to the list is made again
@@ -34,7 +36,9 @@ MOST_PEOPLE = 40
 MOST_PLACES = 20
 ANSWER_TOKENS = 2048
 GIVE_UP_AFTER = 5
+TRIES = 3  # a page the AI couldn't read this many times (some dense tables never are) keeps the card waiting no longer
 SURE, LIKELY = 0.9, 0.6  # match scores: linked at once / suggested
+LIKE = 0.85  # the score of a name that is much like theirs, but may be another's: asked about, never linked at once
 ROLES = ("wrote", "received", "about", "named")
 # a person's birth and death (or burial) dates, as person p: the birth date kept on them, else their life events'
 LIFE = """coalesce(p.birth_date, (SELECT min(e.sort_date) FROM event e WHERE e.person_id = p.id AND e.tag = 'BIRT'))
@@ -74,35 +78,64 @@ class Problem(Exception):
 
 
 def waiting(con: sqlite3.Connection) -> list[int]:
-    """Papers whose pages all have words (or are blank), with some words, and no card yet (or one of an older
-    VERSION, or words corrected since), newest first."""
+    """Papers whose pages all have words (or are blank, or can't be read: TRIES), with some words, and no card yet
+    (or one of an older VERSION, or words that changed since), newest first."""
     return [r[0] for r in con.execute(f"""
         SELECT d.image_id FROM document d JOIN image i ON i.id = d.image_id
         WHERE {VISIBLE} AND d.unreadable IS NULL
-          AND (d.card_at IS NULL OR coalesce(d.card_version, 0) < ? AND coalesce(d.card_model, '') != 'family')
-          AND NOT EXISTS (SELECT 1 FROM paper_page p WHERE p.paper_id = d.image_id AND p.text IS NULL AND NOT p.blank)
+          AND (d.card_at IS NULL OR coalesce(d.card_version, 0) < ?) AND coalesce(d.card_model, '') != 'family'
+          AND NOT EXISTS (SELECT 1 FROM paper_page p WHERE p.paper_id = d.image_id AND p.text IS NULL AND NOT p.blank
+                          AND NOT EXISTS (SELECT 1 FROM retry t WHERE t.stage = 'papers' AND t.attempts >= {TRIES}
+                                          AND t.item_id = {historical.PAGE_ITEM}))
           AND EXISTS (SELECT 1 FROM paper_page p WHERE p.paper_id = d.image_id AND trim(coalesce(p.text, '')) != '')
           AND {retry.waiting(STAGE, "d.image_id")}
         ORDER BY d.image_id DESC""", (VERSION,))]
 
 
+def _pages_told(con: sqlite3.Connection, what: str, where: str, args: tuple = ()) -> list:
+    """`what` of the pages with words that a card may tell of: not a page an admin hid from family members, for they
+    read the card. A paper hidden whole is told of whole."""
+    hidden, hidden_args = access.hidden_itself(con)
+    return con.execute(f"""WITH gone(id) AS MATERIALIZED ({hidden})
+                           SELECT {what} FROM paper_page WHERE {where} AND trim(coalesce(text, '')) != ''
+                             AND (n = 1 OR image_id IS NULL OR image_id NOT IN gone OR paper_id IN gone)
+                           ORDER BY paper_id, n""", (*hidden_args, *args)).fetchall()
+
+
 def words_of(con: sqlite3.Connection, paper_id: int) -> str:
     """A paper's words as the AI reads them: page by page, up to MOST_TEXT."""
-    parts = [f"[Page {r['n']}]\n{r['text']}" for r in con.execute(
-        "SELECT n, text FROM paper_page WHERE paper_id = ? AND trim(coalesce(text, '')) != '' ORDER BY n",
-        (paper_id,))]
+    parts = [f"[Page {r['n']}]\n{r['text']}" for r in _pages_told(con, "n, text", "paper_id = ?", (paper_id,))]
     text = "\n\n".join(parts)
     return text[:MOST_TEXT] + ("\n[...]" if len(text) > MOST_TEXT else "")
 
 
+@contextmanager
+def hiding(con: sqlite3.Connection):
+    """Around hiding photos or folders from family members, or showing them again: a paper whose card may now tell of
+    other pages than before is summed up again. The AI's summary and the places it found go at once, not at the
+    worker's next pass; a summary someone of the family wrote stays (the photo page says to check it). Doesn't
+    commit."""
+    several = "paper_id IN (SELECT paper_id FROM paper_page WHERE n > 1)"
+    pages = lambda: {tuple(r) for r in _pages_told(con, "paper_id, n", several)}  # noqa: E731
+    was = pages()
+    yield
+    con.execute("""UPDATE document SET card_at = NULL, places = NULL,
+                                       summary = CASE WHEN source = 'auto' THEN NULL ELSE summary END
+                   WHERE image_id IN (SELECT value FROM json_each(?)) AND coalesce(card_model, '') != 'family'""",
+                (json.dumps(sorted({paper_id for paper_id, _ in was ^ pages()})),))
+
+
 def make(con: sqlite3.Connection, client, paper_id: int) -> dict:
-    """Ask for a paper's card and keep it. Returns the AI's answer. Raises Problem; httpx.HTTPError when the AI
-    doesn't answer."""
+    """Ask for a paper's card and keep it, unless its words changed meanwhile. Returns the AI's answer. Raises
+    Problem; httpx.HTTPError when the AI doesn't answer."""
     from lineagebox.llm import CutOff, OllamaError
 
     text = words_of(con, paper_id)
     paper = historical.get(con, paper_id)
-    if paper is None or not text.strip():
+    if paper is None:
+        return {}
+    if not text.strip():  # only pages hidden from family members have words
+        keep(con, paper_id, {}, client.model)
         return {}
     named = f"Its file or folder is called: {paper['title']}\n\n" if paper["source"] == "auto" else ""
     try:
@@ -114,7 +147,7 @@ def make(con: sqlite3.Connection, client, paper_id: int) -> dict:
         raise Problem("The AI's answer wasn't JSON.") from None
     except OllamaError as e:
         raise Problem(f"The AI couldn't read it: {e}") from None
-    keep(con, paper_id, answer, client.model)
+    keep(con, paper_id, answer, client.model, text)
     return answer
 
 
@@ -122,23 +155,32 @@ def _s(value, most: int = 200) -> str | None:
     return " ".join(str(value or "").split())[:most] or None
 
 
-def keep(con: sqlite3.Connection, paper_id: int, answer: dict, model: str) -> None:
+def keep(con: sqlite3.Connection, paper_id: int, answer: dict, model: str, words: str | None = None) -> None:
     """The card as the AI gave it: what it says of the paper where nobody has said otherwise, its summary and places,
-    and the people it names matched to the tree. Commits."""
+    and the people it names matched to the tree. words: what the AI was given (words_of); when someone changed them
+    while it read, the answer is left, and the paper summed up again on the next pass; so it is left when the family
+    wrote the card meanwhile. Commits."""
+    retry.done(con, STAGE, [paper_id])  # the write begins here: nobody changes the words between this and the end of it
     paper = historical.get(con, paper_id)
-    if paper is None:
+    if paper is None or paper["card_model"] == "family" or words is not None and words_of(con, paper_id) != words:
+        con.commit()
         return
     if paper["source"] == "auto":
         kind = documents.kind_from(answer["kind"]) if _s(answer.get("kind")) else paper["kind"]
-        written = _s(answer.get("written"), 120)
-        first, last = historical.written_span(con, written)
+        # when it was written and the days that means go together: "Sunday evening" is on no days, whatever was there.
+        # An email says itself when it was sent: a date the AI finds in it is of something else (a letter it quotes)
+        written, span = _s(answer.get("written"), 120), (paper["written_from"], paper["written_to"])
+        if paper["format"] == "eml" and span[0]:
+            written = None
+        if written:
+            span = historical.written_span(con, written)
         con.execute("""UPDATE document SET kind = ?, title = coalesce(?, title), written = coalesce(?, written),
-                                           written_from = coalesce(?, written_from), written_to = coalesce(?, written_to),
+                                           written_from = ?, written_to = ?,
                                            sender = coalesce(?, sender), recipient = coalesce(?, recipient),
                                            language = coalesce(?, language)
                        WHERE image_id = ? AND source = 'auto'""",
-                    (kind, _s(answer.get("title")), written, first if written else None, last if written else None,
-                     _s(answer.get("sender")), _s(answer.get("recipient")), _s(answer.get("language"), 40), paper_id))
+                    (kind, _s(answer.get("title")), written, *span, _s(answer.get("sender")),
+                     _s(answer.get("recipient")), _s(answer.get("language"), 40), paper_id))
     places = [p for p in dict.fromkeys(_s(x, 120) for x in answer.get("places") or []) if p][:MOST_PLACES]
     con.execute("""UPDATE document SET summary = CASE WHEN source = 'auto' OR summary IS NULL THEN ? ELSE summary END,
                                        places = ?, card_model = ?, card_version = ?, card_at = ?
@@ -146,7 +188,6 @@ def keep(con: sqlite3.Connection, paper_id: int, answer: dict, model: str) -> No
                 (_s(answer.get("summary"), 1000), json.dumps(places) if places else None, model, VERSION,
                  clock.now(), paper_id))
     _link_people(con, paper_id, answer.get("people") or [])
-    retry.done(con, STAGE, [paper_id])
     con.commit()
 
 
@@ -160,6 +201,12 @@ def fold(text: str) -> str:
     return " ".join(t.split())
 
 
+def _suffix(name: str) -> str | None:
+    """What tells a father from a son of the same name (sr, jr, ii, iii), or None. Not as the first word: "Sr. Ruth"
+    is a nun."""
+    return next((w for w in reversed(re.findall(r"\w+", name.lower())[1:]) if w in ("sr", "jr", "ii", "iii")), None)
+
+
 def _year(text: str | None) -> int | None:
     m = re.match(r"\s*(\d{4})", text or "")
     return int(m[1]) if m else None
@@ -168,11 +215,14 @@ def _year(text: str | None) -> int | None:
 def match_name(con: sqlite3.Connection, name: str, written_year: int | None = None) -> list[tuple[int, float]]:
     """The people a name in a paper may be, with how likely: [(person id, score)], the likeliest first. The whole
     name as the tree has it (or one of their other names) 0.95; first and last names alike, the middle ones not
-    said, 0.85; the first name's initial and the surname 0.6. Someone born after the paper was written can't be in
-    it; someone who had died years before is less likely, unless it is a record of them (left to the caller)."""
+    said, 0.85; the first name's initial and the surname 0.6. John Miller Jr. isn't John Miller Sr., and is at most
+    likely (0.85) when only one of the names says which. "Mrs. John Miller" is his wife (_wives). Someone born after
+    the paper was written can't be in it; someone who had died years before is less likely, unless it is a record of
+    them (left to the caller)."""
     wanted = fold(name).split()
     if len(wanted) < 2:  # a first name alone ("Ruth") could be anyone: never matched
         return []
+    suffix = _suffix(name)
     scores: dict[int, float] = {}
     for pid, other in con.execute("SELECT id, name FROM person UNION ALL SELECT person_id, name FROM person_name"):
         theirs = fold(other or "").split()
@@ -181,12 +231,18 @@ def match_name(con: sqlite3.Connection, name: str, written_year: int | None = No
         if theirs == wanted:
             score = 0.95
         elif theirs[0] == wanted[0] and theirs[-1] == wanted[-1]:
-            score = 0.85
+            score = LIKE
         elif len(wanted[0]) == 1 and theirs[0][0] == wanted[0] and theirs[-1] == wanted[-1]:
             score = 0.6
         else:
             continue
+        if (said := _suffix(other)) != suffix:
+            if said and suffix:
+                continue
+            score = min(score, LIKE)
         scores[pid] = max(scores.get(pid, 0), score)
+    if re.search(r"\bmrs\b", name.lower()):
+        scores = _wives(con, scores)
     if written_year and scores:
         lives = {r[0]: (r[1], r[2]) for r in con.execute(
             f"SELECT p.id, {LIFE} FROM person p WHERE p.id IN (SELECT value FROM json_each(?))",
@@ -198,6 +254,28 @@ def match_name(con: sqlite3.Connection, name: str, written_year: int | None = No
             elif died and died + 2 < written_year:
                 scores[pid] -= 0.15
     return sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+def _wives(con: sqlite3.Connection, scores: dict[int, float]) -> dict[int, float]:
+    """Whom "Mrs." may be, of the people match_name found by the rest of the name: a woman herself ("Mrs. Ada Miller"),
+    a man's wife ("Mrs. John Miller"), who is likely and no more (he may have married twice); so is someone the tree
+    doesn't say is either. Whose partner is a woman or a man is taken to be the other, when their own sex isn't said."""
+    def sex(pid: int) -> str | None:
+        said = lambda p: con.execute("SELECT sex FROM person WHERE id = ?", (p,)).fetchone()[0]  # noqa: E731
+        theirs = {said(p) for p in partners(pid)} - {None}
+        return said(pid) or ({"male": "female", "female": "male"}.get(theirs.pop()) if len(theirs) == 1 else None)
+
+    def partners(pid: int) -> list[int]:
+        return [r[0] for r in con.execute("SELECT CASE WHEN a = :p THEN b ELSE a END FROM partner WHERE :p IN (a, b)",
+                                          {"p": pid})]
+
+    out: dict[int, float] = {}
+    for pid, score in scores.items():
+        whose = sex(pid)
+        who = {"female": [(pid, score)], "male": [(p, min(score, LIKE)) for p in partners(pid) if sex(p) != "male"]}
+        for p, s in who.get(whose, [(pid, min(score, LIKE))]):
+            out[p] = max(out.get(p, 0), s)
+    return out
 
 
 def _link_people(con: sqlite3.Connection, paper_id: int, named: list) -> None:
@@ -225,8 +303,8 @@ def _link_people(con: sqlite3.Connection, paper_id: int, named: list) -> None:
             state = "auto" if sure else "suggested"
             if kept.get(pid) == "not":
                 continue
-            if pid in seen and (seen[pid][2] == "auto" or rank[seen[pid][1]] <= rank[role]):
-                continue
+            if pid in seen and (seen[pid][2] == "auto" or state != "auto" and rank[seen[pid][1]] <= rank[role]):
+                continue  # known already, unless this is them for sure and that was a guess
             seen[pid] = (name, role, state)
     theirs = dict(con.execute("SELECT id, name FROM person WHERE id IN (SELECT value FROM json_each(?))",
                               (json.dumps(sorted(seen)),)).fetchall())

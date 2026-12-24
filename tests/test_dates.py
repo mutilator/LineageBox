@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from lineagebox import dates, events, folders, settings
@@ -26,7 +28,9 @@ def test_parse_exif(value, expected):
     ("20180623_101500.jpg", "2018-06-23T10:15:00"),
     ("VID_20190816-120102.mp4", "2019-08-16T12:01:02"),
     ("2016-08-11 18.22.39.jpg", "2016-08-11T18:22:39"),
-    ("PXL_20190816_123456789.jpg", "2019-08-16T00:00:00"),
+    ("IMG_20160811_182239123.jpg", "2016-08-11T18:22:39"),  # to the thousandth of a second
+    ("20160811_1822391234567.jpg", "2016-08-11T00:00:00"),  # a number after the day, no time
+    ("20160811_1234567.jpg", "2016-08-11T00:00:00"),
     ("Screenshot_2019-08-16.png", "2019-08-16T00:00:00"),
     ("1985-07-04 picnic.jpg", "1985-07-04T00:00:00"),
     ("DSC_5000.NEF", None),
@@ -35,6 +39,22 @@ def test_parse_exif(value, expected):
 ])
 def test_from_filename(name, expected):
     assert dates.from_filename(name) == expected
+
+
+def test_a_files_own_time():
+    noon = datetime(1965, 6, 1, 12, tzinfo=timezone.utc).timestamp()  # a scan set to the date of its print
+    assert dates.from_mtime(noon)[:10] == "1965-06-01"
+    # as far from the days beside it as they are apart, on every system
+    before, after = (datetime.fromisoformat(dates.from_mtime(noon + s)) for s in (-86400, 86400))
+    assert after - before == timedelta(days=2)
+    assert dates.from_mtime(1_340_000_000) == datetime.fromtimestamp(1_340_000_000).isoformat(timespec="seconds")
+    assert dates.from_mtime(9e15) is None and dates.from_mtime(-9e15) is None
+
+
+@pytest.mark.parametrize("name", ["PXL_20190816_120102345.jpg", "PXL_20190816_120102345.MP.jpg"])
+def test_a_pixels_file_name_is_in_utc(name):
+    local = datetime(2019, 8, 16, 12, 1, 2, tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
+    assert dates.from_filename(name) == local.isoformat()
 
 
 @pytest.mark.parametrize("text, shown, first, last", [
@@ -61,6 +81,15 @@ def test_from_filename(name, expected):
     ("about Christmas 1999", "about Christmas 1999", "1999-12-18", "2000-01-01"),
     ("Christmas 1999 to New Year’s Day 2000", "between Christmas 1999 and New Year's Day 2000",
      "1999-12-25", "2000-01-01"),
+    # as letters and papers write them
+    ("Sept. 4, 1912", "Sep 4, 1912", "1912-09-04", "1912-09-04"),
+    ("June 4th, 1931", "Jun 4, 1931", "1931-06-04", "1931-06-04"),
+    ("3rd June 1931", "Jun 3, 1931", "1931-06-03", "1931-06-03"),
+    ("Thursday, June 4, 1931", "Jun 4, 1931", "1931-06-04", "1931-06-04"),
+    ("the 4th day of June, 1931", "Jun 4, 1931", "1931-06-04", "1931-06-04"),
+    ("8/14/87", "Aug 14, 1987", "1987-08-14", "1987-08-14"),
+    ("8-14-1987", "Aug 14, 1987", "1987-08-14", "1987-08-14"),
+    ("the 1950's", "1950s", "1950-01-01", "1959-12-31"),
 ])
 def test_photo_dates(text, shown, first, last):
     span = dates.photo_date(text)
@@ -92,7 +121,11 @@ def test_photo_dates_that_cannot_be():
     assert dates.photo_date("  ") is None
     assert dates.photo_date("between summer 1987 and summer 1988").middle.isoformat() == "1988-01-15"
     for text, says in [("summer", "Can't read"), ("between 1990 and 1980", "comes after"), ("3000", "hasn't come"),
-                       ("1700", "before 1800"), ("early summer 1987", "Can't read")]:
+                       ("1700", "before 1800"), ("early summer 1987", "Can't read"), ("Easter Monday 1987", "Can't read"),
+                       ("Wed 1952", "Can't read"),  # a wedding's year as likely as a weekday
+                       ("6/3/05", "6/3/2005, or 1905?"),  # a year both centuries have had
+                       ("winter 0000", "Can't read"), ("0000s", "Can't read"), ("Christmas 0000", "Can't read"),
+                       ("about 9999", "Can't read"), ("CA 9999", "Can't read"), ("june ² 1987", "Can't read")]:
         with pytest.raises(dates.Problem, match=says):
             dates.photo_date(text)
 

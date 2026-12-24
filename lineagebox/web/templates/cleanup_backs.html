@@ -49,6 +49,8 @@ Removed folder until it is emptied, and Cleanup → Removed puts them back.{% en
       {%- if b.date_text %}
       <p>{% trans written=b.written, when=b.date_text %}The date on the back, “{{ written }}”, reads as <b>{{ when }}</b>.{% endtrans %}
         {%- if b.sure is not none and b.sure < 0.5 %} <span class="source-mark">{% trans %}the AI wasn't sure of it{% endtrans %}</span>{% endif %}</p>
+      {%- elif b.handwritten %}
+      <p class="hint">{% trans %}No date with its year could be read on it, so its photo keeps its own.{% endtrans %}</p>
       {%- elif b.box %}
       <p class="hint">{% trans %}No date is written on it.{% endtrans %}</p>
       {%- else %}

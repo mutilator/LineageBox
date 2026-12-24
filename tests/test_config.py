@@ -1,11 +1,18 @@
 """Settings from config.toml, the data folder's config.toml and LINEAGEBOX_* environment variables; the catalog's disk;
 the Docker health check."""
+import contextlib
+import http.server
 import os
+import socket
+import sqlite3
+import ssl
+import threading
 
 import pytest
 
 from lineagebox import config, db, health, mounts
 from lineagebox.config import ConfigError
+from tests.test_https import make_cert
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +40,7 @@ workers = 3
 [web]
 network_paths = {{ local = '\\\\nas\\photo', "nas/" = "//pc/pics" }}
 """)
-    write(data / "config.toml", '[ollama]\nmodel = "m2"\nurl = "http://b:11434"\n')
+    write(data / "config.toml", '[ollama]\nmodel = "m2:latest"\nurl = "http://b:11434"\n')
     monkeypatch.setenv("LINEAGEBOX_OLLAMA_URL", "http://c:11434/")
     monkeypatch.setenv("LINEAGEBOX_WHISPER_URL", "")  # empty is unset: compose passes ${X:-} through
     monkeypatch.setenv("LINEAGEBOX_SCAN_FOLDERS", "local/A, nas/B")
@@ -112,3 +119,67 @@ def test_health_check(cfg, monkeypatch, capsys):
     db.connect(cfg).close()
     assert health.main() == 0
     assert capsys.readouterr().out.splitlines()[-1] == "ok"
+    # in the web app's container the web server is asked too
+    monkeypatch.setattr(health, "web_server", lambda: ("127.0.0.1", 8000))
+    monkeypatch.setattr(health, "silent", lambda host, port: "the web server didn't answer")
+    assert health.main() == 1 and "unhealthy: the web server didn't answer" in capsys.readouterr().out
+    # a catalog of the version before, while this one upgrades it: what the updater waits for (updater.py)
+    monkeypatch.undo()
+    monkeypatch.setattr(health.config, "load", lambda: cfg)
+    with sqlite3.connect(cfg.db_path) as con:
+        con.execute("PRAGMA user_version = 10")
+    con.close()
+    assert health.main() == 1 and health.UPGRADING in capsys.readouterr().out
+
+
+def test_where_the_health_check_finds_the_web_server(tmp_path, monkeypatch):
+    """From the command the container runs, as compose.yaml or an override gives it."""
+    def of(*command):
+        (tmp_path / "cmdline").write_bytes(b"".join(c.encode() + b"\0" for c in command))
+        return health.web_server(tmp_path / "cmdline")
+    lineagebox = ("python", "-m", "lineagebox")
+    assert of(*lineagebox, "serve", "--host", "0.0.0.0", "--port", "8000") == ("127.0.0.1", 8000)
+    assert of("/sbin/docker-init", "--", *lineagebox, "serve", "--host=192.168.1.20", "--port=80") == (
+        "192.168.1.20", 80)
+    monkeypatch.setenv("LINEAGEBOX_PORT", "8443")
+    assert of(*lineagebox, "serve") == ("127.0.0.1", 8443)
+    assert of(*lineagebox, "worker") is None and health.web_server(tmp_path / "none") is None
+
+
+def test_a_web_server_that_doesnt_answer_is_unhealthy(tmp_path, monkeypatch):
+    monkeypatch.setattr(health, "ANSWERS_IN", 0.5)
+
+    class Answers(http.server.BaseHTTPRequestHandler):
+        status = 200
+
+        def do_GET(self):
+            self.send_response(self.status if self.path == "/healthz" else 404)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    @contextlib.contextmanager
+    def serving(certificate=None):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answers)
+        server.handle_error = lambda *a: None  # the plain request an HTTPS server is asked first
+        if certificate:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(*certificate)
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield server.server_address[1]
+        finally:
+            server.shutdown()
+            server.server_close()
+    with serving() as port:
+        assert health.silent("127.0.0.1", port) == ""
+        Answers.status = 503
+        assert "answered 503" in health.silent("127.0.0.1", port)
+        Answers.status = 200
+    assert "answer" in health.silent("127.0.0.1", port)  # nothing there: refused, or on Windows tried for a while
+    with serving(make_cert(tmp_path)[:2]) as port:  # its certificate is for photos.example.com, not for this address
+        assert health.silent("127.0.0.1", port) == ""
+    with socket.create_server(("127.0.0.1", 0)) as stuck:  # connections are taken, and nobody answers them
+        assert "didn't answer in" in health.silent("127.0.0.1", stuck.getsockname()[1])

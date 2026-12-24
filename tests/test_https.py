@@ -1,6 +1,7 @@
 """Host names, the reverse proxy and HTTPS, set on the Settings page; the web server following them."""
 import dataclasses
 import ipaddress
+import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -202,15 +203,54 @@ def test_the_web_server_follows_the_settings(cfg, monkeypatch):
     con.close()
 
 
+def config_file(cfg):
+    """A config.toml for these folders, for the command line to read."""
+    file = cfg.data_dir / "test-config.toml"
+    file.write_text(f'media_root = "{cfg.share_root.as_posix()}"\ndata_dir = "{cfg.data_dir.as_posix()}"\n')
+    return str(file)
+
+
+def test_serve_starts_again_with_what_the_settings_say_now(cfg, con, monkeypatch, capsys):
+    """lineagebox serve, as the web container runs it: on the address and port given, over plain HTTP until HTTPS is
+    turned on, then again with the certificate, until it is stopped for good."""
+    import uvicorn
+
+    from lineagebox import address
+    ran, tls = [], iter(((None, ""), (("/certs/site.crt", "/certs/site.key"), "")))
+
+    class Server:
+        def __init__(self, config):
+            self.config = config
+
+        def run(self):
+            ran.append(self.config)
+
+    def watch(cfg_, server):  # HTTPS is turned on while the first is running
+        changed = threading.Event()
+        if not ran:
+            changed.set()
+        return changed
+
+    monkeypatch.setattr(uvicorn, "Server", Server)
+    monkeypatch.setattr(serving, "watch", watch)
+    monkeypatch.setattr(serving, "tls", lambda cfg_: next(tls))
+    monkeypatch.setattr(address, "start", lambda cfg_: None)
+    cli.main(["--config", config_file(cfg), "serve", "--host", "127.0.0.1", "--port", "8123"])
+    assert [(c.host, c.port, c.ssl_certfile) for c in ran] == [("127.0.0.1", 8123, None),
+                                                               ("127.0.0.1", 8123, "/certs/site.crt")]
+    assert not ran[0].proxy_headers and ran[0].app is ran[1].app
+    said = capsys.readouterr().out
+    assert "LineageBox on http://127.0.0.1:8123" in said and "LineageBox on https://127.0.0.1:8123" in said
+
+
 def test_turning_https_off_from_the_command_line(cfg, monkeypatch, capsys):
     con = db.connect(cfg)
     cert, key, _ = make_cert(cfg.data_dir / "certs")
     settings.save(con, cfg, {"tls_cert": str(cert), "tls_key": str(key)})
-    config_file = cfg.data_dir / "test-config.toml"
-    config_file.write_text(f'media_root = "{cfg.share_root.as_posix()}"\ndata_dir = "{cfg.data_dir.as_posix()}"\n')
-    cli.main(["--config", str(config_file), "https"])
+    file = config_file(cfg)
+    cli.main(["--config", file, "https"])
     assert "photos.example.com" in capsys.readouterr().out
-    cli.main(["--config", str(config_file), "https", "off"])
+    cli.main(["--config", file, "https", "off"])
     assert "HTTPS is off" in capsys.readouterr().out
     assert settings.current(con, cfg).tls_cert == ""
     con.close()

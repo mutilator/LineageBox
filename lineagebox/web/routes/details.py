@@ -40,8 +40,19 @@ ACCESS = {
 
 @router.post("/api/people/{person_id}/link", dependencies=[Depends(from_app)])
 def link_person(person_id: int, body: LinkBody, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
+    """Add a relative or friend by name and word. A word that looks like a family word misspelled ("daugther") is
+    asked about first (app.js choose, a box holding the right one): kept, it would be a label like coworker, and the
+    family tree wouldn't have them."""
     if catalog.person(c, person_id) is None:
         raise HTTPException(404, "No such person")
+    word = " ".join(body.word.split())
+    if not body.checked and (near := family.near_word(word)):
+        return {"choose": {
+            "title": f"Did you mean {near}?",
+            "text": f"“{word}” isn't a family word. Kept as it is, it is a label like coworker, and doesn't place "
+                    f"{body.name} in the family tree.",
+            "value": near, "keep": word, "field": "word", "again": {"checked": True},
+            "yes": "Add", "no": f"Keep {word}"}}
     with_parent = int(body.with_parent) if body.with_parent.isdecimal() else None
     if with_parent is not None and catalog.person(c, with_parent) is None:  # removed since the page was made
         raise HTTPException(404, "No such person: the other parent was merged or removed since. Reload the page.")
@@ -52,7 +63,7 @@ def link_person(person_id: int, body: LinkBody, v=Depends(viewer), c=Depends(con
 
     def link():
         other = existing or people.person_id(w, body.name, body.name_id, seen_people(v), added_by(v))
-        family.link(w, person_id, body.word, other, with_parent, seen_people(v))
+        family.link(w, person_id, body.word, other, with_parent, seen_people(v), as_typed=body.checked)
 
     with changes.tracking(w, v, "family", f"Added {body.name} as {name}'s {body.word}",
                           family_spec(v, person_id, with_parent, existing)):
@@ -152,8 +163,8 @@ def set_sex(person_id: int, body: SexBody, v=Depends(viewer), c=Depends(con), w=
 
 @router.post("/api/people/{person_id}/details", dependencies=[Depends(from_app)])
 def set_details(person_id: int, body: DetailsBody, v=Depends(viewer), c=Depends(con), w=Depends(writer)):
-    """The birth date and "passed away": a birth event (kept, with its place, when the date is cleared) and a
-    death with no date."""
+    """The birth date and "passed away": a birth event (kept, with its place and note, when the date is cleared) and
+    a death with no date."""
     if catalog.person(c, person_id) is None:
         raise HTTPException(404, "No such person")
     with changes.tracking(w, v, "person", f"Changed {catalog.person(c, person_id)['name']}'s birth date",
@@ -162,10 +173,11 @@ def set_details(person_id: int, body: DetailsBody, v=Depends(viewer), c=Depends(
 
 
 def save_details(person_id: int, body: DetailsBody, c, w):
-    birth = c.execute("SELECT id, place FROM event WHERE person_id = ? AND tag = 'BIRT'", (person_id,)).fetchone()
-    if body.birth_date or (birth and birth["place"]):
-        events.save(w, birth["id"] if birth else None, tag="BIRT", person_id=person_id,
-                    date_text=body.birth_date, place=(birth["place"] or "") if birth else "")
+    birth = c.execute("SELECT id, date, place, type, note FROM event WHERE person_id = ? AND tag = 'BIRT'",
+                      (person_id,)).fetchone()
+    if body.birth_date.strip() or birth and (birth["place"] or birth["type"] or birth["note"]):
+        events.save(w, birth["id"] if birth else None, tag="BIRT", person_id=person_id, date_text=body.birth_date,
+                    place=None, kind=None, note=None)
     elif birth:
         events.delete(w, birth["id"])
     events.set_deceased(w, person_id, bool(body.deceased))
@@ -182,18 +194,21 @@ def save_event(person_id: int, body: EventBody, v=Depends(viewer), c=Depends(con
         row = c.execute("SELECT * FROM event WHERE id = ?", (body.id,)).fetchone()
         if row is None or person_id not in (row["person_id"], row["couple_a"], row["couple_b"]):
             raise HTTPException(404, "No such event")
-    partner = int(body.partner) if str(body.partner).isdecimal() else None
-    people_or_404(c, partner)
     tag = body.tag.upper()
+    chosen = body.partner if body.together is None or tag != "EVEN" else body.together
+    partner = int(chosen) if str(chosen).isdecimal() else None
+    people_or_404(c, partner)
     if tag not in events.COUPLE_EVENTS:
         partner = None  # the form's partner choice is for couples' events only
     elif tag != "EVEN" and partner is None:
         raise HTTPException(400, "Pick who they married, were engaged to or divorced.")
+    said = {"date_text": body.date, "place": body.place, "kind": body.type, "note": body.note}
+    if body.id is None:  # the Add form for a birth that is there already: a box left empty takes nothing from it
+        said = {k: text or None for k, text in said.items()}
     with changes.tracking(w, v, "person", f"Saved a life event of {catalog.person(c, person_id)['name']}",
                           family_spec(v, person_id, partner)):
         events.save(w, body.id, tag=body.tag, person_id=None if partner else person_id,
-                    couple=(person_id, partner) if partner else None, date_text=body.date,
-                    place=body.place, kind=body.type, note=body.note)
+                    couple=(person_id, partner) if partner else None, **said)
     return {"message": "Saved."}
 
 
@@ -235,8 +250,15 @@ def add_name(person_id: int, body: OtherNameBody, v=Depends(viewer), c=Depends(c
             "value": whole, "keep": word, "field": "name", "again": {"checked": True},
             "yes": "Save", "no": f"Keep just {word}"}}
     with changes.tracking(w, v, "person", f"Gave {person['name']} another name, {' '.join(body.name.split())}",
-                          family_spec(v, person_id)):
-        events.add_name(w, person_id, body.name, body.type)
+                          family_spec(v, person_id)) as kept:
+        now = events.add_name(w, person_id, body.name, body.type)
+    if now == "birth":  # said by hand, so theirs to change
+        return {"message": f"Saved. {person['name']} is entered as a birth name too. If it is their married name, say "
+                           "so beside Name, under Edit.", "undo": kept.id}
+    if now:  # worked out, so said, to put right if it's wrong
+        as_what = "their married name" if now == "married" else "a name they are also known as"
+        return {"message": f"Saved. {person['name']} counts as {as_what} from now on. If that's wrong, choose the kind "
+                           "of name beside Name, under Edit.", "undo": kept.id}
     return {}
 
 

@@ -226,7 +226,7 @@ def test_recognition_learns_from_the_clearest_hand_named_face_of_a_person_in_a_v
     con.executemany("UPDATE face SET person_id = 1, assigned_by = 'user' WHERE id = ?", [(f,) for f in photos])
     con.commit()
     who, K, theirs = people._hand_named_faces(con)
-    assert who == [1] and len(K) == 4 and len(theirs[0]) == 4  # the clearest in each video, both photos' faces
+    assert who == [1] and len(K) == 4 and len(K[theirs[0]]) == 4  # the clearest in each video, both photos' faces
     wanted = {clear, tied_1, *photos}
     taught = {r[0] for r in con.execute(f"SELECT id FROM {people._TEACHING}")}
     assert taught == wanted  # equal clearness: the lowest id

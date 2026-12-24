@@ -36,6 +36,8 @@ x-lineagebox: &lineagebox
     LINEAGEBOX_WEB_TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
     LINEAGEBOX_WEB_TLS_CERT: ${TLS_CERT:-}
     LINEAGEBOX_WEB_TLS_KEY: ${TLS_KEY:-}
+    LINEAGEBOX_TELEMETRY_ENABLED: ${LINEAGEBOX_TELEMETRY_ENABLED:-}   # usage reports (docs/telemetry.md)
+    LINEAGEBOX_TELEMETRY_SEND: ${LINEAGEBOX_TELEMETRY_SEND:-}
 
 # The photos and the catalog: folders that must be there already. Docker would make a missing one itself, as root, which
 # LineageBox couldn't write, and a mistyped PHOTOS would look like an empty library: this stops at "bind source path
@@ -53,7 +55,7 @@ services:
       # like the home network to LineageBox. To answer on one network only, set BIND to this machine's address on it.
       - "${BIND:-0.0.0.0}:${PORT:-8000}:8000"
     volumes:
-      - *photos    # writable here: cleanup moves photos to a Removed folder in the same source, when someone asks it to
+      - *photos    # writable here: cleanup, reorganizing, uploads and writing into files, when someone asks for them
       - *catalog   # on this machine's own disk, never a network share
   worker:
     <<: *lineagebox
@@ -66,7 +68,8 @@ services:
     command: ["copies"]
     volumes:
       - *photos    # each 720p copy goes next to its video (00005.MTS.720p.mp4), and, when they are on in Settings,
-                   # each photo's XMP sidecar next to it (IMG_1234.JPG.xmp); nothing else is written
+                   # each photo's XMP sidecar next to it (IMG_1234.JPG.xmp), and, when Backs of prints is on, the dates
+                   # read there into the files
       - *catalog
   updater:
     # Installs a newer LineageBox when an admin presses Update now on the Status page. It is the one container with

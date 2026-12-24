@@ -9,10 +9,12 @@ PC, and the setup for working on the code. For a long-running install, Docker is
 - **Python 3.12** or newer.
 - **ffmpeg and ffprobe** on the `PATH`, for videos. Without them, photos still work. `LINEAGEBOX_FFMPEG` can name the
   folder they are in instead.
-- **ExifTool** on the `PATH` (optional). LineageBox uses it to write confirmed rotations, and on an admin's word the
-  family's names, captions and places, into photo files. XMP sidecars beside the photos don't need it.
+- **ExifTool** on the `PATH` (optional). LineageBox uses it to write into photo files: confirmed rotations, on an
+  admin's word the family's names, captions and places, and, when **Backs of prints** is on, the dates read there. XMP
+  sidecars beside the photos don't need it.
 - **Ollama** (optional), for AI descriptions: [ollama.com/download](https://ollama.com/download), then
-  `ollama pull qwen3.5:4b`. See [docs/ollama.md](../ollama.md).
+  `ollama pull qwen3.5:4b`, and `ollama pull nomic-embed-text` for search by meaning. See
+  [docs/ollama.md](../ollama.md).
 
 ## 1. Install
 
@@ -37,11 +39,19 @@ On macOS or Linux:
 `faces` adds InsightFace and onnxruntime for face recognition, and `dev` adds the test tools. Leave out `faces` to try
 LineageBox without face recognition.
 
-**With an NVIDIA graphics card**, faces are found about 30 times faster with the GPU build of onnxruntime:
+**With an NVIDIA graphics card**, faces are found about 30 times faster with the GPU build of onnxruntime. Install it
+into `.venv`, on Windows (PowerShell):
+
+```powershell
+.\.venv\Scripts\python.exe -m pip uninstall -y onnxruntime
+.\.venv\Scripts\python.exe -m pip install "onnxruntime-gpu[cuda,cudnn]"
+```
+
+On Linux:
 
 ```sh
-python -m pip uninstall -y onnxruntime
-python -m pip install "onnxruntime-gpu[cuda,cudnn]"
+.venv/bin/python -m pip uninstall -y onnxruntime
+.venv/bin/python -m pip install "onnxruntime-gpu[cuda,cudnn]"
 ```
 
 ## 2. Configure

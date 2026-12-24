@@ -32,6 +32,10 @@ FIELD_LIMIT = 200
 TEXT_LIMIT = 100_000  # characters a person may type for one page
 SUMMARY_LIMIT = 1000
 UNDATED = "undated"
+# A page's own number among the retries of "read papers" (retry.py), for a paper_page row p: a scan's is its image's id,
+# which goes with it wherever it is moved; a paper file's page has no image, and is told by the file and its number,
+# below zero, where no image's id is
+PAGE_ITEM = "coalesce(p.image_id, -(p.paper_id * 10000 + p.n))"
 
 
 class Problem(errors.Problem):
@@ -81,8 +85,6 @@ def mark(con: sqlite3.Connection, image_id: int, kind: str, title: str) -> None:
         raise Problem("This is a page of another document: change that document instead.")
     documents.save(con, image_id, kind, title)
     con.execute("UPDATE document SET source = 'user' WHERE image_id = ?", (image_id,))
-    con.execute("""INSERT INTO paper_page(paper_id, n, image_id) SELECT ?, 1, ?
-                   WHERE NOT EXISTS (SELECT 1 FROM paper_page WHERE paper_id = ?)""", (image_id, image_id, image_id))
     _checked(con, image_id, True)
 
 
@@ -140,18 +142,26 @@ def collection(con: sqlite3.Connection, paper_id: int) -> sqlite3.Row | None:
 
 
 def beside(con: sqlite3.Connection, paper_id: int, most: int = BESIDE) -> list[sqlite3.Row]:
-    """Scans after a paper in its folder, by name, to put with it as its next pages: photos that aren't a page of a
-    paper already (a paper of one page may be: its words come along)."""
+    """Scans after a paper in its folder, by name as a scanner numbers them (Scan 2 before Scan 10), to put with it as
+    its next pages: photos that aren't a page of a paper already (a paper of one page may be: its words come along)."""
     first = con.execute("SELECT f.folder_id, f.path FROM file f WHERE f.image_id = ? AND NOT f.missing ORDER BY f.id "
                         "LIMIT 1", (paper_id,)).fetchone()
     if first is None:
         return []
-    return con.execute(f"""
+    found = con.execute(f"""
         SELECT i.id, i.sha256, min(f.path) AS path, (SELECT title FROM document d WHERE d.image_id = i.id) AS title
         FROM file f JOIN image i ON i.id = f.image_id
-        WHERE f.folder_id = ? AND f.path > ? AND NOT f.missing AND i.media = 'photo' AND i.id != ? AND {VISIBLE}
+        WHERE f.folder_id = ? AND NOT f.missing AND i.media = 'photo' AND i.id != ? AND {VISIBLE}
           AND (SELECT count(*) FROM paper_page p WHERE p.paper_id = i.id) <= 1
-        GROUP BY i.id ORDER BY path LIMIT ?""", (first["folder_id"], first["path"], paper_id, most)).fetchall()
+        GROUP BY i.id""", (first["folder_id"], paper_id)).fetchall()
+    after = _numbered(first["path"])
+    return sorted((r for r in found if _numbered(r["path"]) > after), key=lambda r: _numbered(r["path"]))[:most]
+
+
+def _numbered(path: str) -> tuple:
+    """A key to sort files by name with the numbers in them as numbers. The parts take turns, words and then a number,
+    so that like is compared with like."""
+    return tuple(int(part) if n % 2 else part for n, part in enumerate(re.split(r"([0-9]+)", path.casefold()))), path
 
 
 def add_pages(con: sqlite3.Connection, paper_id: int, image_ids: list[int]) -> int:
@@ -197,7 +207,8 @@ def add_pages(con: sqlite3.Connection, paper_id: int, image_ids: list[int]) -> i
 
 def take_out(con: sqlite3.Connection, paper_id: int, n: int) -> int:
     """A later page leaves its paper and is a scan of its own again: a paper of one page, with its words, of the same
-    kind. Returns its image's id. Doesn't commit."""
+    kind, and linked to those the page names and those linked to the whole paper. Returns its image's id. Doesn't
+    commit."""
     page = con.execute("SELECT * FROM paper_page WHERE paper_id = ? AND n = ?", (paper_id, n)).fetchone()
     if page is None:
         raise Problem("No such page.")
@@ -216,8 +227,9 @@ def take_out(con: sqlite3.Connection, paper_id: int, n: int) -> int:
                    VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (image_id, image_id, page["text"], page["text_source"], page["unsure"], page["blank"],
                  page["model"], page["version"], page["read_at"], page["edited_at"]))
-    for r in con.execute("SELECT * FROM paper_person WHERE paper_id = ? AND pages IS NOT NULL", (paper_id,)).fetchall():
-        if n in page_list(r["pages"]):  # on that page: in the paper it is now
+    for r in con.execute("SELECT * FROM paper_person WHERE paper_id = ?", (paper_id,)).fetchall():
+        at = page_list(r["pages"])
+        if n in at or not at:  # on that page, or anywhere in the paper as far as is known: in the paper it is now
             con.execute("""INSERT INTO paper_person(paper_id, person_id, role, name, state, at) VALUES (?, ?, ?, ?, ?, ?)""",
                         (image_id, r["person_id"], r["role"], r["name"], r["state"], r["at"]))
     _renumber(con, paper_id)  # and no longer on a page of this one
@@ -297,17 +309,25 @@ def _repage_people(con: sqlite3.Connection, paper_id: int, new_of: dict[int, int
 
 def _carry_people(con: sqlite3.Connection, one_page: int, paper_id: int, n: int) -> None:
     """The people linked to a paper of one page that is now page n of another: linked to that one, on page n.
-    Someone linked to it already keeps their link, with page n added to the pages they are on (if those are known)."""
+    Someone linked to it already keeps their link, with page n added to the pages they are on (if those are known).
+    What a person said of them, on either, wins over the AI's guess, which goes when the paper is summed up again; that
+    it is them, on one page, over that it isn't, on another."""
+    rank = {"suggested": 0, "auto": 1, "not": 2, "user": 3}
     for r in con.execute("SELECT * FROM paper_person WHERE paper_id = ?", (one_page,)).fetchall():
-        have = con.execute("SELECT pages FROM paper_person WHERE paper_id = ? AND person_id = ?",
+        have = con.execute("SELECT state, pages FROM paper_person WHERE paper_id = ? AND person_id = ?",
                            (paper_id, r["person_id"])).fetchone()
-        if have is None:
+        pages = json.dumps([n])
+        if have is not None and {have["state"], r["state"]} <= {"auto", "user"}:  # on this page and others
+            pages = json.dumps(sorted({*page_list(have["pages"]), n})) if have["pages"] is not None else None
+        if have is None or rank[r["state"]] > rank[have["state"]]:
             con.execute("""INSERT INTO paper_person(paper_id, person_id, role, name, state, at, pages)
-                           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                        (paper_id, r["person_id"], r["role"], r["name"], r["state"], r["at"], json.dumps([n])))
-        elif have["pages"] is not None:
+                           VALUES (?, ?, ?, ?, ?, ?, ?)
+                           ON CONFLICT(paper_id, person_id) DO UPDATE SET role = excluded.role, name = excluded.name,
+                             state = excluded.state, at = excluded.at, pages = excluded.pages""",
+                        (paper_id, r["person_id"], r["role"], r["name"], r["state"], r["at"], pages))
+        elif have["state"] in ("auto", "user") and r["state"] in ("auto", "user"):
             con.execute("UPDATE paper_person SET pages = ? WHERE paper_id = ? AND person_id = ?",
-                        (json.dumps(sorted({*page_list(have["pages"]), n})), paper_id, r["person_id"]))
+                        (pages, paper_id, r["person_id"]))
 
 
 def people_on_pages(con: sqlite3.Connection, paper_id: int) -> dict[int, list[int]]:
@@ -318,15 +338,18 @@ def people_on_pages(con: sqlite3.Connection, paper_id: int) -> dict[int, list[in
 
 
 def their_pages(con: sqlite3.Connection, person_id: int) -> dict[int, dict]:
-    """paper id -> the pages of it someone is on, for each paper linked to them with its pages known: {'at': [3, 4],
-    'label': "3-4", 'cover': the thumbnail of the first of them (a scan's own page; a file's pages have none)}."""
+    """paper id -> the pages of it someone is on, of those the connection sees, for each paper linked to them with its
+    pages known: {'at': [3, 4], 'label': "3-4", 'cover': the thumbnail of the first of them (a scan's own page; a
+    file's pages have none)}."""
     out = {}
     for paper_id, pages in con.execute("""SELECT paper_id, pages FROM paper_person WHERE person_id = ?
                                           AND state IN ('auto', 'user') AND pages IS NOT NULL""", (person_id,)):
-        if ns := page_list(pages):
-            cover = con.execute("""SELECT i.sha256 FROM paper_page p JOIN image i ON i.id = p.image_id
-                                   WHERE p.paper_id = ? AND p.n = ?""", (paper_id, ns[0])).fetchone()
-            out[paper_id] = {"at": ns, "label": page_ranges(ns), "cover": cover[0] if cover else None}
+        found = con.execute("""SELECT p.n, i.sha256 FROM paper_page p LEFT JOIN image i ON i.id = p.image_id
+                               WHERE p.paper_id = ? AND p.n IN (SELECT value FROM json_each(?)) ORDER BY p.n""",
+                            (paper_id, json.dumps(page_list(pages)))).fetchall()
+        if found:
+            ns = [r[0] for r in found]
+            out[paper_id] = {"at": ns, "label": page_ranges(ns), "cover": found[0][1]}
     return out
 
 
@@ -338,6 +361,7 @@ def set_text(con: sqlite3.Connection, paper_id: int, n: int, text: str) -> None:
     text = papers.tidy(str(text or ""))[:TEXT_LIMIT]
     con.execute("""UPDATE paper_page SET text = ?, text_source = 'user', unsure = NULL, blank = 0, edited_at = ?
                    WHERE paper_id = ? AND n = ?""", (text, clock.now(), paper_id, n))
+    _forget_tries(con, paper_id, n)
 
 
 def read_again(con: sqlite3.Connection, paper_id: int, n: int) -> None:
@@ -352,7 +376,13 @@ def read_again(con: sqlite3.Connection, paper_id: int, n: int) -> None:
         raise Problem("Its words are the file's own.")
     con.execute("""UPDATE paper_page SET text = NULL, text_source = NULL, unsure = NULL, blank = 0, model = NULL,
                    version = NULL, read_at = NULL WHERE paper_id = ? AND n = ?""", (paper_id, n))
-    con.execute("DELETE FROM retry WHERE stage = 'papers' AND item_id = ?", (paper_id,))
+    _forget_tries(con, paper_id, n)
+
+
+def _forget_tries(con: sqlite3.Connection, paper_id: int, n: int) -> None:
+    """The AI's failures to read a page don't count any more: it has its words, or is to be read afresh."""
+    con.execute(f"""DELETE FROM retry WHERE stage = 'papers' AND item_id =
+                    (SELECT {PAGE_ITEM} FROM paper_page p WHERE p.paper_id = ? AND p.n = ?)""", (paper_id, n))
 
 
 @dataclass
@@ -367,23 +397,30 @@ class Details:
 
 def set_details(con: sqlite3.Connection, paper_id: int, d: Details) -> None:
     """What a person says a paper is: its kind, title, the date it was written, who wrote it and to whom. Kept as
-    theirs. Raises Problem for a date that can't be read. Doesn't commit."""
-    if get(con, paper_id) is None:
+    theirs. Raises Problem for a date that can't be read, unless it is the one the paper has ("Sunday evening", as it
+    says on it): that one is kept, with the days it was found to mean. Doesn't commit."""
+    paper = get(con, paper_id)
+    if paper is None:
         raise Problem("No such document.")
     kind, title = " ".join(d.kind.split())[:60], " ".join(d.title.split())[:TITLE_LIMIT]
     if not kind:
         raise Problem("Say what kind of document it is.")
     written = " ".join(d.written.split())[:120]
+    same = written == " ".join((paper["written"] or "").split())[:120]
     try:
-        first, last = _span_of(con, written, strict=True)
+        first, last = _span_of(con, written, strict=not same)
     except dates.Problem as e:
         raise Problem(f"The date it was written: {e}") from None
+    if same and first is None:
+        first, last = paper["written_from"], paper["written_to"]
     con.execute("""UPDATE document SET kind = ?, title = ?, written = ?, written_from = ?, written_to = ?, sender = ?,
                                        recipient = ?, source = 'user' WHERE image_id = ?""",
                 (kind, title or kind, written or None, first, last, _short(d.sender), _short(d.recipient), paper_id))
     if d.summary is not None:
+        # one they took off is kept as none (""): NULL, a paper without one yet, has the AI write it (paper_cards.keep)
+        none = None if paper["summary"] is None else ""
         con.execute("UPDATE document SET summary = ? WHERE image_id = ?",
-                    (" ".join(d.summary.split())[:SUMMARY_LIMIT] or None, paper_id))
+                    (" ".join(d.summary.split())[:SUMMARY_LIMIT] or none, paper_id))
 
 
 def _short(text: str | None) -> str | None:
@@ -490,7 +527,7 @@ def facets(con: sqlite3.Connection) -> dict:
 
 # How a paper is someone's, the nearest first: about them, by or to them (the card's word or a person's: paper_person),
 # a record of them or of one of their life events (citation), showing them (a face named on one of its pages, or
-# added by hand), or naming them in passing.
+# added to one by hand), or naming them in passing.
 NEAR = {"about": 0, "wrote": 0, "received": 0, "record": 1, "shown": 2, "named": 3}
 LINKS = """
     SELECT paper_id, person_id, role AS how FROM paper_person WHERE state IN ('auto', 'user')
@@ -505,7 +542,9 @@ LINKS = """
       WHERE f.person_id IS NOT NULL AND f.assigned_by IN ('user', 'auto')
     UNION ALL SELECT i.page_of, f.person_id, 'shown' FROM image i JOIN face f ON f.image_id = i.id
       WHERE i.page_of IS NOT NULL AND f.person_id IS NOT NULL AND f.assigned_by IN ('user', 'auto')
-    UNION ALL SELECT d.image_id, l.person_id, 'shown' FROM document d JOIN image_person l ON l.image_id = d.image_id"""
+    UNION ALL SELECT d.image_id, l.person_id, 'shown' FROM document d JOIN image_person l ON l.image_id = d.image_id
+    UNION ALL SELECT i.page_of, l.person_id, 'shown' FROM image i JOIN image_person l ON l.image_id = i.id
+      WHERE i.page_of IS NOT NULL"""
 SAMPLE = 3  # papers shown on someone's card on the Historical page
 
 
@@ -658,7 +697,8 @@ def related(con: sqlite3.Connection, paper_id: int) -> list[dict]:
 def counts(con: sqlite3.Connection) -> dict:
     """For Status: papers, their pages, and the pages waiting to be read (not blank, no words yet, readable)."""
     one = lambda sql: con.execute(sql).fetchone()[0]  # noqa: E731
+    pages = f"""SELECT count(*) FROM paper_page p JOIN document d ON d.image_id = p.paper_id
+                 JOIN image i ON i.id = p.paper_id WHERE {VISIBLE}"""
     return {"papers": one(f"SELECT count(*) FROM document d JOIN image i ON i.id = d.image_id WHERE {VISIBLE}"),
-            "pages": one("SELECT count(*) FROM paper_page"),
-            "to_read": one("""SELECT count(*) FROM paper_page p JOIN document d ON d.image_id = p.paper_id
-                              WHERE p.text IS NULL AND NOT p.blank AND d.unreadable IS NULL""")}
+            "pages": one(pages),
+            "to_read": one(f"{pages} AND p.text IS NULL AND NOT p.blank AND d.unreadable IS NULL")}

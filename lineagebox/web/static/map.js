@@ -1,5 +1,6 @@
 // The Map page (map.html): photos and family events on OpenStreetMap, by years. #map carries what the server knows:
-// data-tiles and data-attribution (the [map] config) and data-admin (folders and places are the admins' to fix).
+// data-tiles and data-attribution (the [map] config), data-admin (folders and places are the admins' to fix) and
+// data-lookup (a place may be looked up again on OpenStreetMap: Settings → Map).
 // With ?place=image:<id> (or folder:<id>, for an admin) it also puts that photo or folder on the map by hand, and with
 // start:<id> or end:<id> where an album's journey started or ended: see placing() below.
 document.addEventListener("DOMContentLoaded", () => {
@@ -38,11 +39,12 @@ document.addEventListener("DOMContentLoaded", () => {
     try { localStorage.setItem("lineagebox-map-hidden", JSON.stringify([...hidden])); } catch {}
   });
   // The years shown are those between the slider's two ends (#year-from and #year-to), whichever way round they are:
-  // either may be dragged past the other. current: [first, last] of what is shown, or null for every year.
+  // either may be dragged past the other. current: [first, last] of the years asked for, or null for every year;
+  // shown: of those on the map, which stay there when what was asked for can't be loaded.
   const from = document.getElementById("year-from"), to = document.getElementById("year-to");
   const range = document.getElementById("year-range"), label = document.getElementById("year-label");
   const note = document.getElementById("map-note"), bars = document.getElementById("years");
-  let years = [], current = null, fitted = false, journeysDrawn = false;
+  let years = [], current = null, shown = null, fitted = false, journeysDrawn = false;
   const picked = () => [Math.min(from.value, to.value), Math.max(from.value, to.value)].map(Number);
   const wanted = () => {  // what the slider says to show: null when it takes in every year
     const [first, last] = picked();
@@ -96,7 +98,8 @@ document.addEventListener("DOMContentLoaded", () => {
       const remove = el("button", { type: "button", className: "quiet", textContent: t("Not a place") });
       relook.onclick = () => fix(p.name, input.value);
       remove.onclick = () => fix(p.name, "");
-      popup.append(el("details", {}, el("summary", { textContent: t("Wrong place?") }), input, relook, remove));
+      popup.append(el("details", {}, el("summary", { textContent: t("Wrong place?") }),
+                      ...("lookup" in box.dataset ? [input, relook] : []), remove));
     }
     return popup;
   }
@@ -116,9 +119,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const DRAWING = 900, AT_A_STOP = 220;  // ms: drawing one leg, and the wait at the place it reaches
 
-  function journeyStop(s) {
-    return L.circleMarker([s.lat, s.lon], { radius: 4, color: kinds.journeys.color, weight: 2, fillOpacity: 0.9,
-                                            interactive: false });
+  function journeyStop(at) {
+    return L.circleMarker(at, { radius: 4, color: kinds.journeys.color, weight: 2, fillOpacity: 0.9,
+                                interactive: false });
   }
 
   function journeyArrow(points) {  // which way the leg went, in the middle of its arc
@@ -133,19 +136,27 @@ document.addEventListener("DOMContentLoaded", () => {
   // A journey is drawn as travel maps do it: the first place, then a dashed arc bowing out to the next, a place
   // again, and so on. Every journey on the map draws at the same time, once, when the page opens; after that (a
   // year picked, a layer ticked again) they are simply there, as they are for anyone who asked for less movement.
+  // One over the Pacific runs on past the edge of the world (wayRound), while the photos' circles are in the world
+  // itself: it is drawn a second time, moved a world over, so that it comes in from the other edge to its other stops.
   function drawJourney(j, drawing) {
-    const at = j.stops.map((s) => [s.lat, s.lon]);
+    const at = wayRound(j.stops);
+    const worlds = [...new Set(at.map((p, i) => Math.round((p[1] - j.stops[i].lon) / 360)))];
+    const drawn = worlds.flatMap((n, i) => drawWay(j, at.map(([lat, lng]) => [lat, lng - 360 * n]), drawing, i === 0));
+    return drawn.filter((p) => Math.abs(p[1]) <= 180);
+  }
+
+  function drawWay(j, at, drawing, first) {
     const arcs = at.slice(1).map((b, i) => arcThrough(map, at[i], b));
     const line = L.polyline([], { color: kinds.journeys.color, weight: 3, opacity: 0.9, dashArray: "7 8",
                                   lineCap: "round" })
       .bindPopup(() => journeyPopup(j), { maxWidth: 280 }).addTo(layers.journeys);
-    reachable(line, tn("{name}: {n} stop", "{name}: {n} stops", j.stops.length, { name: j.name }));
-    journeyStop(j.stops[0]).addTo(layers.journeys);
+    if (first) reachable(line, tn("{name}: {n} stop", "{name}: {n} stops", j.stops.length, { name: j.name }));
+    journeyStop(at[0]).addTo(layers.journeys);
     if (!drawing) {
       line.setLatLngs(arcs.flat());
       arcs.forEach((points, i) => {
         journeyArrow(points).addTo(layers.journeys);
-        journeyStop(j.stops[i + 1]).addTo(layers.journeys);
+        journeyStop(at[i + 1]).addTo(layers.journeys);
       });
       return arcs.flat();
     }
@@ -160,7 +171,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (part < 1) { requestAnimationFrame(frame); return; }
         done = done.concat(points);
         journeyArrow(points).addTo(layers.journeys);
-        journeyStop(j.stops[leg + 1]).addTo(layers.journeys);
+        journeyStop(at[leg + 1]).addTo(layers.journeys);
         if (leg + 1 < arcs.length) setTimeout(() => walk(leg + 1), AT_A_STOP);
       };
       requestAnimationFrame(frame);
@@ -249,16 +260,32 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  async function show(span) {
-    current = span;
-    const r = await fetch(span ? `/api/map?from=${span[0]}&to=${span[1]}` : "/api/map");
-    if (!r.ok) { note.textContent = t("The map's photos didn't load ({status}): try the page again.", { status: r.status }); return; }
-    const d = await r.json();
-    if (current !== span) return;  // the slider moved on while this was on its way: its own answer is coming
-    if (!years.length) { years = d.years; drawYears(); }
+  // the slider's ends put at the years on the map
+  function pointed(span) {
     if (!span) [from.value, to.value] = [from.min, from.max];
     else if (picked().join() !== span.join()) [from.value, to.value] = span;  // a bar picked them
     painted();
+  }
+
+  async function show(span) {
+    current = span;
+    let d = null, status = 0;  // 0: the server couldn't be reached
+    try {
+      const r = await fetch(span ? `/api/map?from=${span[0]}&to=${span[1]}` : "/api/map");
+      status = r.status;
+      if (r.ok) d = await r.json();
+    } catch { status = 0; }
+    if (current !== span) return;  // the slider moved on while this was on its way: its own answer is coming
+    if (!d) {
+      current = shown;
+      pointed(shown);
+      note.textContent = status ? t("The map's photos didn't load ({status}): try the page again.", { status })
+        : t("The map's photos didn't load: check the connection and try again.");
+      return;
+    }
+    shown = span;
+    if (!years.length) { years = d.years; drawYears(); }
+    pointed(span);
     Object.values(layers).forEach((l) => l.clearLayers());
     const points = [];
     for (const p of d.places) {
@@ -333,7 +360,7 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("placing-title").textContent = end
       ? (kind === "start" ? t("Where did “{name}” start?", { name: target.title })
         : t("Where did “{name}” end?", { name: target.title }))
-      : target.ids ? t("Where were {what} taken?", { what: target.title })
+      : target.ids?.length > 1 ? t("Where were {what} taken?", { what: target.title })
         : t("Where was {what} taken?", { what: target.title });
     if (end) {
       where.textContent = kind === "start"
@@ -373,6 +400,8 @@ document.addEventListener("DOMContentLoaded", () => {
     // the pin to the very spot keeps it, while the pin stays in the place (its outline, else 10 km around); a click
     // elsewhere is a spot of its own, named by its nearest town.
     let found = null;
+    // A click on one of the world's copies beside it (Leaflet repeats it, zoomed out) gives a longitude past 180: the
+    // pin stays where it was put, and the spot is that place in the world itself (wrap).
     const within = (ll) => found && (found.box
       ? L.latLngBounds([found.box[0], found.box[1]], [found.box[2], found.box[3]]).pad(0.5).contains(ll)
       : map.distance(ll, [found.lat, found.lon]) <= 10000);
@@ -382,7 +411,7 @@ document.addEventListener("DOMContentLoaded", () => {
         pin = L.marker(latlng, { draggable: true, icon, title: t("Drag to where it was taken"), autoPan: true }).addTo(map);
         pin.on("dragend", () => {
           save.disabled = false;
-          if (!within(pin.getLatLng())) found = null;
+          if (!within(pin.getLatLng().wrap())) found = null;
         });
       } else pin.setLatLng(latlng);
       save.disabled = false;
@@ -432,6 +461,13 @@ document.addEventListener("DOMContentLoaded", () => {
       }));
     }
     map.on("click", (e) => put(e.latlng, false));
+    // Dragged past the world's edge, the map jumps to the same view of the world itself (worldCopyJump): the pin goes
+    // to the copy looked at, or it would be left a world away, out of sight
+    map.on("move", () => {
+      if (!pin) return;
+      const at = pin.getLatLng(), worlds = Math.round((map.getCenter().lng - at.lng) / 360);
+      if (worlds) pin.setLatLng([at.lat, at.lng + 360 * worlds]);
+    });
     document.getElementById("placing-center").onclick = () => put(map.getCenter(), false);
     const send = async (body) => {
       let d;
@@ -455,7 +491,7 @@ document.addEventListener("DOMContentLoaded", () => {
       return d;
     };
     save.onclick = async () => {
-      const ll = pin.getLatLng();
+      const ll = pin.getLatLng().wrap();
       if (await send({ lat: ll.lat, lon: ll.lng, ...(found && !end ? { name: found.name } : {}) })) {
         save.disabled = true;
         clear.hidden = false;

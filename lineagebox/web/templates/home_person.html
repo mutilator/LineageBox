@@ -18,7 +18,7 @@
   <h2>{% if you %}{% trans %}Recent photos of you{% endtrans %}{% else %}{% trans name=who.name.split()[0] %}Recent photos of {{ name }}{% endtrans %}{% endif %}</h2>
   {%- if days %}
   {{ by_day(days, 3) }}
-  {%- if older %}{{ older_button(days, who.id, _("Show older photos")) }}{% endif %}
+  {%- if older %}{{ older_button(days, older, who.id, _("Show older photos")) }}{% endif %}
   {%- elif not more %}
   <p class="note">{% if you %}{% trans %}No photos of you with a day they were taken yet.{% endtrans %}{% else %}{% trans name=who.name %}No photos of {{ name }} with a day they were taken yet.{% endtrans %}{% endif %}</p>
   {%- endif %}

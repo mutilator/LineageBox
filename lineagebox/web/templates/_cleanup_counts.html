@@ -26,19 +26,24 @@
 {% call card("/cleanup/suggested", _("Suggested for removal"), n and n.photos) %}{% trans %}photos family members suggested removing:
 blank, blurry, copies, or not ones to keep. Remove them, or keep them.{% endtrans %}{% if n and n.photos %} {% trans count=n.people, num=n.people|number %}Suggested by {{ num }} person.{% pluralize %}Suggested by {{ num }} people.{% endtrans %}{% endif %}{% endcall %}
 {%- elif part == "copies" %}
-{% call card("/cleanup/copies", _("Duplicate copies"), n and n.redundant_copies) %}{% trans %}files are identical copies of photos that
+{% call card("/cleanup/copies", _("Duplicate copies"), n and n.redundant_copies) %}{% trans count=(n and n.redundant_copies) or 0 %}file is an identical copy of a photo that
+is also in another folder. Remove the copy from one folder; the photo stays in the other.{% pluralize %}files are identical copies of photos that
 are also in another folder. Remove the copies from one folder; the photo stays in the other.{% endtrans %}{% endcall %}
 {%- elif part == "similar" and viewer.limited %}
-{% call card("/cleanup/similar", _("Similar shots"), n and n.similar_groups) %}{% trans %}groups of burst shots and copies among the
+{% call card("/cleanup/similar", _("Similar shots"), n and n.similar_groups) %}{% trans count=(n and n.similar_groups) or 0 %}group of burst shots and copies among the
+photos you see. Suggest the extra ones for removal.{% pluralize %}groups of burst shots and copies among the
 photos you see. Suggest the extra ones for removal.{% endtrans %}{% endcall %}
 {%- elif part == "similar" %}
-{% call card("/cleanup/similar", _("Similar shots"), n and n.similar_groups) %}{% trans %}groups of burst shots and edited versions.
+{% call card("/cleanup/similar", _("Similar shots"), n and n.similar_groups) %}{% trans count=(n and n.similar_groups) or 0 %}group of burst shots and edited versions.
+Keep the best of them.{% pluralize %}groups of burst shots and edited versions.
 Keep the best of each.{% endtrans %}{% endcall %}
 {%- elif part == "blurry" and viewer.limited %}
-{% call card("/cleanup/blurry", _("Blank and blurry"), n and n.blurry) %}{% trans %}photos you see with almost no sharp detail:
+{% call card("/cleanup/blurry", _("Blank and blurry"), n and n.blurry) %}{% trans count=(n and n.blurry) or 0 %}photo you see with almost no sharp detail:
+a black frame, a lens cap, a shaky shot. Suggest it for removal.{% pluralize %}photos you see with almost no sharp detail:
 black frames, lens caps, shaky shots. Suggest them for removal.{% endtrans %}{% endcall %}
 {%- elif part == "blurry" %}
-{% call card("/cleanup/blurry", _("Blank and blurry"), n and n.blurry) %}{% trans %}photos with almost no sharp detail, worst first:
+{% call card("/cleanup/blurry", _("Blank and blurry"), n and n.blurry) %}{% trans count=(n and n.blurry) or 0 %}photo with almost no sharp detail:
+a black frame, a lens cap, a shaky shot.{% pluralize %}photos with almost no sharp detail, worst first:
 black frames, lens caps, shaky shots.{% endtrans %}
 {%- if n and n.unmeasured %} {% trans unmeasured=n.unmeasured|number %}{{ unmeasured }} photos are still being measured.{% endtrans %}{% endif %}{% endcall %}
 {%- elif part == "reference" %}
@@ -62,13 +67,16 @@ but no face was found: look again more closely, or set aside those whose people 
 {% call card("/cleanup/family", _("Family tree"), n and n.issues) %}{% trans %}things that look wrong or unfinished in the family
 tree: one parent entered, dates that can't be right, someone perhaps entered twice.{% endtrans %}{% endcall %}
 {%- elif part == "turned" and viewer.limited %}
-{% call card("/cleanup/turned", _("Turned photos"), n and n.turned) %}{% trans %}photos you uploaded, or that others shared with you,
+{% call card("/cleanup/turned", _("Turned photos"), n and n.turned) %}{% trans count=(n and n.turned) or 0 %}photo you uploaded, or that others shared with you,
+on its side or upside down, going by the faces in it. Turning it fixes its file too.{% pluralize %}photos you uploaded, or that others shared with you,
 on their side or upside down, going by the faces in them. Turning one fixes its file too.{% endtrans %}{% endcall %}
 {%- elif part == "turned" %}
-{% call card("/cleanup/turned", _("Turned photos"), n and n.turned) %}{% trans %}photos on their side or upside down, going by the
+{% call card("/cleanup/turned", _("Turned photos"), n and n.turned) %}{% trans count=(n and n.turned) or 0 %}photo on its side or upside down, going by the
+faces in it. Turning it fixes its file too, so every program shows it the right way up.{% pluralize %}photos on their side or upside down, going by the
 faces in them. Turning one fixes its file too, so every program shows it the right way up.{% endtrans %}{% endcall %}
 {%- elif part == "damaged" %}
-{% call card("/cleanup/damaged", _("Damaged files"), n and n.damaged) %}{% trans %}files a disk spoilt: cut short, partly blank, or
+{% call card("/cleanup/damaged", _("Damaged files"), n and n.damaged) %}{% trans count=(n and n.damaged) or 0 %}file a disk damaged: cut short, partly blank, or
+changed by itself{% pluralize %}files a disk damaged: cut short, partly blank, or
 changed by themselves{% endtrans %}{% if n and n.checked < n.files %} {% trans checked=n.checked|number, files=n.files|number %}({{ checked }} of
 {{ files }} checked so far){% endtrans %}{% endif %}.{% endcall %}
 {%- elif part == "changes" %}
@@ -105,5 +113,5 @@ folder for good.{% endtrans %}{% endcall %}
 {%- elif part == "described" and n and n.described < n.to_describe %}
 <p class="meta">{% trans described=n.described|number, to_describe=n.to_describe|number %}The lists based on AI descriptions cover the {{ described }} of
 {{ to_describe }} photos described so far and grow as the descriptions finish. Any search can be used
-for cleanup too: search, then “Select photos to remove”.{% endtrans %}</p>
+for cleanup too: search, then “Select photos”.{% endtrans %}</p>
 {%- endif %}

@@ -3,13 +3,12 @@ certificates of living people (private.py), to hide from family members or say a
 An admin's are the whole library's; a family member's, theirs (routes/cleanup.py: the photos they uploaded, and those
 others shared with them), which they look after themselves. Either is one change, to undo. An admin's Move to Removed
 is the tick-photos bar's (routes/photos.py); a member suggests them for removal instead (routes/removal.py)."""
-import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 
 from lineagebox import access, changes, private, settings
-from lineagebox.web.common import MEMBER, ImageIds, from_app
+from lineagebox.web.common import MEMBER, ImageIds, from_app, hiding
 from lineagebox.web.deps import con, page, paging, site, viewer, writer
 from lineagebox.web.routes.cleanup import theirs as _theirs
 from lineagebox.web.routes.face_checks import in_catalog
@@ -55,8 +54,6 @@ def private_page(request: Request, kind: str = "", pg: int = Query(1, alias="pag
     shown = [f for f in everything if not kind or f["kind"] == kind]
     p = paging(request, "private", pg, per, "50")
     p.total = len(shown)
-    if p.pg > p.pages:  # past the end (the last ones were just hidden): its last page
-        p.pg = p.pages
     own = _theirs(c, v)
     hidden = {r[0] for r in c.execute("SELECT id FROM image WHERE hidden")}
     fine = set(settings.get(c, private.OK_KEY, []))
@@ -73,9 +70,8 @@ def hide_private(body: ImageIds, v=Depends(viewer), c=Depends(con), w=Depends(wr
     Hide from family members, for the ticked photos at once."""
     ids = _ids(c, v, body.image_ids)
     n = len(ids)
-    spec = lambda _: [("image", "id IN (SELECT value FROM json_each(?))", (json.dumps(ids),))]  # noqa: E731
-    with changes.tracking(w, v, "photos", f"Hid {n} photo{'' if n == 1 else 's'} of private papers from family "
-                                          f"members", spec) as kept:
+    with hiding(w, v, f"Hid {n} photo{'' if n == 1 else 's'} of private papers from family members", "image",
+                ids) as kept:
         w.executemany("UPDATE image SET hidden = 1 WHERE id = ?", ((i,) for i in ids))
     return {"undo": kept.id, "message": f"Hidden from family members: {n} photo{'' if n == 1 else 's'}."}
 

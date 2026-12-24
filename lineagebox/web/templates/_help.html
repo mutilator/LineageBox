@@ -1,7 +1,7 @@
 {# The help panel: ? opens it on every page. The keys of this page's own boxes and buttons (data-key) are listed by
    app.js when it opens. #}
 {% set h = help_for(help_page|default("")) %}
-<dialog id="help" class="help" aria-labeledby="help-title">
+<dialog id="help" class="help" aria-labelledby="help-title">
   <form method="dialog" class="help-close"><button aria-label="{{ _('Close help') }}" title="{{ _('Close (Esc)') }}">×</button></form>
   <h2 id="help-title">{% trans title=h.title %}Help: {{ title }}{% endtrans %}</h2>
   {%- for p in h.about %}

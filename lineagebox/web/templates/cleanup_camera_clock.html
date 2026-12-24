@@ -70,13 +70,20 @@ they are, and <a href="/cleanup/changes">Recent changes</a> can undo it.{% endtr
       {%- if st.first_photo %}{{ thumb(st.first_photo) }}{% endif %}
       {%- if st.last_photo and st.last_photo.id != st.first_photo.id %}<span class="sep">…</span>{{ thumb(st.last_photo) }}{% endif %}
       <span class="clock-what">
-        {%- if st.open %}{% trans count=st.count, n=st.count|number, first=st.first|date %}{{ n }} photo from {{ first }} on, as the camera dated it{% pluralize %}{{ n }} photos from {{ first }} on, as the camera dated them{% endtrans %}
-        {%- else %}{% trans count=st.count, n=st.count|number, first=st.first|date, last=st.last|date %}{{ n }} photo from {{ first }} to {{ last }}, as the camera dated it{% pluralize %}{{ n }} photos from {{ first }} to {{ last }}, as the camera dated them{% endtrans %}{% endif %}:
+        {%- if st.open and not st.right_at %}{% trans count=st.count, n=st.count|number, first=st.first|date %}{{ n }} photo from {{ first }} on, as the camera dated it{% pluralize %}{{ n }} photos from {{ first }} on, as the camera dated them{% endtrans %}
+        {%- else %}{% trans count=st.count, n=st.count|number, first=st.first|date, last=st.until|date %}{{ n }} photo from {{ first }} to {{ last }}, as the camera dated it{% pluralize %}{{ n }} photos from {{ first }} to {{ last }}, as the camera dated them{% endtrans %}{% endif %}:
         <b>{{ moved(st.move, st.first_photo.own if st.first_photo else st.first) }}</b>
         {%- if st.drift > 0 %}{% trans amount=how_far(st.drift) %}, and {{ amount }} more by the last (its clock lost time){% endtrans %}
         {%- elif st.drift < 0 %}{% trans amount=how_far(st.drift) %}, and {{ amount }} less by the last (its clock gained time){% endtrans %}{% endif %}.
         <span class="hint inline">{% trans count=st.pins|length %}You dated {{ count }} of them.{% pluralize %}You dated {{ count }} of them.{% endtrans %}</span>
+        {%- if st.right_at %}
+        <br>{% trans when=st.right_at|date %}Its clock seems to have been set right again: moved as much as these, the photo it dated {{ when }} would be
+        in the future. The photos from that one on keep the camera's dates.{% endtrans %}{% endif %}
       </span>
+      {%- if st.right_at and st.last_photo %}
+      <button type="button" class="quiet" data-api="/api/camera-clock/{{ st.id }}/bounds" data-body='{{ {"last_id": st.last_photo.id}|tojson }}' data-reload
+        title="{{ _('The photos after its last one keep the dates the camera wrote') }}">{% trans %}End the wrong dates there{% endtrans %}</button>
+      {%- endif %}
       <button type="button" class="quiet" data-api="/api/camera-clock/{{ st.id }}/remove" data-reload
         data-confirm="{{ _("Give these %(n)s photos the camera's own dates again?", n=st.count|number) }}">{% trans %}Put them back{% endtrans %}</button>
     </li>
@@ -86,7 +93,7 @@ they are, and <a href="/cleanup/changes">Recent changes</a> can undo it.{% endtr
 {%- endif %}
 
 <div class="clock-browse">
-  <section class="clock-photos" aria-labeledby="clock-month">
+  <section class="clock-photos" aria-labelledby="clock-month">
     <p class="clock-when" aria-label="{{ _('Years') }}">
       {%- for y, n in shown.years %}<a class="chip{% if y == shown.year %} on{% endif %}" href="{{ here(year=y, month=None, page=None, photo=None) }}"{% if y == shown.year %} aria-current="true"{% endif %}>{{ y }} <small>{{ n.photos|number }}</small>{% if n.flagged %} <span class="clock-mark warn" title="{{ _('With someone not born yet') }}">⚠</span>{% endif %}</a> {% endfor %}</p>
     <p class="clock-when" aria-label="{{ _('Months') }}">
@@ -112,7 +119,7 @@ they are, and <a href="/cleanup/changes">Recent changes</a> can undo it.{% endtr
         {%- if p.flagged %}<span class="clock-mark warn" aria-label="{{ _('Someone in it not born yet') }}">⚠</span>{% endif %}
         {%- if p.pinned %}<span class="clock-mark pin" aria-label="{{ _('You said when it was really taken') }}">📌</span>{% endif %}
         {%- if p.media == "video" %}<span class="clock-mark video" aria-label="{{ _('A video') }}">▶</span>{% endif %}
-        <span class="when">{{ p.own[11:16] }}{% if p.taken_at != p.own %} <b>→ {{ p.taken_at|date(false) }}</b>{% endif %}</span>
+        <span class="when">{{ p.own[11:16] }}{% if p.taken_at != p.own %} <b>→ {{ p.date_text if p.by_hand and p.date_text else p.taken_at|date(false) }}</b>{% endif %}</span>
       </a>
       {%- endfor %}
     </div>
@@ -151,7 +158,7 @@ they are, and <a href="/cleanup/changes">Recent changes</a> can undo it.{% endtr
       <dl class="clock-facts">
         <dt>{% trans %}The camera dated it{% endtrans %}</dt><dd>{{ x.own|date }}</dd>
         {%- if x.taken_at != x.own %}
-        <dt>{% trans %}Dated now{% endtrans %}</dt><dd>{{ x.taken_at|date }}{% if x.by_hand %} <span class="hint inline">{% trans %}set by hand: stays{% endtrans %}</span>{% endif %}</dd>
+        <dt>{% trans %}Dated now{% endtrans %}</dt><dd>{{ x.date_text if x.by_hand and x.date_text else x.taken_at|date }}{% if x.by_hand %} <span class="hint inline">{% trans %}set by hand: stays{% endtrans %}</span>{% endif %}</dd>
         {%- endif %}
         {%- if x.people %}
         <dt>{% trans %}In it{% endtrans %}</dt>
@@ -226,7 +233,7 @@ they are, and <a href="/cleanup/changes">Recent changes</a> can undo it.{% endtr
 
       {%- else %}
       {#- a photo whose date nothing moved #}
-      <p>{% trans %}Its date is as the camera wrote it.{% endtrans %}{% if x.flagged %} {% trans %}Someone in it wasn't born yet then, so its clock was likely wrong.{% endtrans %}{% endif %}</p>
+      <p>{% if x.by_hand %}{% trans %}Someone set its date by hand.{% endtrans %}{% else %}{% trans %}Its date is as the camera wrote it.{% endtrans %}{% endif %}{% if x.flagged %} {% trans %}Someone in it wasn't born yet then, so its clock was likely wrong.{% endtrans %}{% endif %}</p>
       <p class="clock-actions"><a class="button primary" href="{{ here(start=x.id, end=None) }}#p{{ x.id }}">{% trans %}Its dates are wrong from this photo{% endtrans %}</a>
         {%- if x.before %}
         <button type="button" class="quiet" data-api="/api/camera-clock/{{ x.before.id }}/bounds" data-body='{{ {"last_id": x.id}|tojson }}' data-reload>{% trans when=x.before.last|date %}Add it to the photos put right before it (to {{ when }}){% endtrans %}</button>
@@ -234,7 +241,9 @@ they are, and <a href="/cleanup/changes">Recent changes</a> can undo it.{% endtr
         {%- if x.after %}
         <button type="button" class="quiet" data-api="/api/camera-clock/{{ x.after.id }}/bounds" data-body='{{ {"first_id": x.id}|tojson }}' data-reload>{% trans when=x.after.first|date %}Add it to the photos put right after it (from {{ when }}){% endtrans %}</button>
         {%- endif %}</p>
+      {%- if not x.by_hand %}
       <p class="hint">{% trans id=x.id %}Only this photo? Set its date by hand <a href="/image/{{ id }}">on its page</a>.{% endtrans %}</p>
+      {%- endif %}
       {%- endif %}
     </div>
 

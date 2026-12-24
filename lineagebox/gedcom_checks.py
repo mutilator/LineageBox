@@ -25,7 +25,7 @@ to be right about), `not` (people here they said someone isn't) and `resolve` (e
 gedcom_import.apply follows.
 """
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from lineagebox import events, family
@@ -96,7 +96,7 @@ def _show(date: str | None, place: str | None, _sort: str | None = None) -> str:
     return ", ".join(x for x in (events.show_date(date) if date else "", place or "") if x) or "?"
 
 
-def _differ(e: dict, here: tuple) -> bool:
+def differ(e: dict, here: tuple) -> bool:
     """Whether the file's event says something else than the one here (date, place, sort date): not when it says
     the same less exactly ("1946" for June 15, 1946; "Pittsburgh" for "Pittsburgh, Pennsylvania"), which isn't worth
     asking about; yes when it says it more exactly, as the file's may then be worth taking."""
@@ -120,12 +120,17 @@ class Context:
         self.g = family.load(con)
         self.rel = gi.their_relatives(data)
         self.parents_of, self.children_of, self.partners_of = defaultdict(list), defaultdict(list), defaultdict(list)
-        for fam in self.fams.values():
+        self.couples_of = defaultdict(list)  # the families whose first partner someone is: [(GEDCOM id, family)]
+        for fx, fam in self.fams.items():
+            if len(fam["partners"]) == 2:
+                self.couples_of[fam["partners"][0]].append((fx, fam))
             for p in fam["partners"]:
                 self.partners_of[p] += [q for q in fam["partners"] if q != p]
                 self.children_of[p] += fam["children"]
             for c in fam["children"]:
                 self.parents_of[c] += fam["partners"]
+        # how many in the file have each name: counted once, for a big file (notes asks for everyone in it)
+        self.called = Counter(gi.norm(self.their_name(x)) for x in self.people)
         self.their_born = {x: gi.birth_year(p["events"]) for x, p in self.people.items()}
         self.their_died = {x: next((int(e["sort"][:4]) for e in p["events"] if e["tag"] == "DEAT" and e.get("sort")),
                                    None) for x, p in self.people.items()}
@@ -135,10 +140,9 @@ class Context:
             self.our_events[r[0]].setdefault(r[1], (r[2], r[4], r[3]))
             if r[3] and r[1] in ("BIRT", "DEAT"):
                 (self.our_born if r[1] == "BIRT" else self.our_died).setdefault(r[0], int(r[3][:4]))
-        self.couple_events = defaultdict(dict)
-        for r in con.execute("SELECT couple_a, couple_b, tag, date, place, sort_date FROM event WHERE couple_a IS NOT "
-                             "NULL AND tag IN ('MARR', 'DIV') ORDER BY id"):
-            self.couple_events[(r[0], r[1])].setdefault(r[2], (r[3], r[4], r[5]))
+        self.couple_events = defaultdict(list)
+        for r in con.execute("SELECT * FROM event WHERE couple_a IS NOT NULL ORDER BY sort_date IS NULL, sort_date, id"):
+            self.couple_events[(r["couple_a"], r["couple_b"])].append(r)
         # when someone was in photos, named by hand, with dates that are known (the camera's, or set by hand)
         self.photos = {r[0]: (int(r[1][:4]), int(r[2][:4])) for r in con.execute(
             f"""SELECT f.person_id, min(i.taken_at), max(i.taken_at) FROM face f JOIN image i ON i.id = f.image_id
@@ -327,9 +331,8 @@ class Context:
         """What is worth a look about a match without making it doubtful."""
         out, g = [], self.g
         tn, on = self.their_name(x), g.name(pid)
-        namesakes = [y for y in self.people if y != x and gi.norm(self.their_name(y)) == gi.norm(tn)]
-        if namesakes:
-            out.append(f"{len(namesakes) + 1} people in the file are called {tn}: check that this one is {on}.")
+        if (called := self.called[gi.norm(tn)]) > 1:
+            out.append(f"{called} people in the file are called {tn}: check that this one is {on}.")
         theirs, ours = self.partners_of.get(x, []), set(g.partners.get(pid, {}))
         if theirs and ours and not {self.chosen.get(z) for z in theirs} & ours:
             out.append(f"Here, {on}'s partners are {', '.join(sorted(g.name(q) for q in ours))}; in the file, {tn}'s "
@@ -389,7 +392,7 @@ class Context:
             here = self.our_events.get(pid, {}).get(e["tag"]) if e["tag"] in ONE_EACH else None
             if not here or (e["tag"] in [i.key[6:] for i in out if i.code == "event"]):
                 continue
-            if _differ(e, here):
+            if differ(e, here):
                 label = events.PERSON_EVENTS[e["tag"]]
                 clash("event", f"event:{e['tag']}", f"{label}: {_show(*here)} here, {_show(e['date'], e['place'])} "
                       f"in the file.", _show(*here), _show(e["date"], e["place"]))
@@ -412,16 +415,17 @@ class Context:
             word = parent_word(sex)
             clash("parent", f"parent:{z}", f"{on}'s {word} here is {g.name(here_p)}; the file gives "
                   f"{self.their_name(z)}.", g.name(here_p), self.their_name(z), word=word, same_pid=here_p)
-        for fx, fam in self.fams.items():
-            if x not in fam["partners"] or fam["partners"][0] != x or len(fam["partners"]) != 2:
-                continue
+        for fx, fam in self.couples_of.get(x, ()):
             q = self.chosen.get(fam["partners"][1])
             if not q:
                 continue
-            here_events = self.couple_events.get((min(pid, q), max(pid, q)), {})
-            for e in fam["events"]:
-                here = here_events.get(e["tag"]) if e["tag"] in COUPLE_ONE else None
-                if here and _differ(e, here):
+            theirs, here_events = gi.couple_events(fam), self.couple_events.get((min(pid, q), max(pid, q)), [])
+            for e, pair in zip(theirs, gi.pair_events(theirs, here_events)):  # as they are brought in
+                if e["tag"] not in COUPLE_ONE or not pair or pair[0] != "here":
+                    continue
+                r = here_events[pair[1]]
+                here = r["date"], r["place"], r["sort_date"]
+                if differ(e, here) and all(i.key != f"fam:{fx}:{e['tag']}" for i in out):
                     label = events.COUPLE_EVENTS[e["tag"]]
                     clash("couple", f"fam:{fx}:{e['tag']}", f"{label} ({on} and {g.name(q)}): {_show(*here)} here, "
                           f"{_show(e['date'], e['place'])} in the file.", _show(*here), _show(e["date"], e["place"]))

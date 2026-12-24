@@ -17,7 +17,7 @@ from lineagebox.llm import OllamaError
 from lineagebox.scan import scan
 from lineagebox.web import app as webapp
 from tests import family_fixture as fx
-from tests.conftest import LAN, rel
+from tests.conftest import LAN, rel, write_jpeg
 from tests.test_uploads import client
 
 APP = {"X-Requested-With": "lineagebox"}
@@ -134,6 +134,37 @@ def test_ollama_away_finds_words_only_and_stops_asking_a_while(lib, meaning):
     assert stats.gave_up and stats.done == 0 and embeddings.count_pending(con, MODEL) == 1
 
 
+def test_one_description_the_model_cant_read_keeps_no_other_out(lib, meaning, monkeypatch):
+    """Ollama refuses the whole batch for it: the others are asked about without it, and only it waits (retry.py).
+    While it refuses every text, a plain word too, the batch waits whole, and is not asked about in ever smaller
+    parts."""
+    con = lib
+    ids = [r[0] for r in con.execute("SELECT id FROM image WHERE error IS NULL ORDER BY id")]
+    assert len(ids) >= 3
+    for i in ids:
+        describe_as(con, i, f"Photo number {i} of the beach.")
+    odd, broken, asked = ids[1], [], []
+
+    class Picky(FakeEmbed):
+        def embed(self, texts, timeout=None):
+            asked.append(len(texts))
+            if broken or any(f"number {odd} " in t for t in texts):
+                raise OllamaError("Ollama answered 500: failed to encode response: json: unsupported value: NaN")
+            return super().embed(texts, timeout)
+
+    monkeypatch.setattr(embeddings, "Ollama", Picky)
+    broken.append(True)
+    stats = embeddings.embed_new(con, meaning)
+    assert (stats.done, stats.failed) == (0, len(ids)) and asked == [len(ids), 1]
+    broken.clear()
+    con.execute("UPDATE retry SET next_at = 0")
+    con.commit()
+    stats = embeddings.embed_new(con, meaning)
+    assert (stats.done, stats.failed) == (len(ids) - 1, 1) and "NaN" in stats.last_error
+    assert [r[0] for r in con.execute("SELECT item_id FROM retry WHERE stage = 'meaning'")] == [odd]
+    assert embeddings.pending(con, MODEL) == []
+
+
 def test_names_and_years_must_still_match(lib, meaning):
     """'emma sledding': Emma must be in the photo; only what the photo shows is read for its meaning."""
     con = lib
@@ -151,6 +182,27 @@ def test_names_and_years_must_still_match(lib, meaning):
     noah, _ = tagging.add_person(con, [dog], "Noah Baker")
     con.commit()
     assert ids(search.query(con, "kids sledding", filters=search.Filters(people=(noah,)), meaning=ask)) == []
+
+
+def test_a_common_subject_is_found_in_a_narrowed_search(lib, meaning, monkeypatch):
+    """With more photos of snow than a search takes by meaning, those of Emma are found by it though others are
+    closer, as they are by a filter."""
+    con = lib
+    monkeypatch.setattr(embeddings, "MOST", 2)
+    every = [r[0] for r in con.execute("SELECT id FROM image WHERE error IS NULL ORDER BY id")][:5]
+    for i in every[:3]:
+        describe_as(con, i, "Kids sledding.")
+    hers = every[3:]
+    for i in hers:
+        describe_as(con, i, "A dog, and a boy on a sled.")
+    emma, _ = tagging.add_person(con, hers, "Emma Miller")
+    con.commit()
+    embeddings.embed_new(con, meaning)
+    ask = embeddings.asker(meaning)
+    assert set(ids(search.query(con, "children in winter", meaning=ask))) == set(every[:2])  # the closest, two of them
+    assert set(ids(search.query(con, "children in winter", filters=search.Filters(people=(emma,)),
+                                meaning=ask))) == set(hers)
+    assert set(ids(search.query(con, "emma sledding", meaning=ask))) == set(hers)
 
 
 def test_the_worker_reads_new_descriptions_and_says_when_the_model_is_missing(lib, meaning, monkeypatch):
@@ -201,6 +253,22 @@ def test_members_find_by_meaning_only_their_own_photos(con, cfg, library, meanin
     like = as_cora.get(f"/image/{photos['cora_bart.jpg']}/like").text
     assert f'/image/{photos["zed.jpg"]}"' not in like
     assert as_cora.get(f"/image/{photos['zed.jpg']}/like").status_code == 404
+
+
+def test_more_like_this_looks_past_what_isnt_shown(con, cfg, library, meaning):
+    """The closest photos may all be ones the viewer doesn't see: those that are seen are found further down."""
+    for n in range(13):
+        write_jpeg(library / "Snow" / f"{n}.jpg", size=(200, 200), color=(18 * n, 90, 200 - 9 * n),
+                   taken=f"20{10 + n}:01:0{1 + n % 9} 10:00:00")
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    snow = [image_of(con, rel("Snow", f"{n}.jpg")) for n in range(13)]
+    for i in snow[:-1]:
+        describe_as(con, i, "Two children slide down a snowy hill.")
+    describe_as(con, snow[-1], "Children play on a snowy slope with a dog.")
+    embeddings.embed_new(con, meaning)
+    con.executemany("UPDATE image SET error = 'not shown' WHERE id = ?", [(i,) for i in snow[1:-1]])
+    assert ids(embeddings.like_this(con, meaning, snow[0], most=1)) == [snow[-1]]
 
 
 def test_more_like_this(lib, cfg, meaning):

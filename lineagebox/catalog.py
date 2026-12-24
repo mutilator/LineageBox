@@ -11,6 +11,9 @@ from dataclasses import dataclass, field
 _PRESENT = "EXISTS (SELECT 1 FROM file v WHERE v.image_id = i.id AND NOT v.missing)"
 ON_SHARE = f"i.error IS NULL AND {_PRESENT}"
 VISIBLE = f"i.error IS NULL AND i.live_of IS NULL AND i.page_of IS NULL AND {_PRESENT}"
+# A file (as f) waiting to be read (ingest.py): a new one, or one another program saved again, which goes on as the photo
+# it was until it is (scan.py); not one that was read and is damaged since
+UNREAD = "(f.image_id IS NULL OR (f.changed AND f.damage IS NULL))"
 # Not a historical paper (a letter, a certificate: historical.py): what Home, memories, the Timeline, year pages, the
 # map, photo frames and tours show. Papers have the Historical page; one put in an album or tour by hand is shown there.
 NOT_PAPER = "NOT EXISTS (SELECT 1 FROM document p WHERE p.image_id = i.id)"
@@ -169,17 +172,22 @@ def people(con: sqlite3.Connection, everyone: bool = False) -> list[sqlite3.Row]
     no cover - someone in the family tree whose photos aren't here, someone a reading or an import added, a name
     typed by mistake. Without it they are left out altogether, which is what the pages that pick from photos want,
     but means the pages that list people must ask for everyone or those people can never be opened."""
+    # Everyone's faces are gone through once, each numbered among its person's (best: 1 is their cover): looking for
+    # one person's cover at a time went through them all again for every one of a thousand people. And the photos in
+    # the library are listed once, not looked up again for each face in them.
     return con.execute(f"""
-        WITH shown AS (
-            SELECT f.person_id, f.image_id, f.assigned_by FROM face f JOIN image i ON i.id = f.image_id
-            WHERE f.person_id IS NOT NULL AND {VISIBLE}
+        WITH here AS (SELECT i.id FROM image i WHERE {VISIBLE}),
+        shown AS (
+            SELECT f.person_id, f.image_id, f.assigned_by, f.id AS face_id,
+                   row_number() OVER (PARTITION BY f.person_id
+                                      ORDER BY f.id IS o.cover_face_id DESC, f.assigned_by = 'user' DESC,
+                                               f.quality DESC, f.id) AS best
+            FROM face f JOIN person o ON o.id = f.person_id WHERE f.image_id IN (SELECT id FROM here)
             UNION ALL
-            SELECT l.person_id, l.image_id, 'hand' FROM image_person l JOIN image i ON i.id = l.image_id WHERE {VISIBLE})
+            SELECT person_id, image_id, 'hand', NULL, NULL FROM image_person WHERE image_id IN (SELECT id FROM here))
         SELECT p.id, p.name, count(DISTINCT s.image_id) AS photos,
                sum(s.assigned_by = 'user') AS confirmed, sum(s.assigned_by = 'auto') AS recognized,
-               (SELECT c.id FROM face c JOIN image i ON i.id = c.image_id WHERE c.person_id = p.id AND {VISIBLE}
-                ORDER BY c.id IS (SELECT o.cover_face_id FROM person o WHERE o.id = c.person_id) DESC,
-                         c.assigned_by = 'user' DESC, c.quality DESC LIMIT 1) AS cover_face,
+               max(CASE WHEN s.best = 1 THEN s.face_id END) AS cover_face,
                CASE WHEN max(s.assigned_by IS NOT 'hand') = 0 THEN  -- no face: only photos they were added to
                    (SELECT i.sha256 FROM image_person l JOIN image i ON i.id = l.image_id
                     WHERE l.person_id = p.id AND {VISIBLE} ORDER BY i.taken_at DESC, i.id DESC LIMIT 1)
@@ -320,13 +328,16 @@ def category_images(con: sqlite3.Connection, value: str) -> list[sqlite3.Row]:
         WHERE {where} AND {VISIBLE} ORDER BY i.taken_at, i.id""", args).fetchall()
 
 
+# A file that could not be read. Songs and text files too short to be papers, left out on purpose (ingest.SONG,
+# papers.NOT_A_PAPER), are not among them.
+_UNDECODABLE = "i.error IS NOT NULL AND i.error NOT LIKE 'song:%' AND i.error NOT LIKE 'not a paper:%'"
+
+
 def undecodable(con: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Images on the share that could not be read, with a file of each and why. Songs and text files too short to be
-    papers, left out on purpose (ingest.SONG, papers.NOT_A_PAPER), are not among them."""
-    return con.execute("""
+    """Images on the share that could not be read, with a file of each and why (stats counts them)."""
+    return con.execute(f"""
         SELECT i.id, i.format, i.error, min(f.path) AS path FROM image i JOIN file f ON f.image_id = i.id AND NOT f.missing
-        WHERE i.error IS NOT NULL AND i.error NOT LIKE 'song:%' AND i.error NOT LIKE 'not a paper:%'
-        GROUP BY i.id ORDER BY path""").fetchall()
+        WHERE {_UNDECODABLE} GROUP BY i.id ORDER BY path""").fetchall()
 
 
 def stats(con: sqlite3.Connection, watched: tuple[str, ...] = ()) -> dict:
@@ -345,8 +356,8 @@ def stats(con: sqlite3.Connection, watched: tuple[str, ...] = ()) -> dict:
         "folders_ignored": one("SELECT count(*) FROM folder WHERE ignored"),
         "files": one("SELECT count(*) FROM file"),
         "files_ingested": one("SELECT count(*) FROM file WHERE image_id IS NOT NULL"),
-        "files_pending": one("""SELECT count(*) FROM file f JOIN folder d ON d.id = f.folder_id
-                                WHERE f.image_id IS NULL AND NOT f.missing AND NOT d.ignored"""),
+        "files_pending": one(f"""SELECT count(*) FROM file f JOIN folder d ON d.id = f.folder_id
+                                WHERE {UNREAD} AND NOT f.missing AND NOT d.ignored"""),
         "files_ignored": one("SELECT count(*) FROM file f JOIN folder d ON d.id = f.folder_id WHERE d.ignored"),
         "files_missing": one("SELECT count(*) FROM file WHERE missing"),
         "files_removed": one("SELECT count(*) FROM file WHERE missing AND removed_at IS NOT NULL"),
@@ -359,8 +370,7 @@ def stats(con: sqlite3.Connection, watched: tuple[str, ...] = ()) -> dict:
         "video_hours": sum(r[5] for r in shown if r[1] == "video") / 3600,
         "recordings": total(lambda r: r[1] == "audio"),
         "recording_hours": sum(r[5] for r in shown if r[1] == "audio") / 3600,
-        "images_undecodable": one("""SELECT count(*) FROM image i WHERE i.error IS NOT NULL AND i.error NOT LIKE 'song:%'
-                                     AND EXISTS (SELECT 1 FROM file v WHERE v.image_id = i.id AND NOT v.missing)"""),
+        "images_undecodable": one(f"SELECT count(*) FROM image i WHERE {_UNDECODABLE} AND {_PRESENT}"),
         "images_with_gps": total(lambda r: r[3]),
         "folders_parsed": one("SELECT count(*) FROM folder WHERE kind IS NOT NULL"),
         "folders_to_parse": one("SELECT count(*) FROM folder WHERE NOT ignored AND path != ''"),

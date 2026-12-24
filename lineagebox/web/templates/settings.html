@@ -21,11 +21,17 @@ machines and networks are hidden.{% endtrans %}</p>
   <h2>{% trans %}Watched folders{% endtrans %}</h2>
   <p class="hint">{% trans worker_interval_minutes=cfg.worker_interval_minutes %}The worker looks through these folders and everything inside them for new, changed and deleted
   photos every {{ worker_interval_minutes }} minutes.{% endtrans %}</p>
+  {% if problems.folders %}<p class="note problem">{{ problems.folders.message }}</p>{% endif %}
   <ul class="watched">
     {%- for w in cfg.folders %}
     <li>
       <span><b>{{ media_path(w) }}</b><span class="hint">{% trans w=counts[w]|number %}{{ w }} photos{% endtrans %}
-        {%- if on_network(w) %} · {% trans on_network=on_network(w) %}on the network: {{ on_network }}{% endtrans %}{% endif %}</span></span>
+        {%- if on_network(w) %} · {% trans on_network=on_network(w) %}on the network: {{ on_network }}{% endtrans %}{% endif %}</span>
+        {%- if look_empty.get(w) %}<span class="hint">{% trans %}Emptied, as you said: its photos leave the pages on the worker's next pass.{% endtrans %}</span>{% endif %}</span>
+      {%- if look_empty.get(w) is false %}
+      <button type="button" data-api="/api/folders/emptied" data-body='{{ {"path": w}|tojson }}' data-reload
+              data-confirm="{{ _("Did you empty %(w)s yourself? The photos that are gone from it leave the catalog's pages, search and People. Their names, dates and descriptions are kept, and come back if the files do. If its disk or share is only switched off or not connected, connect it instead.", w=w) }}">{% trans %}I emptied it{% endtrans %}</button>
+      {%- endif %}
       {%- if cfg.folders|length > 1 %}
       <button type="button" class="quiet" data-api="/api/folders/unwatch" data-body='{{ {"path": w}|tojson }}' data-reload
               data-confirm="{{ _("Stop watching %(w)s? Its photos leave the catalog's pages, search and People. Nothing in the folder is touched, and their descriptions and names are kept, so watching it again brings them back.", w=w) }}">{% trans %}Stop watching{% endtrans %}</button>
@@ -62,6 +68,8 @@ machines and networks are hidden.{% endtrans %}</p>
     <li><a href="/settings?browse={{ f|urlencode }}#add">{{ f.rpartition("/")[2] }}</a> {{ watch_state(f) }}</li>
     {%- endfor %}
   </ul>
+  {% elif browse_unread %}
+  <p class="note problem">{{ browse_unread }}</p>
   {% else %}
   <p class="hint">{% trans %}No folders in here.{% endtrans %}</p>
   {% endif %}
@@ -173,6 +181,7 @@ machines and networks are hidden.{% endtrans %}</p>
 <section class="panel" id="ollama">
   <h2>{% trans %}AI (Ollama){% endtrans %}</h2>
   {% if problems.ollama %}<p class="note problem">{{ problems.ollama.message }}</p>{% endif %}
+  {% if problems.reading %}<p class="note problem">{% trans %}Reading documents:{% endtrans %} {{ problems.reading.message }}</p>{% endif %}
   <form data-api="/api/settings" data-settings data-show="#ollama-saved">
     <p><label class="choice"><input type="checkbox" name="describe_enabled"{% if cfg.describe_enabled %} checked{% endif %}>
       {% trans %}Describe photos and videos, and read folder names, with AI{% endtrans %}</label>
@@ -216,6 +225,10 @@ machines and networks are hidden.{% endtrans %}</p>
   <p><button type="button" data-api="/api/ollama/pull?model=meaning" data-show="#ollama-pull-meaning" data-busy="{{ _('Starting…') }}">{% trans ollama_embed_model=cfg.ollama_embed_model %}Download {{ ollama_embed_model }} to Ollama{% endtrans %}</button>
      <span class="hint inline" id="ollama-pull-meaning">{% trans %}The model for search by meaning: a few hundred MB.{% endtrans %}</span></p>
   {%- endif %}
+  {%- if cfg.ollama_read_model and cfg.ollama_read_model != cfg.ollama_model %}
+  <p><button type="button" data-api="/api/ollama/pull?model=reading" data-show="#ollama-pull-reading" data-busy="{{ _('Starting…') }}">{% trans ollama_read_model=cfg.ollama_read_model %}Download {{ ollama_read_model }} to Ollama{% endtrans %}</button>
+     <span class="hint inline" id="ollama-pull-reading">{% trans %}The model for reading documents.{% endtrans %}</span></p>
+  {%- endif %}
 </section>
 
 <section class="panel" id="whisper">
@@ -242,7 +255,8 @@ machines and networks are hidden.{% endtrans %}</p>
     <p><label class="choice"><input type="checkbox" name="faces_enabled"{% if cfg.faces_enabled %} checked{% endif %}>
       {% trans %}Find faces and recognize the people you name{% endtrans %}</label>
       <span class="hint">{% trans %}On this machine's processor, about a second a photo on a small one. The first time, it
-      downloads its models (about 280 MB). Off: the People page keeps what was found so far.{% endtrans %}</span></p>
+      downloads its models (about 280 MB). InsightFace, who make them, license them for non-commercial research purposes
+      only: check that your use fits, or leave this off. Off: the People page keeps what was found so far.{% endtrans %}</span></p>
     {#- every photo looked at closely once, and again every few months (faces.look_again_all) #}
     <fieldset>
       <legend>{% trans %}Look closely at every photo again{% endtrans %}</legend>
@@ -491,24 +505,28 @@ machines and networks are hidden.{% endtrans %}</p>
   <p class="state on">{% trans %}This server's address:{% endtrans %} <a href="{{ free.url }}"><b>{{ free.host }}</b></a>
     {%- if free.mode == "home" %} {% trans address=free.address %}(the home network only, at {{ address }}){% endtrans %}
     {%- else %} {% trans address=free.address %}(from outside the house too, at {{ address }}){% endtrans %}{% endif %}.</p>
-  {% if free.cert_until %}<p class="hint">{% trans until=free.cert_until|date(false) %}Its certificate is good until {{ until }}, and is renewed by itself.{% endtrans %}
+  {% if free.cert_until %}<p class="{{ 'note problem' if free.expired or free.late else 'hint' }}">
+    {%- if free.expired %}{% trans until=free.cert_until|date(false) %}Its certificate ran out on {{ until }}: browsers and phones warn about it, and passkeys and the phone app don't work until it is renewed.{% endtrans %}
+    {%- elif free.late %}{% trans until=free.cert_until|date(false) %}Its certificate is good until {{ until }}, and renewing it hasn't worked so far.{% endtrans %}
+    {%- else %}{% trans until=free.cert_until|date(false) %}Its certificate is good until {{ until }}, and is renewed by itself.{% endtrans %}{% endif %}
     {%- if free.staging %} <b>{% trans %}It is a test certificate (Let's Encrypt's staging), which browsers don't trust.{% endtrans %}</b>{% endif %}</p>
   {% else %}<p class="note problem">{% trans %}It has no certificate yet: Get the certificate, below.{% endtrans %}</p>{% endif %}
   {% if free.notice %}<p class="note">{{ free.notice }}</p>{% endif %}
   {% if cfg.trusted_proxies and free.cert %}<p class="hint">{% trans %}Your reverse proxy does HTTPS, so it is the one that needs this certificate:{% endtrans %}
     <code>{{ free.cert }}</code> {% trans %}and its key{% endtrans %} <code>{{ free.key }}</code>{% trans %}. Each renewal replaces those files.{% endtrans %}</p>{% endif %}
-  {% if free.mode == "outside" and cfg.public_url != free.url %}<p class="note">{% trans %}The address from outside is still{% endtrans %} <code>{{ cfg.public_url or _("not set") }}</code>.
+  {% if free.mode == "outside" and free.cert and cfg.public_url != free.url %}<p class="note">{% trans %}The address from outside is still{% endtrans %} <code>{{ cfg.public_url or _("not set") }}</code>.
     {% trans %}Making this one the main address moves signing in to it. Passkeys belong to the name they were made on, so each
     person makes a new one from an invite link (Family accounts). Sign in with Google needs this address added to the
     Google client's authorized redirect URIs:{% endtrans %} <code>{{ free.url }}/auth/google/callback</code>.</p>{% endif %}
   <p>
     {%- if free.mode == "outside" %}<button type="button" data-api="/api/address/check" data-busy="{{ _('Checking…') }}" data-show="#free-saved">{% trans %}Check from the internet{% endtrans %}</button> {% endif %}
-    {%- if free.mode == "outside" and cfg.public_url != free.url %}<button type="button" data-api="/api/address/main" data-show="#free-saved"
+    {%- if free.mode == "outside" and free.cert and cfg.public_url != free.url %}<button type="button" data-api="/api/address/main" data-show="#free-saved"
       data-confirm="{{ _('Make this the address from outside? Everyone signs in there from now on, with new passkeys.') }}">{% trans %}Make it the main address{% endtrans %}</button> {% endif %}
     <button type="button" data-api="/api/address/renew" data-busy="{{ _('Getting the certificate: up to a minute…') }}" data-show="#free-saved">
       {%- if free.cert_until %}{% trans %}Renew the certificate now{% endtrans %}{% else %}{% trans %}Get the certificate{% endtrans %}{% endif %}</button>
     <button type="button" data-api="/api/address/release" data-show="#free-saved"
-      data-confirm="{{ _('Give this address up for good? It stops leading here, and nobody can have it again, you included.') }}">{% trans %}Give it up{% endtrans %}</button>
+      data-confirm="{{ _('Give this address up for good? It stops leading here, and nobody can have it again, you included.') }}
+      {%- if cfg.accounts_enabled and (cfg.public_url == free.url or cfg.google_relay) %} {{ _('Passkeys made on it and signing in with Google stop working: until there is another address, only admins with a code can sign in, at home.') }}{% endif %}">{% trans %}Give it up{% endtrans %}</button>
     <span class="hint inline" id="free-saved"></span></p>
   {%- if free.cert_until %}
   <details class="way">
@@ -541,8 +559,9 @@ machines and networks are hidden.{% endtrans %}</p>
     <p><label>{% trans %}This machine's home-network address{% endtrans %} <input name="home" value="{{ home_guess }}" placeholder="192.168.1.20"></label>
       <span class="hint">{% trans %}Needed only when the name is for the home network.{% endtrans %}</span></p>
     <p><label>{% trans %}Port{% endtrans %} <input name="port" value="443" inputmode="numeric" size="6"></label>
-      <span class="hint">{% trans %}The port browsers use: 443 when your router forwards the usual HTTPS port here, which leaves it
-      out of the address. For the home network only, LineageBox's own port (8000, unless you changed it).{% endtrans %}</span></p>
+      <span class="hint">{% trans ports=free.ports %}The port browsers use: 443 when your router forwards the usual HTTPS port here, which leaves it
+      out of the address. From outside, Check from the internet and Sign in with Google through this address need {{ ports }}.
+      For the home network only, LineageBox's own port (8000, unless you changed it).{% endtrans %}</span></p>
     <p><b>{% trans %}Name{% endtrans %}</b> <span id="name-choices"><span class="hint">{% trans %}any free one, at random, unless you choose one:{% endtrans %}</span></span>
       <button type="button" data-api="/api/address/suggest" data-html="#name-choices" data-busy="{{ _('Asking…') }}">{% trans %}Show names to choose from{% endtrans %}</button></p>
     <p class="hint">{% trans service=free.service %}By asking, you agree to the <a href="https://lineagebox.com/terms/">terms of {{ service }}</a>
@@ -638,7 +657,7 @@ machines and networks are hidden.{% endtrans %}</p>
       {% trans %}Look for a newer version of LineageBox once a day{% endtrans %}</label>
       <span class="hint">{% trans %}LineageBox asks GitHub for the newest release's version number{% endtrans %}{% if cfg.update_repository %}
       ({{ cfg.update_repository }}){% endif %}{% trans %}, and nothing is sent but the question. Admins then see{% endtrans %}
-      <em>{% trans %}Update available{% endtrans %}</em> {% trans %}at the top of the page, and update on the{% endtrans %} <a href="/status#updates">{% trans %}Status{% endtrans %}</a>
+      <em>{% trans %}Update available{% endtrans %}</em> {% trans %}in the menu, under Admin, and update on the{% endtrans %} <a href="/status#updates">{% trans %}Status{% endtrans %}</a>
       {% trans %}page.{% endtrans %}</span></p>
     <p class="hint">{% trans %}What else LineageBox may tell its project about itself, part by part, is under{% endtrans %}
       <a href="/settings/usage-reports">{% trans %}Usage reports{% endtrans %}</a>.</p>
@@ -687,7 +706,7 @@ machines and networks are hidden.{% endtrans %}</p>
   <p class="hint">{% trans %}One file to keep somewhere else, which other programs read without LineageBox: a zip of the family
     tree as GEDCOM, which genealogy programs import, and a list of every photo and video (photos.json) with its paths,
     date, the tags given by hand, the names on its faces, the people in it, captions, comments and what a document
-    records. It holds no pictures: the photos stay where they are, and the list finds them by their paths.
+    records and says. It holds no pictures: the photos stay where they are, and the list finds them by their paths.
     docs/export.md in LineageBox's source describes it.{% endtrans %}</p>
   <p><a class="button" href="/download/export">{% trans %}Download everything{% endtrans %}</a></p>
 </section>

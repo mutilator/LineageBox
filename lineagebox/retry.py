@@ -16,8 +16,10 @@ STAGES = {"describe": "photos and videos to describe", "transcribe": "videos and
           "check": "files to check for damage", "stories": "recorded stories to transcribe",
           "chapters": "long videos to find chapters in"}
 STAGES["meaning"] = "descriptions to read for search by meaning"  # embeddings.py
+STAGES["places"] = "place names to find on the map"  # by a number made from the name (places.py)
 STAGES.update(sidecars="photos to write XMP sidecars beside", metadata="photos to read other apps' names from")
-STAGES["ingest"] = "videos and recordings to read (ffmpeg took too long)"  # by file id: they have no image yet
+# by file id (a new file has no image yet): a slow ffmpeg, a share away, or another program was still writing it
+STAGES["ingest"] = "files to read that couldn't be read whole the last time"
 
 
 def waiting(stage: str, item: str = "i.id") -> str:

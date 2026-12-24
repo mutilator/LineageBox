@@ -1,10 +1,11 @@
 // Photo page: arrow keys step through the current folder/year/search, Esc goes back (or out of only the photo).
-// Anything with data-api (buttons, forms) posts to this app's JSON API, with data-body as the body if given;
+// Anything with data-api (buttons, forms) posts to this app's JSON API, with data-body as the body if given (a button's
+// data-with: what that form holds);
 // data-remove / data-reload / data-go / data-then say what to do afterwards, data-show where to put its message,
 // data-html where to put the HTML it answers with.
 
 document.addEventListener("keydown", (e) => {
-  if (e.altKey || e.ctrlKey || e.metaKey || e.target.closest("input, textarea, select, video, dialog")) return;
+  if (e.altKey || e.ctrlKey || e.metaKey || e.target.closest("input, textarea, select, video, audio, dialog")) return;
   const follow = (selector) => {
     const link = document.querySelector(selector);
     if (!link) return;
@@ -26,22 +27,43 @@ document.addEventListener("click", (e) => {
   player.play();
 });
 
+// Asks this site for something (a part of a page, or one of its APIs) and gives the answer, or an Error that says why
+// not in words for whoever pressed: what LineageBox said, never the browser's own ("Failed to fetch") nor the page a
+// web proxy answers with while LineageBox restarts. Its status is with it; failed() shows it. The header tells the
+// site it isn't a page someone opened: signed out meanwhile, it answers 401 rather than with the sign-in page.
+const unreachable = () => new Error(t("LineageBox can't be reached. Check the connection and try again."));
+async function request(url, options = {}) {
+  let r;
+  try {
+    r = await fetch(url, { ...options, headers: { "X-Requested-With": "lineagebox", ...options.headers } });
+  } catch {
+    throw unreachable();
+  }
+  if (r.ok) return r;
+  let detail;
+  try { detail = JSON.parse(await r.text()).detail; } catch {}
+  if (Array.isArray(detail)) detail = detail.map((d) => d.msg ?? d).join("; "); // FastAPI's own, should one come
+  if (r.status === 401) detail = t("You have been signed out. Sign in and try again.");
+  else if (!detail && r.status === 413) detail = t("That is too large to send.");
+  else if (!detail && [502, 503, 504].includes(r.status)) {
+    detail = t("LineageBox isn't answering just now. Try again in a moment.");
+  }
+  throw Object.assign(new Error(detail || t("LineageBox answered with an error ({status}).", { status: r.status })),
+    { status: r.status });
+}
+
 async function post(url, body) {
-  const r = await fetch(url, {
+  const r = await request(url, {
     method: "POST",
-    headers: { "X-Requested-With": "lineagebox", "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (!r.ok) {
-    const text = await r.text();
-    let detail = `${r.status} ${text}`;
-    try {
-      detail = JSON.parse(text).detail ?? detail;
-    } catch {}
-    if (Array.isArray(detail)) detail = detail.map((d) => d.msg ?? d).join("; "); // FastAPI's own, should one come
-    throw new Error(detail);
-  }
-  return r.status === 204 ? {} : r.json();
+  return r.status === 204 ? {} : r.json().catch(() => { throw unreachable(); });  // a public Wi-Fi's own page, say
+}
+
+// What went wrong (an Error of request()), at the foot of the page; signed out meanwhile, with the way back in.
+function failed(err, said = t("That didn't work: {why}", { why: err.message })) {
+  notice(err.status === 401 ? err.message : said, { error: true, signIn: err.status === 401 });
 }
 
 // A message at the foot of the page, instead of the browser's alert box: what went wrong (it stays until closed), or
@@ -49,24 +71,43 @@ async function post(url, body) {
 // slides up as it comes, marked ✓ for what was done and ! for what went wrong, above the tick-photos bar where the
 // page has one. One at a time; a new one takes the place of the last. Kept over a reload (later()), so a change that
 // loads the page again still says what it did.
-function notice(text, { error = false, undo = null } = {}) {
+// A screen reader speaks a message for certain only when the place for it is on the page already and its words then
+// change: two places wait out of sight, and get the message's words a moment after it is shown (also after a reload).
+const spoken = ["status", "alert"].map((role) => {
+  const place = document.createElement("div");
+  place.setAttribute("role", role);
+  place.style.cssText = "position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap";
+  document.body.append(place);
+  return place;
+});
+let speaking = 0;
+function speak(text, error) {
+  clearTimeout(speaking);
+  spoken.forEach((place) => (place.textContent = ""));  // the same words again are a change as well
+  speaking = setTimeout(() => (spoken[error ? 1 : 0].textContent = text), 200);
+}
+function notice(text, { error = false, undo = null, signIn = false } = {}) {
   let bar = document.getElementById("notice");
   if (!bar) {
     bar = Object.assign(document.createElement("div"), { id: "notice" });
     document.body.append(bar);
   }
   clearTimeout(bar.closing);
-  bar.setAttribute("role", error ? "alert" : "status");
+  speak(text, error);
   bar.className = error ? "error" : "";
-  // over the tick-photos bar, not across it: the bar the change was made in stays in sight under the message
-  const bulk = document.querySelector(".select-bar");
-  bar.style.bottom = bulk ? `${Math.round(bulk.getBoundingClientRect().height) + 24}px` : "";
   const mark = Object.assign(document.createElement("span"), { className: "mark", textContent: error ? "!" : "✓" });
   mark.setAttribute("aria-hidden", "true");
   bar.replaceChildren(mark, Object.assign(document.createElement("span"), { textContent: text }));
   if (undo) {
     const button = Object.assign(document.createElement("button"), { type: "button", textContent: t("Undo") });
     button.dataset.api = `/api/changes/${undo}/undo-own`;
+    bar.append(button);
+  }
+  if (signIn) {
+    const button = Object.assign(document.createElement("button"), { type: "button", textContent: t("Sign in") });
+    button.addEventListener("click", () => {
+      location.href = `/signin?${new URLSearchParams({ next: location.pathname + location.search })}`;
+    });
     bar.append(button);
   }
   const close = Object.assign(document.createElement("button"),
@@ -79,6 +120,12 @@ function notice(text, { error = false, undo = null } = {}) {
   void bar.offsetWidth;
   bar.style.animation = "";
   if (!error) bar.closing = setTimeout(() => (bar.hidden = true), undo ? 15000 : 8000);
+}
+// How high the bar at the foot of the page is, for app.css (--bar-h): a message stands over it, not across it, and what
+// Tab goes to is scrolled clear of it.
+const footBar = document.querySelector(".select-bar, .read-apply");
+if (footBar && "ResizeObserver" in window) {
+  new ResizeObserver(() => document.documentElement.style.setProperty("--bar-h", `${footBar.offsetHeight}px`)).observe(footBar);
 }
 function later(text, options) {
   try { sessionStorage.setItem("lineagebox-notice", JSON.stringify([text, options])); } catch {}
@@ -105,6 +152,86 @@ function copyText(button, text) {
   setTimeout(() => (button.textContent = label), 1500);
 }
 
+// Where the keyboard is. What was pressed is switched off while its change is on its way, or is gone with it, or the
+// page is loaded again: each drops the keyboard's focus, and Tab would start at the top of the page once more. It is
+// given back to what had it, or where that is gone to the control after it (else before it) that is still there; over
+// a reload the place is kept in this tab. Only after a key: a click or a tap leaves nothing focused.
+const CONTROLS = 'a[href], button, summary, select, textarea, input:not([type="hidden"])';
+const TYPED_IN = 'textarea, input:not([type="checkbox"], [type="radio"], [type="submit"], [type="button"], [type="file"])';
+const KEYS_PLACE = "lineagebox-keys-place";
+let byKeys = false;  // the last thing pressed was a key
+let keysKept = null;  // the place kept over the reload, until it is found again or something else is pressed
+addEventListener("keydown", () => ([byKeys, keysKept] = [true, null]), true);
+addEventListener("pointerdown", () => ([byKeys, keysKept] = [false, null]), true);
+
+// Every control of the part, with what tells it again once the page has been loaded anew: what it does or where it
+// goes, else its words, and which of those alike it is.
+function controlsOf(part) {
+  const seen = new Map();
+  return [...part.querySelectorAll(CONTROLS)].map((el) => {
+    const does = el.dataset.api || el.getAttribute("href") || el.id || el.getAttribute("name")
+      || el.getAttribute("aria-label") || el.textContent.trim().slice(0, 40);
+    const sign = `${el.tagName} ${el.closest("form")?.dataset.api ?? ""} ${does}`, n = seen.get(sign) ?? 0;
+    seen.set(sign, n + 1);
+    return { el, sign, n };
+  });
+}
+function keysPlace() {  // the control with the focus, then those after it and those before it, the nearest first
+  const at = document.activeElement, part = at?.closest("main");
+  if (!byKeys || !part || !at.matches(CONTROLS)) return null;
+  if (at.matches(TYPED_IN) && matchMedia("(pointer: coarse)").matches) return null;  // its keyboard would come up again
+  const all = controlsOf(part), i = all.findIndex((c) => c.el === at);
+  return [all[i], ...all.slice(i + 1, i + 60), ...all.slice(Math.max(0, i - 60), i).reverse()];
+}
+// What to focus for a control: itself, or the heading or the button that opens what it is folded away in.
+function wayTo(el) {
+  let to = el;
+  for (let d = el.parentElement?.closest("details, [hidden]"); d; d = d.parentElement?.closest("details, [hidden]")) {
+    if (!d.matches("details")) to = d.id ? document.querySelector(`[data-toggle="#${d.id}"]`) : null;
+    else if (!d.open) to = d.querySelector(":scope > summary");
+    if (!to) return null;
+  }
+  return !to.disabled && to.getClientRects().length ? to : null;
+}
+const nothingFocused = () => [null, document.body].includes(document.activeElement);
+function keysBack(place) {
+  if (!place || !nothingFocused()) return;
+  const [at] = place;
+  // put on the page afresh meanwhile (data-html): the new one like it
+  const same = at.el.isConnected ? at : controlsOf(document).find((c) => c.sign === at.sign && c.n === at.n);
+  for (const { el } of same ? [same, ...place] : place) {
+    const to = el.isConnected && wayTo(el);
+    if (to) return to.focus({ preventScroll: true });
+  }
+}
+function keepKeysPlace(place) {  // the page is about to be loaded again
+  if (!place) return;
+  try {
+    sessionStorage.setItem(KEYS_PLACE, JSON.stringify({ page: location.pathname, typed: place[0].el.matches(TYPED_IN),
+                                                        place: place.map(({ sign, n }) => [sign, n]) }));
+  } catch {}
+}
+// all: every part of the page is there. Until then only what had the focus is looked for, not what was beside it.
+function keysAfterReload(all) {
+  if (!keysKept) return;
+  if (!nothingFocused()) return void (keysKept = null);
+  const now = controlsOf(document.querySelector("main"));
+  for (const [i, [sign, n]] of keysKept.place.entries()) {
+    if (i && !all) return;
+    const alike = now.filter((c) => c.sign === sign);
+    const to = alike.length && wayTo((alike[n] ?? alike.at(-1)).el);
+    if (!to) continue;
+    // typed in, and sent: Tab goes on from its form (or the fold that is in), while the page's keys (← →) work again
+    const around = !i && keysKept.typed && (to.matches("summary") ? to.parentElement : to.form);
+    if (around) {
+      around.tabIndex = -1;
+      around.style.outline = "none";
+    }
+    (around || to).focus({ preventScroll: true });
+    return void (keysKept = null);
+  }
+}
+
 // A form's data-confirm can name its choices: "{into}" becomes the text of the option picked in "into".
 function confirmText(el) {
   return el.dataset.confirm.replace(/\{(\w+)\}/g, (_, name) => {
@@ -118,15 +245,31 @@ function confirmText(el) {
 // switched off. Once the first is done, a form is sent again only if it holds something else by then (another pick on
 // a reading's page, made while the first was on its way).
 const sending = new Map(), resend = new WeakSet();
+const unanswered = new WeakMap();  // a form -> what it held as it was sent, while nothing has said if it was saved
+// A change that leads to another page, or loads this one again: what was pressed stays switched off until the page is
+// gone, so it isn't sent twice while the next one is on its way (a comment saved twice, on a slow connection). It is
+// switched on again on a page the browser kept and shows again (Back), and where the page is still here after a while
+// (leaving was called off, or the address is another app's).
+const awaitingPage = new Map();  // the button or form -> what switches it on again
+const LEAVES_WITHIN = 20000;  // ms
+addEventListener("pageshow", (e) => e.persisted && awaitingPage.forEach((switchOn) => switchOn()));
+// The address is another place on the page shown (its #): the browser goes there without loading the page.
+function onThisPage(address) {
+  const to = new URL(address, location.href);
+  return to.hash !== "" && to.href.split("#")[0] === location.href.split("#")[0];
+}
 const formState = (form) => JSON.stringify([...form.elements].filter((e) => e.name)
   .map((e) => [e.name, /^(checkbox|radio)$/.test(e.type) ? e.checked : e.value]));
 
 async function run(el, url, body) {
   if (sending.has(el)) {
-    if (el.matches("form")) resend.add(el);
-    return;
+    const switchOn = awaitingPage.get(el);
+    if (!switchOn && el.matches("form")) resend.add(el);
+    if (!switchOn || !el.matches("form") || formState(el) === sending.get(el)) return;
+    switchOn();  // done, and its page is on the way: something else picked in it since is sent as well
   }
   if (el.dataset.confirm && !confirm(confirmText(el))) return;
+  const place = keysPlace();
   sending.set(el, el.matches("form") ? formState(el) : "");
   const controls = el.matches("form") ? el.querySelectorAll("button, input") : [el];
   // what says it is busy: the button, or a form's submit button with data-busy ("Making the changes…")
@@ -134,9 +277,24 @@ async function run(el, url, body) {
   const label = busy?.textContent;
   controls.forEach((c) => (c.disabled = true));
   if (busy) busy.textContent = busy.dataset.busy;
+  // the form whose boxes this answers for: itself, or a button's in it ("use the automatic date", in the date's)
+  const form = el.closest("form"), held = form && (form === el || form.dataset.api === url) ? boxesHeld(form) : null;
+  let leaving = false, stays = false;
+  const usable = () => {
+    controls.forEach((c) => (c.disabled = false));
+    if (busy) busy.textContent = label;
+    if (el.matches("form") && el.querySelector("[data-needs]")) followNeeds(el); // those switched off stay off
+  };
+  const switchOn = () => {
+    awaitingPage.delete(el);
+    sending.delete(el);
+    usable();
+  };
   try {
     await ticksSaved; // the ticks just clicked are kept before what follows them (who is who) loads the page again
+    if (el.matches("form")) unanswered.set(el, formState(el));
     let result = await post(url, body);
+    unanswered.delete(el);
     // a change that needs a yes first (a rename that merges two people): asked, then sent again with "again" added
     if (result.confirm) {
       if (!confirm(result.confirm)) return;
@@ -150,17 +308,24 @@ async function run(el, url, body) {
       result = await post(url, { ...(body ?? {}), ...(result.choose.again ?? {}), [result.choose.field]: picked });
     }
     everyone = null; // a name just given may be a new person: suggest them from now on
+    if (held) draftSent(form, held);
+    if (url.startsWith("/auth/signout")) forgetDrafts();
     // what is said is shown now, or after the page this leads to has loaded
-    const leaves = result.go || (!el.dataset.remove && (el.dataset.go || el.dataset.then || "reload" in el.dataset
-                                                        || result.reload));
-    const say = leaves ? later : notice;
+    const elsewhere = result.go || (!el.dataset.remove && (el.dataset.go || el.dataset.then));
+    const leaves = elsewhere || (!el.dataset.remove && ("reload" in el.dataset || result.reload));
+    // a story recorded and not kept yet would be lost with the page: it isn't loaded again until that is done
+    stays = !!leaves && storyUnsent() && (!elsewhere || !mayLeave());
+    const say = leaves && !stays ? later : notice;
     if (result.errors?.length) {
       const more = result.more_errors ? t(" …and {n} more", { n: num(result.more_errors) }) : "";
       say(t("{moved} done. Not these: {errors}", { moved: result.moved, errors: result.errors.join("; ") }) + more,
           { error: true });
     }
     if (el.dataset.show && result.message) document.querySelector(el.dataset.show).textContent = result.message;
-    else if (!result.errors?.length && (result.message || result.undo)) {
+    else if (!result.errors?.length && stays) {
+      say(t("{done} This page shows it once your recording is kept.", { done: result.message || t("Done.") }),
+          { undo: result.undo });
+    } else if (!result.errors?.length && (result.message || result.undo)) {
       say(result.message || t("Done."), { undo: result.undo });
     }
     if (el.dataset.followUpdate) followUpdate(el);
@@ -169,7 +334,11 @@ async function run(el, url, body) {
       into.innerHTML = result.html;
       shownIn(into);
     }
+    if (stays) return result;
     if (el.dataset.refocus) try { sessionStorage.setItem("lineagebox-refocus", el.dataset.refocus); } catch {}
+    if (leaves && resend.has(el) && formState(el) !== sending.get(el)) return result;  // sent again first (below)
+    leaving = leaves && !onThisPage(result.go || (el.dataset.go ? el.dataset.go + result.person_id
+      : el.dataset.then || location.pathname));
     if (result.go) setTimeout(() => (location.href = result.go), (result.wait ?? 0) * 1000);
     else if (el.dataset.remove) {
       const form = el.closest("form.select-form");
@@ -180,20 +349,168 @@ async function run(el, url, body) {
     else if (el.dataset.then) location.href = el.dataset.then;
     else if ("reload" in el.dataset || result.reload) {  // result.reload: only when something changed
       keepPhotoPlace();
+      if (!el.dataset.refocus) keepKeysPlace(place);
       location.reload();
     }
     return result;  // it was done (the tick-photos bar then forgets the photos it moved)
   } catch (err) {
-    notice(t("That didn't work: {why}", { why: err.message }), { error: true });
+    if (err.status) unanswered.delete(el);  // it wasn't; without one, the page was left meanwhile or nothing answers
+    failed(err);
   } finally {
     const sent = sending.get(el);
-    sending.delete(el);
-    controls.forEach((c) => (c.disabled = false));
-    if (busy) busy.textContent = label;
-    if (el.matches("form") && el.querySelector("[data-needs]")) followNeeds(el); // those switched off stay off
-    if (resend.delete(el) && formState(el) !== sent) el.requestSubmit();
+    if (leaving || stays) {
+      awaitingPage.set(el, switchOn);
+      if (leaving) setTimeout(() => awaitingPage.get(el) === switchOn && switchOn(), LEAVES_WITHIN);
+      else if (el.matches("form")) usable();  // a second tag during a recording; the same again isn't sent (above)
+    } else {
+      switchOn();
+      if (resend.delete(el) && formState(el) !== sent) el.requestSubmit();
+    }
+    if (!leaving) keysBack(place);
   }
 }
+
+// Typed, and not sent yet. Most changes load the page again, and ‹ › puts another photo in its place, so what was
+// being typed in the page's other boxes (a long comment, a letter's words) would be gone without a word. It is kept
+// in this tab as the page is left, and put back when the page is opened again, marked "Not saved yet". Only in the
+// forms about the family's photos, papers and people (DRAFT_FORMS): never a password, a code or a token, nor
+// anything on the Settings pages. A form that was sent, or put away with Cancel, keeps nothing; signing out forgets
+// all of it, in the browser's other tabs as well, and so does a day.
+const DRAFTS = "lineagebox-drafts";
+const SIGNED_OUT = "lineagebox-signed-out";  // when someone last signed out in this browser, for its other tabs
+const DRAFT_FORMS = new RegExp("^/api/(albums|backs|camera-clock|clusters|comments|faces|family|folders(?!/watch)|"
+  + "historical|images|people|shares|sources|stories|tags)\\b");
+const DRAFT_BOXES = 'textarea, select, input:not([type="hidden"], [type="password"], [type="file"], [type="submit"], '
+  + '[type="button"], [autocomplete="one-time-code"])';
+const DRAFT_KEPT = 24 * 60 * 60 * 1000;  // ms
+const DRAFT_PAGES = 50;  // the latest so many pages with something typed in them
+const typedIn = new WeakSet();  // the boxes someone typed or picked something in (not those a script filled in)
+const boxSent = new WeakMap();  // a box of a form sent from this page -> what it held then
+const draftWho = document.querySelector(".top .avatar")?.title ?? "";  // on a shared computer, only for whose they are
+let draftsOff = !document.querySelector(".top .profile");  // the sign-in page: nobody's
+let draftsWaiting = {};  // kept, for forms not on the page yet (a part that loads later)
+const pageCame = Date.now();
+
+const boxHolds = (box) => (/^(checkbox|radio)$/.test(box.type) ? box.checked : box.value);
+function boxCame(box) {  // what it holds with nothing typed in it: as sent, else as the page came
+  if (boxSent.has(box)) return boxSent.get(box);
+  if (/^(checkbox|radio)$/.test(box.type)) return box.defaultChecked;
+  if (box.matches("select")) return ([...box.options].find((o) => o.defaultSelected) ?? box.options[0])?.value ?? "";
+  return box.defaultValue;
+}
+const draftBoxes = (form) => [...form.elements].filter((box) => box.name && box.matches(DRAFT_BOXES));
+const boxesHeld = (form) => new Map(draftBoxes(form).map((box) => [box, boxHolds(box)]));
+const hasDraft = (form) => draftBoxes(form).some((box) => typedIn.has(box) && boxHolds(box) !== boxCame(box));
+function draftSent(form, held) {  // held: boxesHeld() as it was sent
+  held.forEach((value, box) => boxSent.set(box, value));
+  form.querySelector(".draft-note")?.remove();
+  if (document.hidden) keepDrafts();  // kept as the page went out of sight, before the answer: not any more
+}
+function dropDraft(form) {  // put away with Cancel
+  draftBoxes(form).forEach((box) => typedIn.delete(box));
+  form.querySelector(".draft-note")?.remove();
+}
+function draftForms() {  // the page's forms -> the name each one's draft is kept under
+  const out = new Map(), seen = new Map();
+  document.querySelectorAll("form[data-api], form[data-story-form]").forEach((form) => {
+    const url = form.dataset.api ?? form.dataset.storyForm;
+    if (!DRAFT_FORMS.test(url) || form.matches("[data-ticks], [data-faces], .select-form")) return;
+    const given = [...form.elements].filter((el) => el.type === "hidden" && el.name).map((el) => `${el.name}=${el.value}`);
+    // data-draft: whose words they are, where the address only says which in order (a paper's pages can be moved)
+    const name = [form.dataset.draft ?? url, ...given].join(" "), n = seen.get(name) ?? 0;
+    seen.set(name, n + 1);
+    out.set(form, n ? `${name} (${n})` : name);
+  });
+  return out;
+}
+function signedOutSince(at) {
+  try { return Number(localStorage.getItem(SIGNED_OUT)) >= at; } catch { return false; }
+}
+function draftsKept() {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(DRAFTS) || "null");
+    if (kept && signedOutSince(kept.at)) sessionStorage.removeItem(DRAFTS);
+    else if (kept?.who === draftWho) return kept.pages;
+  } catch {}
+  return {};
+}
+function keepDrafts() {
+  if (draftsOff || signedOutSince(pageCame)) return;
+  const forms = { ...draftsWaiting };
+  draftForms().forEach((name, form) => {
+    if (form.closest("[hidden]") || !hasDraft(form)) return;  // hidden: put away again (cancel)
+    // sent, and the page is left before the answer: saved most likely, and put back only if the page doesn't show it
+    const sent = unanswered.get(form) === formState(form);
+    const seen = {};
+    forms[name] = { sent, boxes: draftBoxes(form).map((box) => ({
+      name: box.name, n: (seen[box.name] = (seen[box.name] ?? -1) + 1), holds: boxHolds(box), came: boxCame(box),
+      words: box.matches("textarea, input:not([type=checkbox], [type=radio])"),
+      picked: box.dataset.pickedId && [box.dataset.pickedId, box.dataset.pickedName] })) };
+  });
+  const pages = draftsKept(), at = Date.now();
+  if (Object.keys(forms).length) pages[location.pathname] = { at, forms };
+  else delete pages[location.pathname];
+  const latest = Object.entries(pages).filter(([, page]) => at - page.at < DRAFT_KEPT)
+    .sort((a, b) => b[1].at - a[1].at).slice(0, DRAFT_PAGES);
+  try {
+    if (latest.length) {
+      sessionStorage.setItem(DRAFTS, JSON.stringify({ who: draftWho, at, pages: Object.fromEntries(latest) }));
+    } else sessionStorage.removeItem(DRAFTS);
+  } catch {}
+}
+function forgetDrafts() {
+  draftsOff = true;
+  try {
+    sessionStorage.removeItem(DRAFTS);
+    localStorage.setItem(SIGNED_OUT, Date.now());
+  } catch {}
+}
+addEventListener("storage", (e) => e.key === SIGNED_OUT && draftsKept());  // signed out in another tab
+const inOneLine = (text) => fold(text).replace(/\s+/g, " ").trim();
+function putBackDrafts() {
+  if (draftsOff || !Object.keys(draftsWaiting).length) return;
+  draftForms().forEach((name, form) => {
+    const kept = draftsWaiting[name];
+    if (!kept) return;
+    delete draftsWaiting[name];
+    if (kept.sent) {
+      const shown = inOneLine(document.querySelector("main").textContent);
+      if (kept.boxes.every(({ words, holds, came }) => !words || holds === came || shown.includes(inOneLine(holds)))) return;
+    }
+    let back = false;
+    for (const { name: box, n, holds, came, picked } of kept.boxes) {
+      const el = draftBoxes(form).filter((b) => b.name === box)[n];
+      // a box that comes with something else by now keeps it, but for words written at length
+      if (!el || holds === boxCame(el) || (came !== boxCame(el) && !el.matches("textarea"))) continue;
+      if (typeof holds === "boolean") el.checked = holds;
+      else el.value = holds;
+      if (picked) [el.dataset.pickedId, el.dataset.pickedName] = picked;
+      typedIn.add(el);
+      back = true;
+    }
+    if (!back) return;
+    updateShown(form);
+    const hidden = form.closest("[hidden][id]");
+    const button = hidden && document.querySelector(`[data-toggle="#${hidden.id}"]`);
+    if (button) toggle(button, true, false);
+    for (let d = form.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;
+    form.append(Object.assign(document.createElement("span"),
+      { className: "hint inline draft-note", textContent: t("Not saved yet.") }));
+  });
+}
+const draftsHere = draftsKept()[location.pathname];
+if (draftsHere && Date.now() - draftsHere.at < DRAFT_KEPT) draftsWaiting = draftsHere.forms;
+putBackDrafts();
+for (const type of ["input", "change"]) {
+  document.addEventListener(type, (e) => {
+    if (!e.isTrusted) return;
+    typedIn.add(e.target);
+    const note = e.target.form?.querySelector?.(".draft-note");
+    if (note && !hasDraft(e.target.form)) note.remove();
+  }, true);
+}
+addEventListener("pagehide", keepDrafts);
+document.addEventListener("visibilitychange", () => document.hidden && keepDrafts());  // a phone may drop the page then
 
 // Status page, Update now: follows the updater until the new version answers (the page then shows it), or says how
 // the update ended. While LineageBox restarts nothing answers, which is expected.
@@ -235,6 +552,24 @@ function updateSelection(form) {
   });
 }
 
+// On a phone the tick-photos bar is a line or two, and "Do something with them" shows the rest of it over that, until it
+// is pressed again, Esc is, or something was done (app.css; on a wider page all of it always shows).
+function bulkTools(bar, open) {
+  const button = bar?.querySelector("[data-bulk-more]");
+  if (!button) return;
+  bar.classList.toggle("tools-open", open);
+  button.setAttribute("aria-expanded", open);
+  if (!open && button.offsetHeight && bar.querySelector(".bulk-tools").contains(document.activeElement)) button.focus();
+}
+document.addEventListener("click", (e) => {
+  const button = e.target.closest("[data-bulk-more]");
+  if (button) bulkTools(button.closest(".select-bar"), button.getAttribute("aria-expanded") !== "true");
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.target.matches?.('input[aria-expanded="true"]')) return;  // its names close first
+  bulkTools(e.target.closest?.(".select-bar.tools-open"), false);
+});
+
 // A change made to the ticked photos that leaves them ticked (the tick-photos bar's data-keep buttons: a tag,
 // someone added, a date, an album, describing again). The list itself doesn't change, so it would look as though
 // nothing had happened: the box it was typed in is emptied, and the photos it changed flash. What it did is said at
@@ -255,6 +590,7 @@ function bulkDone(form, pressed, ids) {
     tile.classList.add("just-done");
     tile.addEventListener("animationend", () => tile.classList.remove("just-done"), { once: true });
   });
+  bulkTools(form.querySelector(".select-bar"), false);  // on a phone, off the photos it was done to
 }
 
 // Settings forms: lists from checkboxes named "x[]", other checkboxes as on/off, the checked radio, everything
@@ -348,7 +684,7 @@ function saveTicks(form) {
   const boxes = form.querySelectorAll('input[type="checkbox"]');
   const ticked = Object.fromEntries([...boxes].map((b) => [b.value, b.checked]));
   ticksSaved = ticksSaved.then(() => post(form.dataset.ticks, { ticked }))
-    .catch((err) => notice(t("Those ticks weren't kept: {why}", { why: err.message }), { error: true }));
+    .catch((err) => failed(err, t("Those ticks weren't kept: {why}", { why: err.message })));
 }
 // A button with data-tick="all" or "none" ticks, or unticks, every box of its form.
 document.addEventListener("click", (e) => {
@@ -395,7 +731,7 @@ document.addEventListener("submit", (e) => {
     run(form, pressed?.dataset.api || form.dataset.selectApi, body).then((done) => {
       if (done && !keep) forgetTicks(form);  // moved away: not ticked when the page comes back
       if (done && keep) bulkDone(form, pressed, ids);  // they stay in the list: it shows on them that it was done
-      updateSelection(form);
+      if (!done || keep) updateSelection(form);  // else its page is on the way: nothing in it is pressed again
     });
   } else if ("settings" in form.dataset) {
     run(form, form.dataset.api, addPicked(form, settingsBody(form)));
@@ -435,7 +771,10 @@ document.addEventListener("click", (e) => {
   }
   const button = e.target.closest("button[data-api]:not([type=submit])");
   if (button) {
-    run(button, button.dataset.api, button.dataset.body ? JSON.parse(button.dataset.body) : undefined);
+    // data-with: what a form holds goes along, saved or not (an import's who is who, with Bring it in)
+    const form = button.dataset.with && document.querySelector(button.dataset.with);
+    run(button, button.dataset.api, form ? addPicked(form, settingsBody(form))
+      : button.dataset.body ? JSON.parse(button.dataset.body) : undefined);
     return;
   }
   const copy = e.target.closest("[data-copy]");
@@ -445,13 +784,17 @@ document.addEventListener("click", (e) => {
 // Status page: the progress part reloads itself while the tab is visible, every 10 seconds or data-every. One that
 // answers with data-reload-page (a reading the AI has finished) has the whole page loaded again.
 document.querySelectorAll("[data-live]").forEach((el) => {
-  setInterval(async () => {
+  const asking = setInterval(async () => {
     if (document.hidden) return;
     try {
-      const r = await fetch(el.dataset.live);
-      if (r.ok) el.innerHTML = await r.text();
+      const r = await request(el.dataset.live);
+      el.innerHTML = await r.text();
       if (el.querySelector("[data-reload-page]")) location.reload();
-    } catch {}
+    } catch (err) {
+      if (err.status !== 401) return;  // asked again next time
+      clearInterval(asking);
+      failed(err);
+    }
   }, (Number(el.dataset.every) || 10) * 1000);
 });
 
@@ -476,13 +819,12 @@ document.addEventListener("click", async (e) => {
   button.disabled = true;
   if (button.dataset.busy) button.textContent = button.dataset.busy;
   try {
-    const r = await fetch(button.dataset.append);
-    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    const r = await request(button.dataset.append);
     (button.closest(".more-part") ?? button).outerHTML = await r.text();
   } catch (err) {
     button.disabled = false;
     button.textContent = label;
-    notice(t("That didn't work: {why}", { why: err.message }), { error: true });
+    failed(err);
   }
 });
 
@@ -525,11 +867,16 @@ document.addEventListener("click", (e) => {
     field?.focus({ preventScroll: true });
     return;
   }
-  e.target.closest("[data-close]")?.closest("details")?.removeAttribute("open");
+  const folded = e.target.closest("[data-close]")?.closest("details");
+  folded?.removeAttribute("open");
+  folded?.querySelectorAll("form").forEach(dropDraft);
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  document.querySelectorAll("details.add-menu[open], details.card-menu[open]").forEach((d) => d.removeAttribute("open"));
+  document.querySelectorAll("details.add-menu[open], details.card-menu[open]").forEach((d) => {
+    if (d.contains(document.activeElement)) d.querySelector("summary").focus();
+    d.removeAttribute("open");
+  });
 });
 
 // A part with data-on-open="url" in a details element loads the first time it is wanted: when the details opens, or
@@ -537,10 +884,14 @@ document.addEventListener("keydown", (e) => {
 function loadOnOpen(part) {
   if (!part || part.dataset.loading) return;
   part.dataset.loading = "1";
-  fetch(part.dataset.onOpen)
-    .then((r) => (r.ok ? r.text() : Promise.reject(new Error(r.status))))
-    .then((html) => (part.innerHTML = html))
-    .catch(() => {
+  request(part.dataset.onOpen)
+    .then((r) => r.text())
+    .then((html) => {
+      part.innerHTML = html;
+      putBackDrafts();
+    })
+    .catch((err) => {
+      if (err.status === 401) failed(err);
       delete part.dataset.loading;  // asked again next time
       const note = part.querySelector(".loading");
       if (note) note.textContent = t("Couldn't load: point at it again to try again");
@@ -553,6 +904,24 @@ document.querySelectorAll("details > summary").forEach((summary) => {
   const part = summary.parentElement.querySelector(":scope > [data-on-open]");
   if (part) summary.addEventListener("mouseenter", () => loadOnOpen(part), { once: true });
 });
+// A person's Edit panel has a Save in each row. Closed with something typed and not saved, it stays open the first
+// time and says which rows those are; closed again, it folds, with the words still in their boxes.
+document.addEventListener("click", (e) => {
+  const panel = e.target.closest("summary")?.parentElement;
+  if (!panel?.matches(".person-edit[open]")) return;
+  const changed = (box) => (box.type === "checkbox" ? box.checked !== box.defaultChecked
+    : box.matches("select") ? box.selectedIndex !== Math.max(0, [...box.options].findIndex((o) => o.defaultSelected))
+    : box.value !== box.defaultValue);
+  const unsaved = [...panel.querySelectorAll("form[data-api]")].filter((form) =>
+    !form.querySelector(".draft-note") && [...form.querySelectorAll("input, select")].some(changed));
+  if (!unsaved.length) return;
+  e.preventDefault();
+  for (const form of unsaved) {
+    form.querySelector('button[type="submit"]').after(Object.assign(document.createElement("span"),
+      { className: "hint inline draft-note", textContent: t("Not saved yet.") }));
+  }
+  notice(t("Something you typed isn't saved yet. Press Save beside it, or Close again to leave it."), { error: true });
+});
 // A link with data-swap="selector" loads what it points to into the part around it that the selector names, instead
 // of going there: a person's faces to choose a portrait from, one year at a time.
 document.addEventListener("click", async (e) => {
@@ -561,11 +930,10 @@ document.addEventListener("click", async (e) => {
   if (!part || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
   e.preventDefault();
   try {
-    const r = await fetch(link.href);
-    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    const r = await request(link.href);
     part.innerHTML = await r.text();
   } catch (err) {
-    notice(t("That didn't load: {why}", { why: err.message }), { error: true });
+    failed(err, t("That didn't load: {why}", { why: err.message }));
   }
 });
 
@@ -584,23 +952,23 @@ window.navigation?.addEventListener("navigate", (e) => {  // where there is one:
   if (!e.destination.sameDocument && e.downloadRequest == null) leave();  // a download's is its name, maybe ""
 });
 (async () => {
-  for (const el of document.querySelectorAll("[data-later]")) {
+  const parts = [...document.querySelectorAll("[data-later]")];
+  for (const el of parts) {
     while (leaving) await leaving;
     await loadLater(el);
+    keysAfterReload(el === parts.at(-1));
   }
 })();
 async function loadLater(el) {
   for (let tries = 1; ; tries++) {
     try {
-      const r = await fetch(el.dataset.later);
-      if (r.ok) {
-        el.innerHTML = await r.text();
-        shownIn(el);
-        return void placeCards(el);
-      }
-      if (r.status !== 503 || tries === 4) break;
-    } catch {
-      break;
+      const r = await request(el.dataset.later);
+      el.innerHTML = await r.text();
+      shownIn(el);
+      putBackDrafts();
+      return void placeCards(el);
+    } catch (err) {
+      if (err.status !== 503 || tries === 4) break;
     }
     await new Promise((done) => setTimeout(done, 3000));
   }
@@ -621,15 +989,15 @@ function placeCards(part) {
 // (and an element with data-more-left="#input" says how many are left). Typing finds among all of them.
 // Buttons with data-segment="#input" data-value="kind" are one choice of several (People: All, With photos, No photos):
 // the one pressed shows only the elements whose data-kind is its value, "" all of them. A button with
-// data-clear="#input" is shown while something is typed, and empties it.
+// data-clear="#input" is shown while something is typed, and empties it. Accents don't matter ("nunez" finds Núñez).
 function runFilter(input) {
-  const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = fold(input.value).split(/\s+/).filter(Boolean);
   const limit = words.length || !input.dataset.limit ? Infinity : Number(input.dataset.limit);
   const kind = input.dataset.kind || "";
   let shown = 0, matched = 0;
   document.querySelectorAll(input.dataset.filter).forEach((el) => {
-    const match = (!kind || el.dataset.kind === kind)
-      && words.every((w) => (el.dataset.text || el.textContent).toLowerCase().includes(w));
+    const text = words.length ? fold(el.dataset.text || el.textContent) : "";
+    const match = (!kind || el.dataset.kind === kind) && words.every((w) => text.includes(w));
     matched += match;
     el.hidden = !match || matched > limit;
     shown += !el.hidden;
@@ -686,14 +1054,14 @@ document.addEventListener("keydown", (e) => {
 
 // A button with data-toggle="#id" shows or hides that element, ready to type in (Fix on a face named on a photo shows
 // a box for who it is instead); data-toggle-label is the button's text while it is open. Esc in it hides it again.
-function toggle(button, open) {
+function toggle(button, open, focus = true) {
   const target = document.querySelector(button.dataset.toggle);
   if (!target || target.hidden === !open) return;
   target.hidden = !open;
   button.setAttribute("aria-expanded", open);
   const label = button.dataset.toggleLabel;
   if (label) [button.dataset.toggleLabel, button.textContent] = [button.textContent, label];
-  (open ? target.querySelector("input, textarea") : button)?.focus();
+  if (focus) (open ? target.querySelector("input, textarea") : button)?.focus();
 }
 document.addEventListener("click", (e) => {
   const button = e.target.closest("[data-toggle]");
@@ -712,9 +1080,11 @@ document.addEventListener("focusin", async (e) => {
   if (!input || "suggested" in input.dataset || !input.list) return;
   input.dataset.suggested = "";
   try {
-    const r = await fetch(input.dataset.suggest);
-    if (r.ok) input.list.replaceChildren(...(await r.json()).map((value) => Object.assign(document.createElement("option"), { value })));
-  } catch {}
+    const r = await request(input.dataset.suggest);
+    input.list.replaceChildren(...(await r.json()).map((value) => Object.assign(document.createElement("option"), { value })));
+  } catch {
+    delete input.dataset.suggested;  // asked for again the next time it is used
+  }
 });
 
 // Boxes names are typed in (data-names) suggest people as they are typed: by any part of their name or other names,
@@ -722,14 +1092,14 @@ document.addEventListener("focusin", async (e) => {
 // uses it at once (useName), and so does Enter on one picked with ↓ ↑; Tab takes it and moves on; Esc closes. Enter
 // with none picked, or "Or someone new" at the foot of the list, uses the name as typed: someone new, unless it is
 // someone's whole name. The list stays in sight on a phone, over its box when the keyboard leaves no room under it.
-const fold = (text) => text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+function fold(text) { return text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase(); }
 const nameBox = { input: null, box: null, found: [], on: -1 };
 let everyone = null; // fetched when a name box is first used, and again after any change
-function people() {
-  everyone ??= fetch("/api/people/names")
-    .then((r) => (r.ok ? r.json() : []))
+function people() {  // null: they couldn't be fetched (a busy catalog, no connection), and are asked for again next time
+  everyone ??= request("/api/people/names")
+    .then((r) => r.json())
     .then((list) => list.map((p) => ({ ...p, words: fold(p.name).split(/\s+/), alsoWords: fold(p.also).split(/[\s·]+/).filter(Boolean) })))
-    .catch(() => ((everyone = null), []));
+    .catch(() => (everyone = null));
   return everyone;
 }
 
@@ -759,10 +1129,16 @@ async function suggestNames(input) {
   if (document.activeElement !== input) return;
   closeNames();
   const text = input.value.trim();
-  const found = matchingPeople(list, text);
+  const found = matchingPeople(list ?? [], text);
   if (!found.length && !text) return;
   const box = Object.assign(document.createElement("ul"), { className: "suggest-box", id: "name-suggestions" });
   box.setAttribute("role", "listbox");
+  if (!list) {  // not "Someone new": it may be someone's name
+    const none = Object.assign(document.createElement("li"), {
+      className: "new", textContent: t("The list of names didn't load: type on to try again.") });
+    none.style.pointerEvents = "none";
+    box.append(none);
+  }
   found.forEach((p, i) => {
     const li = Object.assign(document.createElement("li"), { id: `name-suggestion-${i}` });
     li.setAttribute("role", "option");
@@ -780,7 +1156,7 @@ async function suggestNames(input) {
     });
     box.append(li);
   });
-  if (text && !found.some((p) => fold(p.name) === fold(text))) {
+  if (list && text && !found.some((p) => fold(p.name) === fold(text))) {
     const added = Object.assign(document.createElement("li"), {
       className: "new", textContent: `${found.length ? t("Or someone new") : t("Someone new")}: “${text}”` });
     added.addEventListener("click", () => {
@@ -927,13 +1303,15 @@ document.addEventListener("change", (e) => {
 document.querySelectorAll("form[data-preview]").forEach((form) => {
   const out = form.querySelector("[data-preview-out]");
   const name = form.querySelector("[data-auto-name]");
-  let timer;
+  let timer, asked = 0;  // asked: an answer that comes after a later question's is left out
   name?.addEventListener("input", () => (name.dataset.touched = ""));
   const refresh = () => {
     clearTimeout(timer);
+    const mine = ++asked;
     timer = setTimeout(async () => {
       try {
         const result = await post(form.dataset.preview, settingsBody(form));
+        if (mine !== asked) return;
         out.textContent = result.message ?? "";
         if (result.name && name && !("touched" in name.dataset)) name.value = result.name;
       } catch {}
@@ -1047,7 +1425,7 @@ function playTour(slides, seconds) {
       media.addEventListener("error", () => { if (!paused) timer = setTimeout(next, seconds * 1000); });
     }
     stage.replaceChildren(media);
-    music?.quieter(Boolean(s.video));  // a video's own sound over the music
+    music?.quieter(Boolean(s.video && s.sound));  // a video's own sound over the music; a silent film has none
     box.querySelector(".words").textContent = s.caption || "";
     box.querySelector(".when").textContent = s.when;
     box.querySelector(".who").textContent = s.people;
@@ -1055,11 +1433,15 @@ function playTour(slides, seconds) {
     if (slides[i + 1] && !slides[i + 1].video) new Image().src = slides[i + 1].src;
     schedule();
   };
+  let over = false;  // it ran to its end: Play then starts it again from the first
   const next = () => {
     if (i < slides.length - 1) {
       i++;
       show();
-    } else setPaused(true);
+    } else {
+      setPaused(true);
+      over = true;
+    }
   };
   const prev = () => {
     if (i > 0) {
@@ -1069,6 +1451,11 @@ function playTour(slides, seconds) {
   };
   const setPaused = (value) => {
     paused = value;
+    if (!paused && i === slides.length - 1 && (over || !slides[i].video)) {  // a video paused partway goes on
+      i = 0;
+      show();
+    }
+    over = false;
     pauseButton.textContent = paused ? "▶" : "❚❚";
     pauseButton.setAttribute("aria-label", paused ? t("Play") : t("Pause"));
     const video = stage.querySelector("video");
@@ -1090,6 +1477,7 @@ function playTour(slides, seconds) {
     if (e.key === "Escape") close();
     else if (e.key === "ArrowRight") next();
     else if (e.key === "ArrowLeft") prev();
+    else if (e.key === " " && e.target.closest?.("button:not([data-act=pause])")) return;  // Space presses the button
     else if (e.key === " ") setPaused(!paused);
     else if (e.key === "m" && music) mute();
     else return;
@@ -1115,16 +1503,20 @@ function playTour(slides, seconds) {
 // Tags page: the list follows the filter box as you type.
 document.querySelectorAll("form[data-filter]").forEach((form) => {
   const target = document.querySelector(form.dataset.filter);
-  let timer;
+  let timer, asked = 0;  // asked: the list for what was typed before may come after the one for what is typed now
   const refresh = () => {
     clearTimeout(timer);
+    const mine = ++asked;
     timer = setTimeout(async () => {
       const query = new URLSearchParams(new FormData(form)).toString();
       history.replaceState(null, "", `${form.action}?${query}`);
       try {
-        const r = await fetch(`${form.action}?${query}`, { headers: { "X-Requested-With": "lineagebox" } });
-        if (r.ok) target.innerHTML = await r.text();
-      } catch {}
+        const r = await request(`${form.action}?${query}`);
+        const html = await r.text();
+        if (mine === asked) target.innerHTML = html;
+      } catch (err) {
+        if (mine === asked) failed(err, t("That didn't load: {why}", { why: err.message }));
+      }
     }, 200);
   };
   form.addEventListener("input", refresh);
@@ -1150,6 +1542,7 @@ function pressKey(key) {
   const el = keyTarget(key);
   if (!el) return false;
   for (let d = el.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;
+  if (el.closest(".bulk-tools")) bulkTools(el.closest(".select-bar"), true);
   if (el.matches("input, select, textarea")) {
     el.focus();
     el.scrollIntoView({ block: "center" });
@@ -1193,7 +1586,7 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !e.target.closest("dialog")) e.target.blur();
     return;
   }
-  if (e.target.closest("video, dialog")) return;
+  if (e.target.closest("video, audio, dialog")) return;  // ← → seek in a player, Space plays it
   if (e.key.length === 1 && lettersOff()) return;  // keys of one letter or sign, turned off in the help (at the end)
   if (Date.now() < goNext) {
     goNext = 0;
@@ -1215,7 +1608,8 @@ document.addEventListener("click", (e) => {
 });
 
 // The top bar's buttons: ☰ (on a phone, the menu at the side over the page) and the round one (who is signed in,
-// with Sign out, and how the site looks). A panel opens on a click and closes on a click anywhere else, or Esc.
+// with Sign out, and how the site looks). A panel opens on a click and closes on a click anywhere else, on Esc, or as
+// the keyboard goes on past it.
 const topBar = document.querySelector("header.top");
 const phone = matchMedia("(max-width: 760px)");
 
@@ -1223,9 +1617,16 @@ function openPanel(button) {
   topBar?.querySelectorAll("[data-panel]").forEach((b) => {
     const open = b === button && b.getAttribute("aria-expanded") !== "true";
     b.setAttribute("aria-expanded", String(open));
-    document.getElementById(b.dataset.panel).classList.toggle("open", open);
+    const panel = document.getElementById(b.dataset.panel);
+    panel.classList.toggle("open", open);
+    // the menu comes after the rest of the top bar: the keyboard starts at its first line
+    if (open && b.dataset.panel === "menu") panel.querySelector("a[href]")?.focus();
   });
 }
+document.addEventListener("focusout", (e) => {
+  const button = topBar?.querySelector("[data-panel][aria-expanded=true]"), to = e.relatedTarget;
+  if (button && to && !button.contains(to) && !document.getElementById(button.dataset.panel).contains(to)) openPanel(null);
+});
 
 phone.addEventListener("change", () => openPanel(null));  // no ☰ past a phone's width: the menu is beside the page
 
@@ -1270,6 +1671,12 @@ try {
   sessionStorage.removeItem("lineagebox-refocus");
   if (again) pressKey(again);
 } catch {}
+try {
+  const kept = JSON.parse(sessionStorage.getItem(KEYS_PLACE) || "null");
+  sessionStorage.removeItem(KEYS_PLACE);
+  if (kept?.page === location.pathname) keysKept = kept;
+  keysAfterReload(!document.querySelector("[data-later]"));
+} catch {}
 
 // ---- Back goes where you came from -----------------------------------------------------------------------------
 // A photo opened from a list (a grid, Home's days, a person's faces, a place on the map) remembers that list in this
@@ -1279,6 +1686,7 @@ try {
 const FROM_KEY = "lineagebox-from";
 const STEP_KEY = "lineagebox-step";
 function goStep(href) {
+  if (!mayLeave()) return;
   try {
     sessionStorage.setItem(STEP_KEY, "1");
     if (document.body.classList.contains("immersive")) sessionStorage.setItem("lineagebox-immersive", "1");
@@ -1504,11 +1912,12 @@ document.querySelectorAll("[data-viewer]").forEach((viewer) => {
     else row.querySelector('[data-toggle][aria-expanded="false"]')?.click();  // named: Fix, to say who it is instead
   });
 
-  // a Live Photo: its clip plays over the still, where the still is, and is gone when it ends
-  viewer.querySelector("[data-live]")?.addEventListener("click", (e) => {
+  // a Live Photo: its clip plays over the still, where the still is, and is gone when it ends (data-live-clip, its
+  // address: data-live is a part of the page fetched again as it changes)
+  viewer.querySelector("[data-live-clip]")?.addEventListener("click", (e) => {
     if (!photo || zoomBox.querySelector("video.live")) return;
     const clip = Object.assign(document.createElement("video"),
-      { src: e.currentTarget.dataset.live, autoplay: true, playsInline: true, className: "live" });
+      { src: e.currentTarget.dataset.liveClip, autoplay: true, playsInline: true, className: "live" });
     Object.assign(clip.style, { left: `${photo.offsetLeft}px`, top: `${photo.offsetTop}px`,
                                 width: `${photo.offsetWidth}px`, height: `${photo.offsetHeight}px` });
     const done = () => clip.remove();
@@ -1540,9 +1949,21 @@ document.querySelectorAll("[data-viewer]").forEach((viewer) => {
     clamp();
   };
   const pointers = new Map();
-  let start = null;   // one finger (or the mouse) down: where, when, and where the photo was
+  let start = null;   // one finger (or the mouse) down: where, on a face or not, and where the photo was
   let pinch = null;   // two fingers: how far apart, and the zoom then
-  let lastTap = 0, tapTimer = 0;
+  let lastTap = -Infinity, tapTimer = 0;
+  let swallow = false;  // the click that ends a swipe, a drag or a pinch begun on a face doesn't open that face
+  const grab = (id) => { try { stage.setPointerCapture?.(id); } catch {} };  // one already lifted can't be
+  const dragged = () => {
+    swallow = true;
+    setTimeout(() => (swallow = false), 400);
+  };
+  stage.addEventListener("click", (e) => {
+    if (!swallow || !e.target.closest(".face-box")) return;
+    swallow = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
   const local = (e) => {
     const r = stage.getBoundingClientRect();
     return [e.clientX - r.left, e.clientY - r.top];
@@ -1553,12 +1974,17 @@ document.querySelectorAll("[data-viewer]").forEach((viewer) => {
              at: local({ clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 }) };
   };
   stage.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("a, button, video, .note") || (e.pointerType === "mouse" && e.button !== 0)) return;
-    stage.setPointerCapture?.(e.pointerId);
+    // a face lies over much of a portrait: a swipe or a pinch may begin on one, while a tap on it is the face's own,
+    // so the stage takes the finger only once it moves or a second one comes down
+    const face = !!e.target.closest(".face-box");
+    if (e.target.closest("a, button:not(.face-box), video, .note") || (e.pointerType === "mouse" && e.button !== 0)) return;
+    swallow = false;
+    if (!face) grab(e.pointerId);
     pointers.set(e.pointerId, e);
     if (pointers.size === 1) {
-      start = { x: e.clientX, y: e.clientY, ox: x, oy: y, moved: false };
+      start = { x: e.clientX, y: e.clientY, ox: x, oy: y, moved: false, face };
     } else if (pointers.size === 2) {
+      pointers.forEach((_, id) => grab(id));
       const m = middle();
       pinch = { d: m.d, at: m.at, scale, ox: x, oy: y };
       start = null;
@@ -1566,6 +1992,12 @@ document.querySelectorAll("[data-viewer]").forEach((viewer) => {
   });
   stage.addEventListener("pointermove", (e) => {
     if (!pointers.has(e.pointerId)) return;
+    // a mouse that pressed a face, and was let go outside the photo: it holds nothing any more
+    if (e.pointerType === "mouse" && !e.buttons) {
+      pointers.delete(e.pointerId);
+      start = null;
+      return;
+    }
     pointers.set(e.pointerId, e);
     if (pinch && pointers.size === 2) {
       const m = middle();
@@ -1581,7 +2013,11 @@ document.querySelectorAll("[data-viewer]").forEach((viewer) => {
     }
     if (!start) return;
     const dx = e.clientX - start.x, dy = e.clientY - start.y;
-    if (Math.abs(dx) + Math.abs(dy) > 8) start.moved = true;
+    if (!start.moved && Math.abs(dx) + Math.abs(dy) > 8) {
+      start.moved = true;
+      // (a mouse's drag does nothing on a photo that isn't zoomed: there an unsteady click on a face is still one)
+      if (start.face && (scale > 1 || e.pointerType !== "mouse")) grab(e.pointerId);
+    }
     if (scale > 1) {
       x = start.ox + dx;
       y = start.oy + dy;
@@ -1595,6 +2031,7 @@ document.querySelectorAll("[data-viewer]").forEach((viewer) => {
   const end = (e) => {
     if (!pointers.delete(e.pointerId)) return;
     if (pinch) {
+      dragged();
       if (pointers.size < 2) {
         pinch = null;
         if (scale <= 1.02) [scale, x, y] = [1, 0, 0];
@@ -1607,12 +2044,15 @@ document.querySelectorAll("[data-viewer]").forEach((viewer) => {
     if (!s0) return;
     const dx = e.clientX - s0.x, dy = e.clientY - s0.y;
     if (e.type === "pointercancel") return apply(true);
+    if (s0.face && !s0.moved) return;  // a tap on a face: its click names it (boxes, above)
+    if (s0.face && (scale > 1 || e.pointerType !== "mouse")) dragged();
     if (scale === 1 && s0.moved) {
       const link = Math.abs(dx) > 60 && Math.abs(dx) > 1.5 * Math.abs(dy) && e.pointerType !== "mouse"
         && viewer.querySelector(`a[rel="${dx < 0 ? "next" : "prev"}"]`);
       if (link) {
         zoomBox.style.transition = "transform .15s";
         zoomBox.style.transform = `translateX(${dx < 0 ? -100 : 100}vw)`;
+        if (storyUnsent()) setTimeout(() => apply(true), 300);  // asked first, and stayed: the photo comes back
         return goStep(link.href);
       }
       return apply(true);  // nothing that way: it springs back
@@ -1662,6 +2102,7 @@ document.addEventListener("click", (e) => {
   document.body.append(form);
   form.submit();
   form.remove();
+  bulkTools(button.closest(".select-bar"), false);
 });
 
 // Upload page: files and folders dropped or picked go up 3 at a time, each as the body of its own request (so a big
@@ -1680,11 +2121,12 @@ document.querySelectorAll("[data-upload]").forEach((zone) => {
       ? t("{done} uploaded, {left} to go", { done, left }) + more + "…"
       : t("{done} uploaded", { done }) + more + (done ? t(". They show here once the worker has read them.") : ".");
   };
-  const send = ({ file, path, item }) => {
+  const into = () => folder.value.trim();  // the folder typed as files are picked: theirs, whatever is typed after
+  const send = ({ file, path, item, folder }) => {
     running++;
     const bar = item.querySelector("progress");
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", `/api/upload?${new URLSearchParams({ path, folder: folder.value.trim() })}`);
+    xhr.open("POST", `/api/upload?${new URLSearchParams({ path, folder })}`);
     xhr.setRequestHeader("X-Requested-With", "lineagebox");
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) bar.value = e.loaded / e.total; };
     item.classList.remove("failed");
@@ -1724,30 +2166,30 @@ document.querySelectorAll("[data-upload]").forEach((zone) => {
     item.append(retry);
   };
   const next = () => { while (running < 3 && queue.length) send(queue.shift()); };
-  const add = (file, path) => {
+  const add = (file, path, folder) => {
     const item = document.createElement("li");
-    item.append(Object.assign(document.createElement("span"), { textContent: path }),
+    item.append(Object.assign(document.createElement("span"), { textContent: folder ? `${folder} / ${path}` : path }),
                 Object.assign(document.createElement("progress"), { max: 1, value: 0, title: t("Sending {path}", { path }) }),
                 document.createElement("small"));
     list.prepend(item);
-    item.upload = { file, path, item };
+    item.upload = { file, path, item, folder };
     queue.push(item.upload);
     left++;
     show();
     next();
   };
   // a dropped folder: every file in it, with its path, however deep (a folder's entries come a batch at a time)
-  const walk = async (entry, path) => {
-    if (entry.isFile) return new Promise((ok) => entry.file((f) => { add(f, path + f.name); ok(); }, ok));
+  const walk = async (entry, path, folder) => {
+    if (entry.isFile) return new Promise((ok) => entry.file((f) => { add(f, path + f.name, folder); ok(); }, ok));
     const reader = entry.createReader();
     for (;;) {
       const batch = await new Promise((ok) => reader.readEntries(ok, () => ok([])));
       if (!batch.length) break;
-      for (const child of batch) await walk(child, `${path}${entry.name}/`);
+      for (const child of batch) await walk(child, `${path}${entry.name}/`, folder);
     }
   };
   zone.querySelectorAll("[data-pick]").forEach((input) => input.addEventListener("change", () => {
-    [...input.files].forEach((f) => add(f, f.webkitRelativePath || f.name));
+    [...input.files].forEach((f) => add(f, f.webkitRelativePath || f.name, into()));
     input.value = "";
   }));
   const drop = zone.querySelector("[data-drop]");
@@ -1757,8 +2199,8 @@ document.querySelectorAll("[data-upload]").forEach((zone) => {
     e.preventDefault();
     drop.classList.remove("over");
     const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
-    if (entries.length) entries.forEach((entry) => walk(entry, ""));
-    else [...e.dataTransfer.files].forEach((f) => add(f, f.name));
+    if (entries.length) entries.forEach((entry) => walk(entry, "", into()));
+    else [...e.dataTransfer.files].forEach((f) => add(f, f.name, into()));
   });
   addEventListener("beforeunload", (e) => { if (left) e.preventDefault(); });  // leaving mid-upload asks first
 });
@@ -2441,11 +2883,15 @@ function measure(el, origin, items, alpha) {
   if (el.tagName === "IMG") items.push({ kind: "img", el, box, radius: corners(cs, box), alpha });
   pseudo(el, "::before", cs, box, items, alpha, -1);
   const mark = items.length;
+  const over = [];  // what the stylesheet lays over the rest (adopted, step: across the corner of the face): drawn last
   for (const child of el.childNodes) {
     if (child.nodeType === Node.TEXT_NODE) wordItems(child, cs, origin, items, alpha);
-    else if (child.nodeType === Node.ELEMENT_NODE) measure(child, origin, items, alpha);
+    else if (child.nodeType !== Node.ELEMENT_NODE) continue;
+    else if (getComputedStyle(child).position === "absolute") over.push(child);
+    else measure(child, origin, items, alpha);
   }
   pseudo(el, "::after", cs, box, items, alpha, mark);
+  over.forEach((child) => measure(child, origin, items, alpha));
 }
 
 function pseudo(el, which, owner, ownerBox, items, alpha, mark) {
@@ -2853,13 +3299,7 @@ function namingQuery(root) {
 
 async function namingLoad(root, url) {
   const q = namingQuery(root);
-  const r = await fetch(q ? `${url}${url.includes("?") ? "&" : "?"}${q}` : url,
-                        { headers: { "X-Requested-With": "lineagebox" } });
-  if (!r.ok) {
-    let detail = `${r.status}`;
-    try { detail = (await r.json()).detail ?? detail; } catch {}
-    throw new Error(detail);
-  }
+  const r = await request(q ? `${url}${url.includes("?") ? "&" : "?"}${q}` : url);
   const html = await r.text();
   closeNames();
   root.classList.remove("busy");  // the new card isn't dimmed for a moment
@@ -2869,7 +3309,21 @@ async function namingLoad(root, url) {
   }
   root.querySelector("[data-naming-focus]")?.focus({ preventScroll: true });  // read out; the keys work from there
   if (root.getBoundingClientRect().top < 0) root.scrollIntoView({ block: "start" });
+  namingLeft(root);
   if (!root.dataset.face) history.replaceState(null, "", `/people/name${q ? `?${q}` : ""}`);
+}
+
+// How many each step has left, on the buttons above the card: the steps the new card came with (those before its own)
+function namingLeft(root) {
+  const left = JSON.parse(root.querySelector("[data-naming-left]")?.dataset.namingLeft ?? "{}");
+  const steps = [...document.querySelectorAll(".naming-steps a[data-step]")];
+  for (const a of steps) if (a.dataset.step in left) a.dataset.left = left[a.dataset.step];
+  const all = steps.reduce((sum, a) => sum + Number(a.dataset.left ?? 0), 0);
+  for (const a of steps) {
+    const n = a.dataset.step ? Number(a.dataset.left) : all;
+    a.querySelector("span").textContent = num(n);
+    if (a.dataset.step) a.classList.toggle("empty", !n);
+  }
 }
 
 function namingPass(root, key, id) {
@@ -2910,7 +3364,7 @@ async function namingAnswer(el) {
         detail: { face: Number(root.dataset.face), answer, result } }));
     } else await namingLoad(root, "/people/name/next");
   } catch (err) {
-    namingSay(t("That didn't work: {why}", { why: err.message }), { error: true });
+    failed(err);
   } finally {
     namingBusy = false;
     root.classList.remove("busy");
@@ -3014,9 +3468,28 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
   notice(t("{n} shared from your phone: uploading…", { n: files.length }));
 })();
 // Signing out forgets photos shared to LineageBox that weren't sent yet: the next person on this phone isn't sent them.
+// Browsers also keep the last pages whole in memory, and Back shows them without asking the site: one from before this
+// browser was last signed out (the sign-in page was shown, whatever led to it) is asked for again instead, so that
+// whoever comes next has to sign in. Signed out from another device, there was no sign-in page here yet: asked too.
+// (Not SIGNED_OUT, which forgets what was being typed: a session that ran out shows the sign-in page too, and whoever
+// signs in again has their words back.)
+const SIGN_IN_SHOWN = "lineagebox-sign-in-shown", SIGN_OUT = '[data-api^="/auth/signout"]';
+const markSignedOut = () => { try { localStorage.setItem(SIGN_IN_SHOWN, Date.now()); } catch {} };
 document.addEventListener("click", (e) => {
-  if (e.target.closest('[data-api="/auth/signout"], [data-api="/auth/signout-everywhere"]') && "caches" in window) {
-    caches.delete("lineagebox-shared").catch(() => {});
+  if (!e.target.closest(SIGN_OUT)) return;
+  markSignedOut();
+  if ("caches" in window) caches.delete("lineagebox-shared").catch(() => {});
+});
+if (document.querySelector("main .signin")) markSignedOut();
+addEventListener("pageshow", (e) => {
+  if (!e.persisted || !document.querySelector(SIGN_OUT)) return;
+  let out = 0;
+  try { out = Number(localStorage.getItem(SIGN_IN_SHOWN)); } catch {}
+  if (out > performance.timeOrigin) {
+    document.documentElement.style.display = "none";
+    location.reload();
+  } else {
+    fetch("/api/albums/names").then((r) => r.status === 401 && location.reload()).catch(() => {});
   }
 });
 
@@ -3029,6 +3502,30 @@ document.addEventListener("click", (e) => {
 const STORY_TYPES = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus", "audio/webm"];
 const canRecord = !!(window.isSecureContext && window.MediaRecorder && navigator.mediaDevices?.getUserMedia);
 let storyRecording = null;  // { recorder, stream, chunks, started, timer, form } while the microphone is on
+let storyGivenUp = false;  // asked, and lost with the page: not asked again
+// A story being recorded, or recorded (or picked) and not kept yet: it is in this page only.
+function storyUnsent() {
+  return !storyGivenUp && (!!storyRecording
+    || [...document.querySelectorAll("form[data-story-form]")].some((form) => form.storySound));
+}
+// The browser asks before a page with one is left (beforeunload, below), but Safari on iPhones and iPads, and every
+// other browser there, never does: there this asks.
+const NEVER_ASKS = /iP(hone|ad|od)/.test(navigator.userAgent)
+  || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+function mayLeave() {
+  if (!NEVER_ASKS || !storyUnsent()) return true;
+  storyGivenUp = confirm(t("The recording on this page hasn't been kept yet. Leave the page without it?"));
+  return storyGivenUp;
+}
+if (NEVER_ASKS) {
+  document.addEventListener("click", (e) => {
+    const link = e.target.closest("a[href]:not([data-swap])");  // data-swap: it only changes a part of the page
+    if (!link || link.target === "_blank" || "download" in link.attributes || onThisPage(link.href) || mayLeave()) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+  addEventListener("pageshow", (e) => e.persisted && (storyGivenUp = false));  // Back, and the recording is there still
+}
 
 function storyClock(seconds) {
   const s = Math.max(0, Math.floor(seconds));
@@ -3108,6 +3605,7 @@ document.addEventListener("click", (e) => {
     storyRecording?.recorder.stop();
   } else if (e.target.closest("[data-record-again]")) {
     storyReady(form, null, null);
+    if (awaitingPage.size && !storyUnsent()) return location.reload();  // to show what was saved meanwhile (run())
     form.querySelector("[data-record-time]").textContent = "";
     const file = form.querySelector('input[type="file"]');
     if (file) file.value = "";
@@ -3132,25 +3630,27 @@ document.addEventListener("submit", async (e) => {
   if (form.storySeconds) url.searchParams.set("seconds", form.storySeconds.toFixed(1));
   const button = form.querySelector('button[type="submit"]');
   const label = button.textContent;
+  const place = keysPlace();
   button.disabled = true;
   button.textContent = t("Keeping it…");
   try {
-    const r = await fetch(url, { method: "POST", body: form.storySound, headers: {
-      "X-Requested-With": "lineagebox", "Content-Type": form.storySound.type || "application/octet-stream" } });
-    const text = await r.text();
-    let answer = {};
-    try { answer = JSON.parse(text); } catch {}
-    if (!r.ok) throw new Error(answer.detail || `${r.status} ${text.slice(0, 200)}`);
+    const r = await request(url, { method: "POST", body: form.storySound,
+                                   headers: { "Content-Type": form.storySound.type || "application/octet-stream" } });
+    const answer = await r.json();
+    form.storySound = null;  // kept: the page can be left
+    draftSent(form, boxesHeld(form));
     later(answer.message || t("Kept."), { undo: answer.undo });
+    keepKeysPlace(place);
     location.reload();
   } catch (err) {
-    notice(t("That didn't work: {why}", { why: err.message }), { error: true });
+    failed(err);
     button.disabled = false;
     button.textContent = label;
+    keysBack(place);
   }
 });
-addEventListener("beforeunload", (e) => {  // a story being told isn't lost to a click elsewhere
-  if (storyRecording) e.preventDefault();
+addEventListener("beforeunload", (e) => {  // a story being told, or not kept yet, isn't lost to a click elsewhere
+  if (storyUnsent()) e.preventDefault();
 });
 
 // ---- Albums, favorites, tours with stories and the family book (albums.py, favorites.py, slideshow.py, book.py) ----
@@ -3170,7 +3670,7 @@ function titleCard(s) {
 document.addEventListener("click", async (e) => {
   const button = e.target.closest("button[data-heart]");
   if (!button) return;
-  const on = button.getAttribute("aria-pressed") !== "true";
+  const on = button.getAttribute("aria-pressed") !== "true", place = keysPlace();
   button.disabled = true;
   try {
     await post(button.dataset.heart, { on });
@@ -3180,9 +3680,10 @@ document.addEventListener("click", async (e) => {
       : t("A favorite of yours? Tours and memories show favorites first (h)");
     notice(on ? t("One of your favorites now.") : t("No longer one of your favorites."));
   } catch (err) {
-    notice(t("That didn't work: {why}", { why: err.message }), { error: true });
+    failed(err);
   } finally {
     button.disabled = false;
+    keysBack(place);
   }
 });
 
@@ -3190,16 +3691,29 @@ document.addEventListener("click", async (e) => {
 // at once, and on a touch screen once a finger has rested on it a moment, so a quick swipe still scrolls the page
 // (phones don't start the browser's own drag and drop from a touch, and open a menu of their own on a held link). Or
 // moved with ↑ ↓ (data-move, also for the keyboard). Held near the top or foot of the window, the page scrolls; Esc
-// puts it back. Each new order is sent at once; the page stays as it is.
+// puts it back. Each new order is sent at once, but never two at a time: the server could keep the one before last.
+// Moved again while one is on its way, the order then shown goes once that one is answered (or as the page is left).
+// The page stays as it is.
+const ordersSaving = new Map();  // an album's list whose order is on its way -> moved again since
+const albumOrderNow = (list) => ({
+  image_ids: [...list.querySelectorAll("li[data-image]")].map((li) => Number(li.dataset.image)) });
 async function albumOrder(list) {
-  const ids = [...list.querySelectorAll("li[data-image]")].map((li) => Number(li.dataset.image));
   markEarly(list);
-  try {
-    await post(`/api/albums/${list.dataset.album}/order`, { image_ids: ids });
-  } catch (err) {
-    notice(t("The new order wasn't kept: {why}", { why: err.message }), { error: true });
-  }
+  if (ordersSaving.has(list)) return void ordersSaving.set(list, true);
+  let trouble;
+  do {
+    ordersSaving.set(list, false);
+    trouble = null;
+    await post(`/api/albums/${list.dataset.album}/order`, albumOrderNow(list)).catch((err) => (trouble = err));
+  } while (ordersSaving.get(list));
+  ordersSaving.delete(list);
+  if (trouble) failed(trouble, t("The new order wasn't kept: {why}", { why: trouble.message }));
 }
+addEventListener("pagehide", () => ordersSaving.forEach((again, list) => {
+  if (again) fetch(`/api/albums/${list.dataset.album}/order`, { method: "POST", keepalive: true,
+    headers: { "X-Requested-With": "lineagebox", "Content-Type": "application/json" },
+    body: JSON.stringify(albumOrderNow(list)) }).catch(() => {});
+}));
 // With Show places and dates (album.html), the photos dated before the photo ahead of them, marked ⚠ (class early),
 // as albums.out_of_order marks them: worked out again in the new order, and their count above the photos said again.
 // data-first and data-last are the earliest and latest each could have been taken; a photo with no date has none.
@@ -3822,8 +4336,7 @@ async function loadPiece(link, before) {
   const label = link.innerHTML;
   link.textContent = t("Loading…");
   try {
-    const r = await fetch(pieceAddress(before ? link.dataset.earlier : link.href));
-    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    const r = await request(pieceAddress(before ? link.dataset.earlier : link.href));
     const part = document.createElement("template");
     part.innerHTML = await r.text();
     const pressed = document.activeElement === link;
@@ -3836,7 +4349,7 @@ async function loadPiece(link, before) {
   } catch (err) {
     delete link.dataset.loading;
     link.innerHTML = label;
-    notice(t("More photos didn't load: {why}", { why: err.message }), { error: true });
+    failed(err, t("More photos didn't load: {why}", { why: err.message }));
   }
 }
 function addPiece(holder, piece, before) {
@@ -4039,6 +4552,17 @@ function choose(ask) {
 
 function attrText(text) {
   return String(text).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+}
+
+// A journey's stops as [lat, lng] points to draw the way through (map.js, journey.js): each is reached the short way
+// round the world from the one before, so the longitude runs on past 180 over the Pacific (Sydney at 151 to Los Angeles
+// at 242, not back over Africa to -118).
+function wayRound(stops) {
+  let last = null;
+  return stops.map((s) => {
+    last = last === null ? s.lon : s.lon + 360 * Math.round((last - s.lon) / 360);
+    return [s.lat, last];
+  });
 }
 
 // An arc between two places, bowed to one side as travel maps draw it, as [lat, lng] points for a line to follow

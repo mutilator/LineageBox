@@ -12,10 +12,12 @@ The model is Settings' model for reading documents, else the one that describes 
 line it copies out comes with how likely its words were to the model (Ollama's token odds, as headcount.py reads
 them): lines below UNSURE are kept as unsure (paper_page.unsure), shown on the paper's page for someone to check, so
 a misread word is never quietly taken as right. An answer that repeats itself to its end (small models do, on dense
-pages) is cut where it started repeating, and those lines are unsure too.
+pages) is cut where it started repeating, and that line is unsure too; lines that repeat with more after them (a
+receipt's amounts) are all kept, unsure.
 
-A page the AI can't read just now (Ollama's error, an answer that isn't JSON) waits to be tried again (retry.py); the
-AI not answering ends the pass. Words a person typed or corrected are never read again.
+A page the AI can't read just now (Ollama's error, an answer that isn't JSON) waits to be tried again (retry.py), by
+itself: the paper's other pages are read, and once it has failed a few times the paper is summed up without it
+(paper_cards.py). The AI not answering ends the pass. Words a person typed or corrected are never read again.
 
 Measured on 2026-11-26 on six real scanned pages (typed family group sheets, obituaries, an email, a scrapbook cover),
 against the same pages read by eye: ministral-3 took 4 to 16 s a page on a graphics card and read the typed words
@@ -95,12 +97,14 @@ class Away(Exception):
 # ---- what to read ---------------------------------------------------------------------------------------------------
 
 def pages_waiting(con: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Pages with no words yet, of papers whose words can be read, newest papers first, each in page order."""
+    """Pages with no words yet, of papers whose words can be read, newest papers first, each in page order, those that
+    couldn't be read before after its others. item: the page's own, among the retries."""
+    page = historical.PAGE_ITEM
     return con.execute(f"""
-        SELECT p.paper_id, p.n FROM paper_page p JOIN document d ON d.image_id = p.paper_id
-        JOIN image i ON i.id = p.paper_id
-        WHERE p.text IS NULL AND NOT p.blank AND d.unreadable IS NULL AND {VISIBLE} AND {retry.waiting(STAGE, "p.paper_id")}
-        ORDER BY p.paper_id DESC, p.n""").fetchall()
+        SELECT p.paper_id, p.n, {page} AS item FROM paper_page p JOIN document d ON d.image_id = p.paper_id
+        JOIN image i ON i.id = p.paper_id LEFT JOIN retry t ON t.stage = '{STAGE}' AND t.item_id = {page}
+        WHERE p.text IS NULL AND NOT p.blank AND d.unreadable IS NULL AND {VISIBLE} AND {retry.waiting(STAGE, page)}
+        ORDER BY p.paper_id DESC, t.item_id IS NOT NULL, p.n""").fetchall()
 
 
 def _screenshot_names() -> str:
@@ -286,38 +290,40 @@ def strange_lines(lines: list[str], share: float = 0.35) -> set[int]:
     return {k for k, line in enumerate(lines) if any(c.isalnum() and _script(c) in rare for c in line)}
 
 
+def repeats(lines: list[str]) -> list[tuple[int, int]]:
+    """Where the same line comes REPEATS times in a row or more: (the first, the one after the last). Lines without a
+    letter or a digit ([?] for words that can't be read, ditto marks, a form's blank rules) say nothing twice."""
+    out, start = [], 0
+    for n in range(1, len(lines) + 1):
+        if n < len(lines) and lines[n].split() == lines[start].split():
+            continue
+        if n - start >= REPEATS and any(c.isalnum() for c in lines[start]):
+            out.append((start, n))
+        start = n
+    return out
+
+
 def tidy_reading(text: str, sureness: list[float] | None) -> tuple[str, list[int]]:
     """The AI's words as they are kept, with the lines (from 0) it wasn't sure of: below UNSURE, in a script the rest
-    of the page doesn't use (strange_lines), or where the answer began repeating itself (kept once, and marked)."""
+    of the page doesn't use (strange_lines), or repeated. An answer that repeats a line to its end is the model
+    repeating itself: the line is kept once, and the rest is no reading. Repeated lines with others after them may well
+    be on the page: all are kept."""
     lines = str(text or "").replace("\r\n", "\n").split("\n")
     unsure = {n for n, s in enumerate(sureness or []) if s < UNSURE and n < len(lines) and lines[n].strip()}
     unsure |= strange_lines(lines)
-    out, kept_unsure, run = [], [], 0
+    for start, end in repeats(lines):
+        unsure |= set(range(start, end))
+        if not any(line.strip() for line in lines[end:]):
+            del lines[start + 1:]
+    kept = papers.tidy("\n".join(lines))
+    # papers.tidy only joins spaces and empty lines: the lines keep their order, and each is found again after the last
+    kept_lines, marked, at = kept.split("\n"), [], 0
     for n, line in enumerate(lines):
-        same = bool(out) and line.strip() and line.strip() == out[-1].strip()
-        run = run + 1 if same else 0
-        if run >= REPEATS - 1:  # the model repeating itself: the line kept once, the rest of the answer is no reading
-            del out[len(out) - run + 1:]
-            kept_unsure = [k for k in kept_unsure if k < len(out)] + [len(out) - 1]
-            break
-        if n in unsure:
-            kept_unsure.append(len(out))
-        out.append(line.rstrip())
-    while out and not out[-1].strip():
-        out.pop()
-    kept = papers.tidy("\n".join(out))
-    # papers.tidy only joins spaces and empty lines: line numbers past an empty run shift, so they are found again
-    kept_lines = kept.split("\n")
-    marked = sorted({_same_line(kept_lines, out[n]) for n in kept_unsure if n < len(out)} - {None})
+        if (wanted := " ".join(line.split())) and wanted in kept_lines[at:]:
+            at = kept_lines.index(wanted, at) + 1
+            if n in unsure:
+                marked.append(at - 1)
     return kept, marked
-
-
-def _same_line(lines: list[str], line: str) -> int | None:
-    wanted = " ".join(line.split())
-    for n, kept in enumerate(lines):
-        if kept == wanted and wanted:
-            return n
-    return None
 
 
 # ---- reading --------------------------------------------------------------------------------------------------------
@@ -326,7 +332,9 @@ def read_page(con: sqlite3.Connection, cfg, client, paper_id: int, n: int) -> No
     """Read one page of a paper and keep its words. The first page of a paper nobody has said anything of is read with
     FIRST, and what it says the paper is (kind, title, date, language) is kept too. Raises Problem, Away."""
     paper = historical.get(con, paper_id)
-    if paper is None:
+    page = con.execute(f"SELECT p.image_id, {historical.PAGE_ITEM} AS item FROM paper_page p WHERE p.paper_id = ? "
+                       "AND p.n = ? AND p.text IS NULL AND NOT p.blank", (paper_id, n)).fetchone()
+    if paper is None or page is None:  # gone, or another scan is page n since the pass began, one that has its words
         return
     try:
         picture = page_picture(con, cfg, paper_id, n)
@@ -344,14 +352,16 @@ def read_page(con: sqlite3.Connection, cfg, client, paper_id: int, n: int) -> No
     answer, tokens = _ask(client, FIRST if first else PAGE, FIRST_SCHEMA if first else PAGE_SCHEMA, _jpeg(picture))
     text, unsure = tidy_reading(str(answer.get("text") or ""), line_sureness(tokens, str(answer.get("text") or "")))
     blank = (not text.strip()) if first else bool(answer.get("blank")) and not text.strip()
-    # written only if nobody wrote its words meanwhile (the page shown with a box to type them)
-    con.execute("""UPDATE paper_page SET text = ?, text_source = 'ai', unsure = ?, blank = ?, model = ?, version = ?,
-                   read_at = ? WHERE paper_id = ? AND n = ? AND text IS NULL""",
-                (text, json.dumps(unsure) if unsure else None, int(blank), client.model, VERSION, clock.now(),
-                 paper_id, n))
+    # written only if nobody wrote its words meanwhile (the page shown with a box to type them), nor said it is blank;
+    # and to the scan they were read from, wherever it is now: it may have been moved or taken out while the AI read
+    where, which = ("image_id = ?", (page["image_id"],)) if page["image_id"] is not None else \
+        ("paper_id = ? AND n = ?", (paper_id, n))
+    con.execute(f"""UPDATE paper_page SET text = ?, text_source = 'ai', unsure = ?, blank = ?, model = ?, version = ?,
+                    read_at = ? WHERE {where} AND text IS NULL AND NOT blank""",
+                (text, json.dumps(unsure) if unsure else None, int(blank), client.model, VERSION, clock.now(), *which))
     if first and answer.get("is_document") is not False:
         _keep_card(con, paper_id, answer)
-    retry.done(con, STAGE, [paper_id])
+    retry.done(con, STAGE, [page["item"]])
     con.commit()
 
 
@@ -362,8 +372,10 @@ def _keep_card(con: sqlite3.Connection, paper_id: int, answer: dict) -> None:
     written = " ".join(str(answer.get("written") or "").split())[:120] or None
     first, last = historical.written_span(con, written)
     language = " ".join(str(answer.get("language") or "").split())[:40] or None
+    # the date and the days it means go together: those of the date it has already, or these
     con.execute("""UPDATE document SET kind = ?, title = ?, written = coalesce(written, ?),
-                   written_from = coalesce(written_from, ?), written_to = coalesce(written_to, ?), language = ?
+                   written_from = CASE WHEN written IS NULL THEN ? ELSE written_from END,
+                   written_to = CASE WHEN written IS NULL THEN ? ELSE written_to END, language = ?
                    WHERE image_id = ? AND source = 'auto'""",
                 (kind, title, written, first, last, language, paper_id))
 
@@ -424,7 +436,9 @@ def read_waiting(con: sqlite3.Connection, cfg, stop=None) -> tuple[int, int]:
     if client.model_problem() is not None:
         return 0, 0
     read = asked = failed = 0
-    held = set()  # papers a page of couldn't be read: their later pages wait with it, to be read in order
+    # papers a page of was read this time, and those whose first try failed: the trouble may be the paper's file, so its
+    # other pages wait for the next pass, rather than each failing in turn
+    going, held = set(), set()
     try:
         for r in pages:
             if stop is not None and stop():
@@ -435,9 +449,11 @@ def read_waiting(con: sqlite3.Connection, cfg, stop=None) -> tuple[int, int]:
                 read_page(con, cfg, client, r["paper_id"], r["n"])
                 read += 1
                 failed = 0
+                going.add(r["paper_id"])
             except Problem as e:
-                retry.later(con, STAGE, r["paper_id"], str(e))
-                held.add(r["paper_id"])
+                retry.later(con, STAGE, r["item"], str(e))
+                if r["paper_id"] not in going:
+                    held.add(r["paper_id"])
                 failed += 1
                 if failed >= GIVE_UP_AFTER:
                     return read, asked

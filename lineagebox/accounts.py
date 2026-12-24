@@ -39,6 +39,7 @@ COOKIE = "lineagebox_session"
 GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
+REMOVED_KEY = "accounts_removed"  # settings: the highest number a removed account had, never given again
 TOUCH_EVERY = 600  # seconds between writing a session's last use: each page asks for many thumbnails
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -50,6 +51,8 @@ class Problem(errors.Problem):
 # ---- accounts ------------------------------------------------------------------------------------------------------
 
 def add(con: sqlite3.Connection, email: str, person_id: int | None, role: str = "member") -> int:
+    from lineagebox import settings  # it uses this module
+
     email = email.strip()
     if not _EMAIL.match(email):
         raise Problem("Type the email address they sign in to Google with.")
@@ -61,8 +64,21 @@ def add(con: sqlite3.Connection, email: str, person_id: int | None, role: str = 
         raise Problem("No such person.")
     if con.execute("SELECT 1 FROM account WHERE email = ?", (email,)).fetchone():
         raise Problem(f"{email} already has an account.")
-    return con.execute("INSERT INTO account(email, person_id, role, created_at) VALUES (?, ?, ?, ?)",
-                       (email, person_id, role, clock.now_datetime().isoformat())).lastrowid
+    # never a removed account's number, as SQLite would give: what is kept for undo names accounts by it (what was
+    # shared with one, an exception to whom it sees)
+    account_id = max(con.execute("SELECT coalesce(max(id), 0) FROM account").fetchone()[0],
+                     settings.get(con, REMOVED_KEY, 0)) + 1
+    con.execute("INSERT INTO account(id, email, person_id, role, created_at) VALUES (?, ?, ?, ?, ?)",
+                (account_id, email, person_id, role, clock.now_datetime().isoformat()))
+    _nothing_seen(con, account_id)
+    return account_id
+
+
+def _nothing_seen(con: sqlite3.Connection, account_id: int) -> None:
+    """Forget what an account of this number has seen: the papers it opened or was offered, its New for you. These rows
+    don't go with a removed account, and before REMOVED_KEY was kept its number went to the next one made."""
+    for table in ("paper_seen", "paper_offer", "outbox_seen"):
+        con.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
 
 
 def update(con: sqlite3.Connection, account_id: int, *, role: str | None = None, person_id: int | None = None,
@@ -90,9 +106,17 @@ def update(con: sqlite3.Connection, account_id: int, *, role: str | None = None,
 
 
 def remove(con: sqlite3.Connection, account_id: int) -> None:
+    """Music it had play for everyone is the house's from then on. Its own tracks go with it: their files once this is
+    committed (music.sweep, with music.files_of_account asked before)."""
+    from lineagebox import settings  # it uses this module
+
     row = get(con, account_id)
     if row is not None and row["role"] == "admin":
         _not_the_last_admin(con, account_id)
+    if row is not None:
+        settings.put(con, REMOVED_KEY, max(account_id, settings.get(con, REMOVED_KEY, 0)), commit=False)
+    _nothing_seen(con, account_id)
+    con.execute("UPDATE music SET account_id = NULL WHERE account_id = ? AND everyone", (account_id,))
     con.execute("DELETE FROM account WHERE id = ?", (account_id,))  # sessions, uploads' records and rules go with it
 
 

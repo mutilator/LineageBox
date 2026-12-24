@@ -26,21 +26,41 @@ The service downloads its models from Hugging Face the first time it starts: the
    .\.venv\Scripts\python.exe -m pip install fastapi uvicorn httpx
    ```
 2. **Get whisper.cpp:** from [its releases](https://github.com/ggml-org/whisper.cpp/releases), download the 64-bit Windows build with CUDA support. Unpack it into `%LOCALAPPDATA%\lineagebox-whisper\bin`, so that `whisper-server.exe` and `whisper-vad-speech-segments.exe` are directly in that folder.
-3. **Start it** and let it download its models (about 600 MB, into `%LOCALAPPDATA%\lineagebox-whisper\models`):
+3. **Let PowerShell run your own scripts** (once; Windows refuses scripts to begin with):
+
+   ```powershell
+   Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+   ```
+
+   If the code came as a zip file, also run `Unblock-File .\whisper_service\*.ps1`.
+4. **Start it** and let it download its models (about 600 MB, into `%LOCALAPPDATA%\lineagebox-whisper\models`):
 
    ```powershell
    .\whisper_service\start.ps1 --download
    ```
 
    Its log is `%LOCALAPPDATA%\lineagebox-whisper\service.log`. `stop.ps1` stops it, and `autostart.ps1` makes it start whenever you log on.
-4. **Open the firewall** for TCP port 9300, for your home network only. In an administrator PowerShell, using your own network's range:
+5. **Open the firewall** for TCP port 9300, for your home network only. In an administrator PowerShell, using your own network's range:
 
    ```powershell
    New-NetFirewallRule -DisplayName 'LineageBox Whisper (TCP 9300)' -Direction Inbound -Protocol TCP -LocalPort 9300 -Profile Private -RemoteAddress 192.168.1.0/24 -Action Allow
    ```
-5. **Point LineageBox at it:** `WHISPER_URL=http://<the PC's address>:9300` in `.env`, or the **Address** on the Settings page. **Check the connection** says which model it uses, and whether it runs on the GPU or the CPU.
+6. **Point LineageBox at it:** `WHISPER_URL=http://<the PC's address>:9300` in `.env`, or the **Address** on the Settings page. **Check the connection** says which model it uses, and whether it runs on the GPU or the CPU.
 
 **Sharing the graphics card with Ollama:** the service starts Whisper only while there are videos to transcribe. It stops Whisper after 10 idle minutes (`--idle-minutes`), and uses the card only when about 1.6 GB of its memory is free; otherwise it uses the processor. `python -m whisper_service --help` lists the options. `start.ps1` passes them on, e.g. `.\whisper_service\start.ps1 --download --idle-minutes 5`.
+
+**Keeping Whisper on the graphics card** (for Home Assistant's voice commands, which should be answered at once): `--device gpu --idle-minutes 0 --preload` loads Whisper on the card when the service starts and never stops it, so it holds about 1 GB of the card's memory all the time. If the card is full when Whisper has to load, that request runs on the processor and the next one tries the card again. If Whisper finds no card it can use, it runs on the processor, says so in its log and under **Check the connection**, and tries the card again ten minutes later. For it to start that way at logon: `.\whisper_service\autostart.ps1 --wyoming-port 10300 --device gpu --idle-minutes 0 --preload`.
+If the service is already running, stop it with `stop.ps1` and start it with the same options.
+
+For Home Assistant to reach it, open TCP port 10300 too, in an administrator PowerShell (with your own network's range):
+
+```powershell
+New-NetFirewallRule -DisplayName 'LineageBox Whisper (TCP 10300)' -Direction Inbound -Protocol TCP -LocalPort 10300 -Profile Private -RemoteAddress 192.168.1.0/24 -Action Allow
+```
+
+Then, in Home Assistant, add the **Wyoming Protocol** integration with the PC's address and port 10300.
+
+**With more than one NVIDIA card:** Whisper goes on the one with the most free memory. `--gpu` says which one it uses instead, by its UUID in `nvidia-smi -L`, e.g. `--device gpu --gpu GPU-1a2b3c4d-...`. Its number there works too, but numbers can change when a card is added or moved. Whisper then never uses another card in its place: when that one is missing, or too full, it runs on the processor. Ollama has its own setting for this ([ollama.md](ollama.md#more-than-one-graphics-card)).
 
 On **Linux with an NVIDIA card**, build whisper.cpp with CUDA (`cmake -B build -DGGML_CUDA=1`). Set `WHISPER_BIN` to its `build/bin` folder and run `python -m whisper_service --download` in the same way.
 
@@ -53,10 +73,10 @@ The [setup wizard](install.md#the-setup-wizard) writes Whisper into its compose 
    ```sh
    COMPOSE_FILE=compose.manual.yaml:compose.whisper.yaml
    ```
-2. `docker compose up -d`. The first time, this builds whisper.cpp for this machine's processor, which takes several minutes. Then the service downloads its models; the Status page's **Downloads** shows how far it is. Videos are transcribed once the downloads have finished.
+2. `docker compose up -d`. The first time, this downloads the published image. (To build whisper.cpp for this machine's processor instead, which takes several minutes, run `docker compose up -d --build`.) Then the service downloads its models; the Status page's **Downloads** shows how far it is. Videos are transcribed once the downloads have finished.
 3. LineageBox uses it at `http://whisper:9300`, unless an address was already saved on the Settings page. If one was, change it there.
 
-**How fast:** on the processor, the default model `ggml-large-v3-turbo-q5_0.bin` runs a few times faster than the video plays on a desktop processor. A small NAS processor can take longer than the video itself. Only stretches with speech are transcribed, so quiet videos go faster. To go faster, set a smaller model in `.env` and run `docker compose up -d`:
+**How fast:** on the processor, the default model `ggml-large-v3-turbo-q5_0.bin` runs a few times faster than the video plays on a desktop processor. A small NAS processor can take longer than the video itself. Only stretches with speech are transcribed, so quiet videos go faster. LineageBox waits at least an hour for each video, and up to six times as long as a long one plays; one that takes longer is tried again after the others. To go faster, set a smaller model in `.env` and run `docker compose up -d`:
 
 | `WHISPER_MODEL` | Size | Notes |
 |---|---|---|
@@ -81,7 +101,8 @@ Untick **Transcribe what is said in videos, sound recordings and recorded storie
 |---|---|
 | Status: *Whisper not answering* | The PC is asleep or off, the service isn't running, the address is wrong, or the firewall is in the way. **Check the connection** on the Settings page tells you more. |
 | A red note: **Whisper: Transcribing failed: …** | The service's own error. Its log says more: `service.log` on Windows, `docker compose logs whisper` in Docker. |
-| Check the connection: *not ready: downloading …* | It is still downloading its model; see **Downloads** on the Status page. |
+| Check the connection: *Whisper answers, and is downloading … first* | It is still downloading its model; see **Downloads** on the Status page. |
+| Check the connection: *on the CPU*, on a machine with a graphics card | The card was full, or Whisper found none it can use: its graphics driver isn't working, or whisper.cpp is a build without CUDA support. The service's log says which. |
 | *not a model this service can check* | The model in `WHISPER_MODEL` isn't in `whisper_service/checksums.py`, so it isn't downloaded. Pick one from the table above, or put the file in the models folder yourself. |
 | *not the file expected (its SHA-256 differs)* | What Hugging Face sent isn't the model this version expects, so it wasn't used. Try again later, or update LineageBox. |
 | Check the connection: *could not download …* | No internet on that machine, or Hugging Face was unreachable. Restart the service to try again. |

@@ -1,9 +1,12 @@
 """Ollama, Whisper and faces: turning each off, a model that can't do the work, errors shown to people, and the
 downloads the Status page follows."""
+import base64
 import dataclasses
 import hashlib
 import io
 import json
+import socket
+import sqlite3
 import time
 import zipfile
 from datetime import datetime, timedelta
@@ -11,8 +14,9 @@ from datetime import datetime, timedelta
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
-from lineagebox import db, downloads, faces, llm, retry, settings, speech, worker
+from lineagebox import db, downloads, faces, headcount, llm, retry, settings, speech, worker
 from lineagebox import describe as describing
 from lineagebox.faces import FaceStats
 from lineagebox.web import app as webapp
@@ -40,6 +44,15 @@ def show(capabilities=None, status=200):
             return httpx.Response(200, json={} if capabilities is None else {"capabilities": capabilities})
         return httpx.Response(400, json={"error": "llama3 does not support images"})
     return handler
+
+
+def test_no_test_asks_a_real_service(cfg, monkeypatch):
+    """conftest.py's nothing_outside, which a test's own undo of its patches leaves on: names aren't looked up, and the
+    Ollama of a test's settings is never the one on this computer."""
+    monkeypatch.undo()
+    with pytest.raises(socket.gaierror, match="no test looks up a name"):
+        socket.getaddrinfo("ollama.test", 11434)
+    assert "11434" not in cfg.ollama_url and not llm.Ollama(cfg).reachable()
 
 
 def test_what_the_model_can_do(cfg):
@@ -125,6 +138,125 @@ def test_a_model_that_cant_see_is_shown_and_nothing_is_described(con, cfg, libra
     page = TestClient(webapp.create_app(cfg), client=LAN).get("/status").text
     assert "llama3 can&#39;t look at pictures." in page
     assert "waits for a model that can look at pictures" in page  # on the descriptions' row
+
+
+def test_another_programs_page_at_ollamas_address_holds_up_nothing_else(con, cfg, library, monkeypatch):
+    """A sign-in page, say, which answers everything: Ollama is taken to be away, and the rest of the pass goes on."""
+    real = httpx.Client
+    page = httpx.MockTransport(lambda request: httpx.Response(200, html="<title>Sign in</title>"))
+    monkeypatch.setattr(llm.httpx, "Client", lambda **kw: real(transport=page, **kw))
+    faced = []
+    monkeypatch.setattr(worker, "detect", lambda con, cfg, show_progress: faced.append(1) or FaceStats())
+    assert worker.run_once(con, cfg).waiting_for == "ollama"
+    assert faced and con.execute("SELECT count(*) FROM search_fts").fetchone()[0] > 0
+    assert "doesn't answer like Ollama" in llm.Ollama(cfg).model_problem().message
+    assert llm.Ollama(cfg).check().startswith("Not answering")
+
+
+def test_a_problem_goes_with_the_service_it_is_about(con, cfg, library):
+    """Switched off, a service has no problem to show, and hasn't come back to work either."""
+    at_work = settings.save(con, cfg, {"ollama_embed_model": "nomic-embed-text", "ollama_read_model": "gemma3:12b",
+                                       "whisper_url": "http://whisper.test"})
+    assert at_work.transcribe_enabled
+    for service in ("ollama", "reading", "meaning", "whisper", "faces"):
+        settings.set_problem(con, service, f"Something is wrong with {service}.")
+    settings.save(con, cfg, {"describe_enabled": False, "faces_enabled": False})
+    worker.run_once(con, settings.current(con, cfg))
+    assert settings.problems(con) == {}  # Whisper is still on, but nothing waits for it that would show it works
+    settings.set_problem(con, "whisper", "Something is wrong with whisper.")
+    settings.save(con, cfg, {"transcribe_enabled": False})
+    worker.run_once(con, settings.current(con, cfg))
+    assert settings.problems(con) == {}
+    assert not con.execute("SELECT 1 FROM activity WHERE message LIKE '%works again%'").fetchone()
+
+
+@pytest.mark.parametrize("capabilities, said", [(None, "no model named gemma3:12b"),
+                                                (["completion"], "gemma3:12b can't look at pictures")])
+def test_a_model_for_reading_documents_that_cant_is_said(con, cfg, library, monkeypatch, capabilities, said):
+    """Papers and the backs of prints wait for it, though the model that describes photos works."""
+    from lineagebox import paper_reading, progress
+
+    def handler(request):
+        if request.url.path == "/api/version":
+            return httpx.Response(200, json={"version": "0.40.11"})
+        if request.url.path == "/api/tags":
+            names = ["ministral-3:latest", *(["gemma3:12b"] if capabilities else [])]
+            return httpx.Response(200, json={"models": [{"name": n} for n in names]})
+        if json.loads(request.content)["model"] != "gemma3:12b":
+            return httpx.Response(200, json={"capabilities": ["completion", "vision"]})
+        return httpx.Response(200, json={"capabilities": capabilities}) if capabilities else httpx.Response(404)
+
+    real = httpx.Client
+    monkeypatch.setattr(llm.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(worker, "detect", lambda con, cfg, show_progress: FaceStats())
+    monkeypatch.setattr(worker, "parse_folders", lambda *a, **k: (0, 0))
+    monkeypatch.setattr(worker, "describe", lambda *a, **k: describing.DescribeStats())
+    monkeypatch.setattr(paper_reading, "pages_waiting", lambda con: [{"paper_id": 1, "n": 1}])
+    cfg = dataclasses.replace(cfg, ollama_model="ministral-3", ollama_read_model="gemma3:12b")
+    worker.run_once(con, cfg)
+    assert set(settings.problems(con)) == {"reading"}
+    web = TestClient(webapp.create_app(cfg), client=LAN)
+    page = web.get("/status").text
+    assert "Reading documents:" in page and said in page.replace("&#39;", "'")
+    waiting = page[page.index("Pages of documents to read (AI, Historical)"):].split("</li>")[0]
+    assert "waits for a model that can look at pictures" in waiting
+    assert "Photos and videos to describe" in page and "waits for a model" not in \
+        page[page.index("Photos and videos to describe (AI)"):].split("</li>")[0]
+    checked = web.post("/api/ollama/check", headers=APP).json()["message"]
+    assert "ministral-3, which can look at pictures" in checked and "gemma3:12b" in checked
+    pulled = []
+    monkeypatch.setattr(llm, "pull", lambda cfg, c, model=None: (pulled.append(model), c.close()))
+    assert "/api/ollama/pull?model=reading" in web.get("/settings").text
+    assert "gemma3:12b" in web.post("/api/ollama/pull?model=reading", headers=APP).json()["message"]
+    assert _waited(lambda: pulled == ["gemma3:12b"])
+
+    away = {"ollama": False}
+    assert progress.held("papers", cfg, datetime.now(), away) == {"why": "ollama"}
+    assert progress.held("papers", dataclasses.replace(cfg, describe_enabled=False), datetime.now(), {})["why"] == "off"
+
+
+def _waited(true) -> bool:
+    for _ in range(200):  # it runs in a thread of its own
+        if true():
+            break
+        time.sleep(0.01)
+    return true()
+
+
+def test_describing_that_failed_works_again_once_something_is_described(con, cfg, library, monkeypatch):
+    """The note stays through the next pass, which hasn't described anything yet when it finds the model there."""
+    seen, works = [], []
+
+    class Now(FakeOllama):
+        def reachable(self):
+            return True
+
+        def chat_json(self, *a, **k):
+            seen.append(settings.problems(con_of_its_own).get("ollama", {}).get("at"))
+            if not works:
+                raise llm.OllamaError("Ollama answered 500: model requires more system memory (9.1 GiB)")
+            return super().chat_json(*a, **k)
+
+    con_of_its_own = db.connect(cfg, migrate_schema=False, check_same_thread=False)
+    cfg = dataclasses.replace(cfg, llm_workers=1)
+    monkeypatch.setattr(worker, "Ollama", Now)
+    monkeypatch.setattr(worker, "parse_folders", lambda *a, **k: (0, 0))
+    monkeypatch.setattr(describing, "Ollama", Now)
+    monkeypatch.setattr(worker, "detect", lambda con, cfg, show_progress: FaceStats())
+    again = lambda: con.execute("SELECT count(*) FROM activity WHERE message LIKE 'Ollama works%'").fetchone()[0]
+    worker.run_once(con, cfg)
+    since = settings.problems(con)["ollama"]["at"]
+    seen.clear()
+    time.sleep(1.1)  # times are to the second
+    worker.run_once(con, cfg)
+    assert seen and set(seen) == {since} and settings.problems(con)["ollama"]["at"] == since and again() == 0
+    works.append(1)
+    monkeypatch.setattr(describing, "COMMIT_EVERY", 1)
+    seen.clear()
+    worker.run_once(con, cfg)
+    assert seen[0] == since and seen[-1] is None  # off the page as soon as one is described
+    assert again() == 1 and settings.problems(con) == {}
+    con_of_its_own.close()
 
 
 def test_errors_ollama_answers_every_photo_with_are_shown(con, cfg, library, monkeypatch):
@@ -252,6 +384,178 @@ def test_downloads_on_the_status_page(cfg, con, monkeypatch):
     whisper = dataclasses.replace(cfg, whisper_url="http://whisper.test")
     page = TestClient(webapp.create_app(whisper), client=LAN).get("/status/live").text
     assert "Face recognition models" in page and "ggml-base.bin, for Whisper" in page and "70 MB of 140 MB" in page
+
+
+def some_photos(con, cfg, n):
+    """n photos with previews, ids 1 to n; the picture's height, 100 + id, tells answering() which one it is."""
+    from tests.test_face_checks import photo
+    for i in range(1, n + 1):
+        photo(con, i, "2020-06-01T10:00:00")
+        path = cfg.preview_path(f"{i:064x}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (64, 100 + i), "gray").save(path, "JPEG")
+    con.commit()
+
+
+def answering(monkeypatch, answer, asked=None):
+    """llm.Ollama itself, over a transport that answers for the photo asked about: answer(id) -> (status, text). The
+    ids asked about are added to asked."""
+    def handle(request):
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json={"capabilities": ["completion", "vision"]})
+        picture = json.loads(request.content)["messages"][1]["images"][0]
+        image_id = Image.open(io.BytesIO(base64.b64decode(picture))).height - 100
+        if asked is not None:
+            asked.append(image_id)
+        status, text = answer(image_id)
+        return httpx.Response(status, json={"error": text} if status != 200 else
+                              {"message": {"content": text}, "done_reason": "stop"})
+
+    real = httpx.Client
+    monkeypatch.setattr(llm.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handle), **kw))
+
+
+GOOD = {"caption": "A boy feeds a goat.", "setting": "petting zoo", "event": None, "people_count": 1, "tags": ["goat"]}
+
+
+@pytest.mark.parametrize("odd, kept", [
+    ({**GOOD, "text_visible": "Party! \ud83d"}, {"text_visible": "Party! \ufffd"}),  # cut in the middle of an emoji
+    ({**GOOD, "people_count": 10 ** 20}, {"people_count": None}),
+    ({**GOOD, "caption": ["A boy", "a goat"], "tags": None}, {"caption": "A boy, a goat"}),  # not as the schema asks
+    ([GOOD], None), (7, None),  # JSON, but not a description: tried again later
+], ids=["half an emoji", "a huge number", "other types", "a list", "a number"])
+def test_an_odd_answer_costs_only_its_own_photo_a_description(con, cfg, monkeypatch, odd, kept):
+    some_photos(con, cfg, 25)
+    answering(monkeypatch, lambda i: (200, json.dumps(odd if i == 20 else GOOD)))
+    s = describing.describe(con, dataclasses.replace(cfg, llm_workers=1), show_progress=False)
+    assert (s.done, s.failed, s.gave_up) == ((25, 0, False) if kept else (24, 1, False))
+    row = con.execute("SELECT * FROM analysis WHERE image_id = 20").fetchone()
+    assert {k: row[k] for k in kept} == kept if kept else row is None
+    assert [r[0] for r in con.execute("SELECT item_id FROM retry")] == ([] if kept else [20])
+
+
+def test_an_answer_that_cant_be_kept_leaves_the_rest_of_its_batch(con, cfg, monkeypatch):
+    """Whatever it is that a description can't be saved for, the others saved with it are."""
+    some_photos(con, cfg, 25)
+    answering(monkeypatch, lambda i: (200, json.dumps(GOOD)))
+    record = describing._record
+
+    def odd(con, image_id, *a):
+        record(con, image_id, *a)
+        if image_id == 20:
+            raise sqlite3.ProgrammingError("type 'list' is not supported")
+
+    monkeypatch.setattr(describing, "_record", odd)
+    s = describing.describe(con, cfg, show_progress=False)
+    assert (s.done, s.failed) == (24, 1)
+    assert con.execute("SELECT count(*) FROM analysis").fetchone()[0] == 24
+    assert [tuple(r) for r in con.execute("SELECT stage, item_id FROM retry")] == [("describe", 20)]
+
+
+def test_an_odd_count_of_the_people_costs_only_its_own_photo_one(con, cfg, monkeypatch):
+    some_photos(con, cfg, 5)
+    con.execute("""INSERT INTO analysis(image_id, model, prompt_version, created_at, raw_json, people_count)
+                   SELECT id, 'm', 1, '2026', '{}', 3 FROM image""")
+    con.execute("UPDATE image SET stage = stage | ?", (faces.STAGE_FACES,))
+    con.commit()
+    second, third = headcount.waiting(con, cfg.ollama_model)[1:3]
+    answering(monkeypatch, lambda i: (200, '{"people": %s, "faces": 1}' % (10 ** 30) if i == second else
+                                      "[2, 1]" if i == third else '{"people": 2, "faces": 1}'))
+    assert headcount.count_waiting(con, cfg, llm.Ollama(cfg)) == 4
+    assert dict(con.execute("SELECT image_id, people FROM headcount").fetchall()) == {
+        i: None if i == second else 2 for i in range(1, 6) if i != third}
+    assert [r[0] for r in con.execute("SELECT item_id FROM retry")] == [third]
+
+
+@pytest.mark.parametrize("dates, read", [({"written": "June 1987", "what": "on the back"}, ["June 1987"]),
+                                         ("June 1987", []), (1987, []), (None, [])])
+def test_one_thing_where_a_list_was_asked_for_stops_no_stage(con, cfg, monkeypatch, dates, read):
+    """From an Ollama that doesn't hold a model to the answer asked for: the stage after it goes on, too."""
+    from lineagebox import paper_cards, scan_dates
+    some_photos(con, cfg, 1)
+    answer = json.dumps({"dates": dates, "places": 5, "people": {"name": "Ruth Baker"}, "kind": ["Letter"]})
+    real = httpx.Client
+    monkeypatch.setattr(llm.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"message": {"content": answer}, "done_reason": "stop"})), **kw))
+    assert [d["written"] for d in scan_dates.read(con, cfg, 1, llm.Ollama(cfg))] == read
+    con.execute("INSERT INTO document(image_id, kind, title, created_at) VALUES (1, 'Letter', 'A letter', '2026')")
+    con.execute("INSERT INTO paper_page(paper_id, n, text) VALUES (1, 1, 'Dear Ruth')")
+    con.commit()
+    assert paper_cards.make_waiting(con, llm.Ollama(cfg)) == 1
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_photos_ollama_always_fails_on_dont_hold_up_the_rest(con, cfg, monkeypatch, workers):
+    """The newest dozen, which this model answers an error for: older ones are tried before giving up, and once one
+    works the dozen wait their turn (retry.py)."""
+    some_photos(con, cfg, 30)
+    cfg = dataclasses.replace(cfg, llm_workers=workers)
+    asked = []
+    answering(monkeypatch, lambda i: (500, "model runner has unexpectedly stopped") if i > 18 else
+              (200, json.dumps(GOOD)), asked)
+    s = describing.describe(con, cfg, show_progress=False)
+    assert (s.done, s.failed, s.gave_up) == (18, 12, False)
+    waiting = con.execute("SELECT item_id FROM retry WHERE stage = 'describe' ORDER BY item_id").fetchall()
+    assert [r[0] for r in waiting] == list(range(19, 31))
+    asked.clear()
+    assert describing.describe(con, cfg, show_progress=False).pending == 0 and not asked
+
+
+@pytest.mark.parametrize("odd", [3, 25], ids=["a few", "more than it gives up after"])
+def test_photos_ollama_always_fails_on_are_not_its_failing_when_only_they_are_left(con, cfg, monkeypatch, odd):
+    """Everything else is described: they are tried again now and then, not on every pass, and Status doesn't say that
+    describing fails."""
+    some_photos(con, cfg, 27)
+    asked = []
+    answering(monkeypatch, lambda i: (500, "model runner has unexpectedly stopped") if i <= odd else
+              (200, json.dumps(GOOD)), asked)
+    cfg = dataclasses.replace(cfg, llm_workers=1)
+    monkeypatch.setattr(worker, "Ollama", type("Now", (llm.Ollama,), {"reachable": lambda self: True}))
+    monkeypatch.setattr(worker, "scan", lambda *a: None)  # none of them is on the disk
+    monkeypatch.setattr(worker, "parse_folders", lambda *a, **k: (0, 0))
+    monkeypatch.setattr(worker, "detect", lambda *a, **k: FaceStats())
+    settings.set_problem(con, "ollama", describing.FAILING + "it was out of memory until just now")
+    for attempt in range(1, 4):
+        worker.run_once(con, cfg)
+        assert settings.problems(con) == {}
+        waiting = con.execute("SELECT item_id, attempts FROM retry WHERE stage = 'describe' ORDER BY item_id")
+        assert [tuple(r) for r in waiting] == [(i, attempt) for i in range(1, odd + 1)]
+        asked.clear()
+        worker.run_once(con, cfg)
+        assert asked == []
+        con.execute("UPDATE retry SET next_at = 0")  # their wait is over
+        con.commit()
+
+
+def test_a_photo_ollama_never_answers_about_waits(con, cfg, monkeypatch):
+    """Each costs ten minutes: two of them, met first on every pass, would be all that describing has time for."""
+    some_photos(con, cfg, 5)
+
+    def answer(i):
+        if i > 3:
+            raise httpx.ReadTimeout("timed out")
+        return 200, json.dumps(GOOD)
+
+    answering(monkeypatch, answer)
+    cfg = dataclasses.replace(cfg, llm_workers=1)
+    asked = []
+    s = describing.describe(con, cfg, show_progress=False, stop=lambda: len(asked) == 2 or asked.append(1))
+    assert (s.done, s.failed, s.stopped) == (0, 2, True) and "ReadTimeout" in s.last_error
+    assert [r["id"] for r in describing.pending(con, cfg.ollama_model)] == [3, 2, 1]
+
+
+def test_an_ollama_that_fails_on_every_photo_puts_none_off(con, cfg, monkeypatch):
+    """Out of memory, say: the stage gives up as soon as before, and the photos are described once it works again."""
+    some_photos(con, cfg, 30)
+    cfg = dataclasses.replace(cfg, llm_workers=1)
+    asked = []
+    answering(monkeypatch, lambda i: (500, "model requires more system memory"), asked)
+    s = describing.describe(con, cfg, show_progress=False)
+    plain = asked.pop()  # last of all a plain picture, which it can't do either
+    assert plain > 30 and s.gave_up and s.last_error
+    assert len(asked) == describing.GIVE_UP_AFTER and asked[-describing.LOOK_BACK:] == [1, 2, 3]
+    assert not con.execute("SELECT 1 FROM retry").fetchone()
+    assert describing.count_pending(con, cfg.ollama_model) == 30
 
 
 def test_photos_that_cant_be_described_dont_hold_up_the_rest(con, cfg, library, monkeypatch):

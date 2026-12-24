@@ -1,5 +1,8 @@
 """Places without going online (D8): GPS photos named after the nearest town from the list that comes with LineageBox,
 photos and folders put on the map by hand (tracked, undoable, members for the photos they see), and which place wins."""
+import subprocess
+import sys
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -54,6 +57,12 @@ def test_a_photo_put_on_the_map_by_hand_and_undone(con, cfg, placed):
     assert home.post(f"/api/changes/{r.json()['undo']}/undo-own", headers=APP).status_code == 200
     assert con.execute("SELECT 1 FROM image_place WHERE image_id = ?", (photo,)).fetchone() is None
     assert home.post(f"/api/images/{photo}/place", json={"lat": 91, "lon": 0}, headers=APP).status_code == 400
+    # a pin dropped on a copy of the world beside it, past 180 degrees, is sent as the place in the world itself
+    assert home.post(f"/api/images/{photo}/place", json={"lat": -33.87, "lon": -208.8}, headers=APP).status_code == 400
+    script = home.get("/static/map.js").text
+    assert "const ll = pin.getLatLng().wrap();" in script
+    # and it goes with the map, which jumps back to the world itself when it is dragged past its edge
+    assert 'map.on("move", () => {' in script and "pin.setLatLng([at.lat, at.lng + 360 * worlds])" in script
 
 
 COOPERSTOWN = (42.7006, -74.9243)  # a village of 1,800: not in the town list, and 30 km from Oneonta, which is
@@ -102,6 +111,30 @@ def test_a_town_nearer_than_a_named_place_names_the_spot(con, placed):
     assert hand.label(oneonta[0] + 0.015, oneonta[1]) == "Neahwa Park"  # nearer the park than the town's center
     assert hand.label(*oneonta).startswith("Oneonta, New York")  # at the town's center: the town
     assert hand.label(oneonta[0] + 0.012, oneonta[1] + 0.05).startswith("Oneonta")  # 4 km off: too far to be in it
+
+
+def test_a_copy_of_a_photo_put_on_the_map_shows_there(con, cfg, library):
+    """The copy a phone sent on, put on the map from its own page: its group of near-duplicates counts once, there,
+    though another of them stands for it."""
+    write_jpeg(library / "Trip" / "best.jpg", taken="2015:06:01 10:00:00")
+    write_jpeg(library / "Phone" / "sent.jpg", color="blue", taken="2015:06:01 10:00:00")
+    write_jpeg(library / "Phone" / "gps.jpg", color="green", gps=SPRINGFIELD, taken="2015:06:01 10:00:00")
+    scan(con, cfg)
+    ingest(con, cfg)
+    best, sent, gps = (con.execute("SELECT image_id FROM file WHERE path LIKE ?", (f"%/{n}.jpg",)).fetchone()[0]
+                       for n in ("best", "sent", "gps"))
+    con.execute("UPDATE image SET dup_group_id = ? WHERE id IN (?, ?, ?)", (best, best, sent, gps))
+    con.commit()
+    home = TestClient(webapp.create_app(cfg), client=LAN)
+
+    def shown():
+        d = home.get("/api/map?year=2015").json()
+        return [(p["kind"], p["count"], p["photos"][0]["id"]) for p in d["places"]], d["unplaced"]
+    assert shown() == ([("gps", 1, gps)], 0)  # only one of them has GPS
+    assert home.post(f"/api/images/{sent}/place", json={"lat": 48.8566, "lon": 2.3522}, headers=APP).status_code == 200
+    assert shown() == ([("placed", 1, sent)], 0)  # a person's word wins
+    assert home.post(f"/api/images/{best}/place", json={"lat": 34.05, "lon": -118.24}, headers=APP).status_code == 200
+    assert shown() == ([("placed", 1, best)], 0)
 
 
 def test_what_a_place_openstreetmap_found_is_called():
@@ -168,6 +201,9 @@ def test_members_place_the_photos_they_see_only(con, cfg, library):
     assert member.post(f"/api/folders/{folder}/place", json={"lat": 1, "lon": 1}, headers=APP).status_code in (
         403, 404)
     assert con.execute("SELECT count(*) FROM image_place").fetchone()[0] == 1
+    # looking place names up is off: an admin's to turn on, in Settings, which a member can't open
+    page = member.get("/map").text
+    assert "once an admin turns on finding" in page and "/settings" not in page
 
 
 def test_a_nearer_folder_named_for_a_place_wins_over_one_placed_by_hand_above_it(con, cfg, library):
@@ -266,15 +302,29 @@ def test_finding_a_place_without_going_online():
     assert towns.search("123 Main St Springfield IL") == [] and towns.search("Springfield, Qqqq") == []
     for typed in ("40.7128, -74.006", "40.7128 -74.006", "40.7128 N, 74.006 W", "74.006 W 40.7128 N",
                   "https://www.google.com/maps/@40.7128,-74.006,15z", "https://maps.apple.com/?ll=40.7128,-74.006",
-                  "https://www.openstreetmap.org/?mlat=40.7128&mlon=-74.006#map=17/40.7/-74.0"):
+                  "https://www.openstreetmap.org/?mlat=40.7128&mlon=-74.006#map=17/40.7/-74.0",
+                  "https://maps.apple.com/place?center=40.7,-74.0&coordinate=40.7128,-74.006&name=Marked%20Location",
+                  "https://maps.apple.com/?ll=40.7128%2C-74.006&q=Pin", "https://www.bing.com/maps?cp=40.7128~-74.006",
+                  "https://www.bing.com/maps?cp=40.7128%7E-74.006&lvl=15", "https://maps.google.com/?q=40.7128,%20-74.006",
+                  "https://www.google.com/maps/search/40.7128,+-74.006?entry=tts",
+                  "https://www.google.com/maps/place/40.7128,-74.006/@40.71,-74.01,15z"):
         assert places.spot_in(typed) == (40.7128, -74.006), typed
     assert places.spot_in("40°42'46\"N 74°0'22\"W") == (40.712778, -74.006111)
     # Google's link of a place: its own pin (!3d!4d), not the middle of the view (@)
     assert places.spot_in("https://www.google.com/maps/place/X/@40.7,-74.0,17z/data=!4m5!3d40.7128!4d-74.006") == (
         40.7128, -74.006)
+    assert places.spot_in("https://www.google.com/maps/place/12,+5th+Avenue/@40.7128,-74.006,17z") == (40.7128, -74.006)
     for not_a_spot in ("12 34", "123 Main St", "Springfield", "91.0, 10.0", "40.7 N 74.0 N", "40°75' N 74° W",
                        "https://maps.app.goo.gl/abc"):
         assert places.spot_in(not_a_spot) is None, not_a_spot
+
+
+def test_a_long_run_of_blanks_in_the_town_box_is_answered_at_once():
+    """In a process of its own, so that it can be stopped: working it out would hold up this one too."""
+    code = ("from lineagebox import places; blanks = ' ' * 1900; assert places.spot_in('4 Elm' + blanks + 'St') is None; "
+            "assert places.spot_in('4' + blanks + 'Elm') is None; "
+            "assert places.spot_in('40.5' + blanks + 'N' + blanks + '-74.5') == (40.5, -74.5)")
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=30)
 
 
 @pytest.fixture
@@ -332,6 +382,37 @@ def test_an_address_is_looked_up_only_when_asked(con, cfg, nominatim):
     before = len(asked)
     paused = home.get("/api/places/address", params={"q": "Lemuria"}, headers=APP)
     assert paused.status_code == 400 and "pause" in paused.json()["detail"] and len(asked) == before
+
+
+def test_a_wrong_place_looked_up_again_keeps_to_the_same_rules(con, cfg, nominatim):
+    """"Look it up as…" on the map: the pause OpenStreetMap asked for, the switches in Settings, and words for an
+    answer that can't be read."""
+    answers, asked = nominatim
+    con.execute("""INSERT INTO place(name, lat, lon, found_as, source, looked_up)
+                   VALUES ('The lake', 1, 1, 'x', 'osm', '2020-01-01')""")
+    con.commit()
+    home = TestClient(webapp.create_app(cfg), client=LAN)
+
+    def fix(query="Lake Winnebago"):
+        return home.post("/api/places/fix", json={"name": "The lake", "query": query}, headers=APP)
+    answers["Lake Winnebago"] = httpx.Response(200, text="<html>busy</html>")
+    unread = fix()
+    assert unread.status_code == 400 and "could not be read" in unread.json()["detail"]
+    answers["Lake Winnebago"] = httpx.Response(429, headers={"Retry-After": "600"})
+    assert fix().status_code == 400 and settings.get(con, places.WAIT_KEY) > 0
+    answers["Lake Winnebago"] = [{"lat": "44.0", "lon": "-88.4", "display_name": "Lake Winnebago, Wisconsin"}]
+    paused = fix()
+    assert paused.status_code == 400 and "pause" in paused.json()["detail"] and len(asked) == 2
+    settings.put(con, places.WAIT_KEY, 0)
+    assert fix().json() == {"on_map": True} and len(asked) == 3
+    assert "data-lookup" in home.get("/map").text
+    # with both kinds of lookup off nothing is sent; taking it off the map needs none
+    settings.save(con, cfg, {"places_search": False, "places_lookup": False})
+    home = TestClient(webapp.create_app(cfg), client=LAN)
+    assert "data-lookup" not in home.get("/map").text
+    off = fix()
+    assert off.status_code == 400 and "turned off" in off.json()["detail"] and len(asked) == 3
+    assert fix("").json() == {"on_map": False}
 
 
 def test_looking_up_addresses_can_be_turned_off(con, cfg, nominatim):

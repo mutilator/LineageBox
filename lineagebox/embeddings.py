@@ -41,7 +41,7 @@ PREFIXES = {"nomic-embed-text": ("search_document: ", "search_query: "),
 # below these, most were about something else). Another model is held to RELATIVE of the best match instead.
 FLOORS = {"all-minilm": 0.38, "nomic-embed-text": 0.62, "mxbai-embed-large": 0.57}
 RELATIVE = 0.85
-MOST = 300          # photos found by meaning at most, before the filters
+MOST = 300          # photos found by meaning at most, of those the viewer sees and the filters allow
 LIKE = 12           # photos "More like this" shows
 LIKE_PER_DAY = 3    # of them from one day at most: the same party's other photos say the same, and the rest is variety
 
@@ -121,8 +121,9 @@ class EmbedStats:
 
 
 def embed_new(con: sqlite3.Connection, cfg: Config, stop: Callable[[], bool] | None = None) -> EmbedStats:
-    """The worker's stage: embed what is pending, BATCH at a time, each saved in a short write of its own. A batch
-    Ollama answers an error for waits (retry.py); Ollama not answering, or not having the model, ends the stage."""
+    """The worker's stage: embed what is pending, BATCH at a time, each saved in a short write of its own. A
+    description Ollama answers an error for waits (retry.py), as does a whole batch while it answers one for every
+    text; Ollama not answering, or not having the model, ends the stage."""
     model = cfg.ollama_embed_model
     stats = EmbedStats()
     if not model:
@@ -145,9 +146,13 @@ def embed_new(con: sqlite3.Connection, cfg: Config, stop: Callable[[], bool] | N
         vectors = {}
         if ask:
             try:
-                got = client.embed([_prefix(model, False) + texts[i] for i in ask])
-                vectors = {i: _unit(v) for i, v in zip(ask, got)}
+                vectors, refused = _vectors(client, {i: _prefix(model, False) + texts[i] for i in ask})
                 in_a_row = 0
+                for i, why in refused.items():
+                    stats.last_error = why
+                    retry.later(con, "meaning", i, why)
+                stats.failed += len(refused)
+                ids = [i for i in ids if i not in refused]
             except (OllamaError, httpx.HTTPError, ValueError) as e:
                 stats.last_error = f"{type(e).__name__}: {e}" if not isinstance(e, OllamaError) else str(e)
                 if isinstance(e, OllamaError) and "not found" in str(e).lower():
@@ -171,6 +176,34 @@ def embed_new(con: sqlite3.Connection, cfg: Config, stop: Callable[[], bool] | N
         stats.done += len(vectors)
         stats.unchanged += len(ids) - len(vectors)
     return stats
+
+
+def _vectors(client: Ollama, texts: dict[int, str]) -> tuple[dict[int, np.ndarray], dict[int, str]]:
+    """(id -> its vector, id -> what Ollama said of a text it can't do), of one batch. A batch it answers an error for
+    is asked again in halves, so that one text it can't read doesn't keep the others of its batch out of search for
+    good; but not when it can't do a plain word either, which is the model's trouble and not a text's (raises, as for
+    a model it doesn't have and for an Ollama that doesn't answer)."""
+    def ask(ids: list[int]) -> None:
+        try:
+            found.update(zip(ids, map(_unit, client.embed([texts[i] for i in ids]))))
+        except (OllamaError, ValueError) as e:
+            if isinstance(e, OllamaError) and "not found" in str(e).lower():
+                raise
+            if len(ids) == len(texts):
+                try:
+                    client.embed(["photo"])
+                except (OllamaError, ValueError):
+                    raise e from None
+            if len(ids) == 1:
+                refused[ids[0]] = str(e) if isinstance(e, OllamaError) else f"{type(e).__name__}: {e}"
+                return
+            half = (len(ids) + 1) // 2
+            ask(ids[:half])
+            ask(ids[half:])
+
+    found, refused = {}, {}
+    ask(list(texts))
+    return found, refused
 
 
 def _unit(values) -> np.ndarray:
@@ -316,18 +349,17 @@ def query_vector(cfg: Config, words: str) -> Query | None:
     return Query(model, vector)
 
 
-def nearest(con: sqlite3.Connection, q: Query, most: int = MOST) -> list[tuple[int, float]]:
-    """The photos whose meaning is closest to a search's, closest first, as (id, likeness), those close enough only
-    (floor). Of every photo: the caller keeps those the viewer sees and the filters allow."""
+def nearest(con: sqlite3.Connection, q: Query) -> list[tuple[int, float]]:
+    """The photos whose meaning is close enough to a search's (floor), closest first, as (id, likeness). Of every
+    photo: the caller keeps the first MOST of those the viewer sees and the filters allow, which may be far down a
+    common subject's."""
     ix = _index(con, q.model)
     scores = ix.scores(q.vector)
     if not len(scores):
         return []
-    k = min(most, len(scores))
-    top = np.argpartition(-scores, k - 1)[:k]
-    top = top[np.argsort(-scores[top], kind="stable")]
-    least = floor(q.model, float(scores[top[0]]))
-    return [(int(ix.ids[i]), float(scores[i])) for i in top if scores[i] >= least]
+    near = np.flatnonzero(scores >= floor(q.model, float(scores.max())))
+    near = near[np.argsort(-scores[near], kind="stable")]
+    return list(zip(ix.ids[near].tolist(), scores[near].tolist()))
 
 
 def like_this(con: sqlite3.Connection, cfg: Config, image_id: int, most: int = LIKE) -> list[sqlite3.Row]:
@@ -344,25 +376,25 @@ def like_this(con: sqlite3.Connection, cfg: Config, image_id: int, most: int = L
     if p is None:
         return []
     scores = ix.scores(ix.vectors[p])
-    k = min(most * 10, len(scores))
-    top = np.argpartition(-scores, k - 1)[:k]
-    top = top[np.argsort(-scores[top], kind="stable")]
     least = floor(model, 1.0)  # as close as a search's match needs to be (the photo itself is the best: 1.0)
-    ids = [int(ix.ids[i]) for i in top if ix.ids[i] != row[0] and scores[i] >= least]
-    if not ids:
-        return []
-    found = {r["id"]: r for r in con.execute(f"""
-        SELECT i.id, i.sha256, i.taken_at, i.taken_at_source, i.media, i.duration FROM image i
-        WHERE i.id IN (SELECT value FROM json_each(?)) AND (i.dup_group_id IS NULL OR i.dup_group_id = i.id)
-          AND {catalog.VISIBLE}""", (json.dumps(ids),))}
+    near = np.nonzero(scores >= least)[0]
+    near = near[np.argsort(-scores[near], kind="stable")]
+    ids = [int(i) for i in ix.ids[near] if i != row[0]]
     out, days = [], {}
-    for i in ids:
-        r = found.get(i)
-        day = (r["taken_at"] or "")[:10] if r else ""
-        if r is None or (day and days.get(day, 0) >= LIKE_PER_DAY):
-            continue
-        days[day] = days.get(day, 0) + 1
-        out.append(r)
-        if len(out) == most:
-            break
+    # the closest first, some at a time until there are enough: a member may see few of the closest, and one party's
+    # photos are all alike
+    for start in range(0, len(ids), most * 10):
+        some = ids[start:start + most * 10]
+        found = {r["id"]: r for r in con.execute(f"""
+            SELECT i.id, i.sha256, i.taken_at, i.taken_at_source, i.media, i.duration FROM image i
+            WHERE i.id IN (SELECT value FROM json_each(?)) AND (i.dup_group_id IS NULL OR i.dup_group_id = i.id)
+              AND {catalog.VISIBLE}""", (json.dumps(some),))}
+        for r in (found[i] for i in some if i in found):
+            day = (r["taken_at"] or "")[:10]
+            if day and days.get(day, 0) >= LIKE_PER_DAY:
+                continue
+            days[day] = days.get(day, 0) + 1
+            out.append(r)
+            if len(out) == most:
+                return out
     return out

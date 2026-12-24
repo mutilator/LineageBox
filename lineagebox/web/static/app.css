@@ -6,7 +6,7 @@
   --bg: #f6f6f3;
   --surface: #ffffff;
   --text: #1d1d1b;
-  --muted: #6b6a64;
+  --muted: #64635d;    /* small words too: 4.5:1 also on --tile */
   --line: #e2e0da;     /* separators and panels' edges: decoration */
   --edge: #8a8984;     /* what can be clicked or typed in: buttons, boxes, the tree's lines (3:1 on the page) */
   --accent: #2f62c9;
@@ -14,11 +14,13 @@
   --tile: #e8e6e0;
   --stage: #111110;
   --danger: #b42318;
+  --on-danger: #fff;   /* words on the danger color */
   --keep: #1f7a3f;
   --ours: #c26a1b;     /* storage: LineageBox's own files (photos and videos are --accent) */
   --other: #a3a29b;    /* storage: other files on the disk */
   --removed: #c4477a;  /* storage: files in the Removed folders */
   --header-h: 46px;
+  --bar-h: 0px;        /* the bar at the foot of the page, where there is one (the tick-photos bar): app.js keeps it */
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -33,7 +35,8 @@
     --on-accent: #10131a;  /* white on this light blue is 2.4:1; near-black is 7.8:1 */
     --tile: #262523;
     --stage: #0b0b0a;
-    --danger: #e5534b;
+    --danger: #f0655e;
+    --on-danger: #10131a;  /* white on this light red is 3:1; near-black is 6:1 */
     --keep: #4ac26b;
     --ours: #e8a05c;
     --other: #5d5c57;
@@ -52,7 +55,8 @@
   --on-accent: #10131a;
   --tile: #262523;
   --stage: #0b0b0a;
-  --danger: #e5534b;
+  --danger: #f0655e;
+  --on-danger: #10131a;
   --keep: #4ac26b;
   --ours: #e8a05c;
   --other: #5d5c57;
@@ -61,26 +65,29 @@
 }
 
 * { box-sizing: border-box; }
+/* what is jumped to, or reached with Tab, is scrolled clear of the top bar and of the bar at the foot, not under them */
+html { scroll-padding: calc(var(--header-h) + 12px) 0 calc(var(--bar-h) + 12px); }
 /* 1rem: the browser's own text size, so making text bigger there (or on the phone) makes it bigger here */
 body { margin: 0; background: var(--bg); color: var(--text); font: 1rem/1.5 system-ui, "Segoe UI", sans-serif; }
 .skip { position: absolute; left: 8px; top: -60px; z-index: 50; padding: 10px 16px; border-radius: 8px;
         background: var(--accent); color: var(--on-accent); }
 .skip:focus { top: 8px; }
+::placeholder { color: var(--muted); opacity: 1; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 main:focus { outline: none; }  /* reached by the skip link: the page itself needs no ring */
 /* a message at the foot of the page (app.js notice()): what went wrong, or what was done, with Undo. It slides up
    as it comes, so that a change made at the foot of a long list is noticed. */
-#notice { position: fixed; left: 50%; bottom: 16px; z-index: 60; transform: translateX(-50%); display: flex;
+#notice { position: fixed; left: 50%; bottom: calc(var(--bar-h) + 16px); z-index: 60; transform: translateX(-50%); display: flex;
           align-items: center; gap: 10px; width: max-content; max-width: min(680px, calc(100vw - 32px));
           padding: 12px 14px 12px 16px; border-radius: 10px; background: var(--text); color: var(--bg);
           font-size: 1.05rem; box-shadow: 0 10px 28px rgb(0 0 0 / .35); animation: notice-in .22s ease-out; }
 #notice[hidden] { display: none; }
-#notice.error { background: var(--danger); color: #fff; }
+#notice.error { background: var(--danger); color: var(--on-danger); }
 #notice span { overflow-wrap: anywhere; }
 /* the round mark: a tick for what was done, ! for what went wrong */
 #notice .mark { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%;
                 background: var(--keep); color: var(--bg); font-weight: 700; }
-#notice.error .mark { background: #fff; color: var(--danger); }
+#notice.error .mark { background: var(--on-danger); color: var(--danger); }
 #notice button { flex: none; background: none; color: inherit; border-color: currentColor; }
 #notice button.close { border: 0; font-size: 1.2rem; padding: 0 6px; }
 @keyframes notice-in { from { opacity: 0; transform: translate(-50%, 14px); } }
@@ -88,7 +95,12 @@ main:focus { outline: none; }  /* reached by the skip link: the page itself need
 @media (max-width: 760px) { .viewer-page #notice { bottom: 80px; } }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
-code { font-size: .9em; }
+/* a link among words is underlined, as its color alone doesn't tell it from gray words to everyone; menus, lists of
+   names, cards and buttons show what they are by their shape. (:where() and one tag: any rule of a page's own wins.) */
+:where(p:not(.crumbs), dd, h2 small, .hint, .meta, .note, .face-who, dialog.help li,
+       :is(.steps, .issues, .share-list, .damaged, .search-ideas, .transcript, .comments) li) :is(a, button):where(
+  a:not([class], .link > a, .chip > a), .link) { text-decoration: underline; text-underline-offset: 2px; }
+code { font-size: .9em; overflow-wrap: anywhere; }  /* a folder's path or an address wraps rather than widen a phone's page */
 
 .top { position: sticky; top: 0; z-index: 10; height: var(--header-h); display: flex; align-items: center; gap: 28px;
        padding: 0 24px; background: var(--surface); border-bottom: 1px solid var(--line); }
@@ -149,6 +161,7 @@ h2 small, .months small { color: var(--muted); font-weight: 400; }
 .note { background: var(--surface); border: 1px solid var(--line); padding: 10px 14px; border-radius: 8px; }
 
 .crumbs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 4px 0; }
+.crumbs > * { min-width: 0; overflow-wrap: anywhere; }
 .crumbs .sep { color: var(--muted); }
 /* ✎ beside a name in the crumbs (album.html): its name and words, changed in a panel under it */
 .crumbs .edit-pencil { align-self: center; padding: 2px 6px; font-size: 1.15rem; line-height: 1; }
@@ -199,14 +212,16 @@ h2 small, .months small { color: var(--muted); font-weight: 400; }
 .bars { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; height: 28px; align-items: end; }
 .bars i { display: block; height: max(var(--h), 2px); background: var(--accent); border-radius: 2px 2px 0 0; }
 .bars i.z { background: var(--line); }
-/* each year's events (data-glance): the two latest unfolded, the others floating while the year is pointed at */
-.year-glance { position: relative; min-width: 0; }  /* a grid item: its events' row scrolls, not the page */
-.year-glance > summary { display: flex; align-items: stretch; gap: 6px; list-style: none; }
-.year-glance > summary > .year { flex: 1; min-width: 0; }
+/* a year and, at its end, Events: a fold (.year-glance, data-glance) with the whole row for the events it shows under
+   both, or floating while the year is pointed at. The year lies over the part of the row that Events leaves free. */
+.year-row { display: grid; grid-template-columns: minmax(0, 1fr) 76px; gap: 6px; min-width: 0; }
+.year-row > .year { grid-area: 1 / 1; z-index: 1; align-self: start; }
+.year-glance { grid-area: 1 / 1 / 2 / 3; position: relative; min-width: 0; }  /* its events' row scrolls, not the page */
+.year-glance > summary { width: 76px; min-height: 46px; margin-left: auto; list-style: none; }
 /* a tap on Events folds the year's events out or in (the year itself opens its page): no pointing needed */
 .events-toggle { display: grid; place-items: center; padding: 0 12px; border: 1px solid var(--edge); border-radius: 8px;
                  background: var(--surface); color: var(--muted); font-size: .85rem; cursor: pointer; min-width: 44px; }
-.year-glance[open] > summary .events-toggle { color: var(--text); border-color: var(--accent); }
+.year-glance[open] > .events-toggle { color: var(--text); border-color: var(--accent); }
 .year-glance > summary::-webkit-details-marker { display: none; }
 .year-glance[open]:not(.glancing) > .year-events { padding: 10px 0 8px; }
 .year-glance[open] > .year-events:has(> .loading) { min-height: 140px; }  /* the row's room, kept while it loads */
@@ -230,11 +245,10 @@ h2 small, .months small { color: var(--muted); font-weight: 400; }
 .scale-months b { font-weight: 400; }
 .scale-months i { display: none; font-style: normal; }
 .scale-n { text-align: right; }
-.decade-group { max-width: 760px; margin: 0 0 18px; scroll-margin-top: calc(var(--header-h) + 34px); }
+.decade-group { max-width: 760px; margin: 0 0 18px; scroll-margin-top: 22px; }
 .decade-head { display: flex; align-items: baseline; gap: 10px; margin: 0 0 6px; padding-bottom: 4px;
                border-bottom: 1px solid var(--line); font-size: 1.1rem; font-variant-numeric: tabular-nums; }
 .decade-head small { color: var(--muted); font-size: .82rem; font-weight: 400; }
-.decade-group .events-toggle { width: 76px; min-width: 0; }
 @media (max-width: 760px) {
   .decade-jump { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }
   .decade-chip { flex: none; }
@@ -258,7 +272,7 @@ h2 small, .months small { color: var(--muted); font-weight: 400; }
 @media (max-width: 760px) { .event-card { flex-basis: 44vw; } .events-wrap .scroll { display: none; } }
 .months { position: sticky; top: var(--header-h); z-index: 5; display: flex; flex-wrap: wrap; gap: 6px 16px;
           padding: 8px 0; margin: 8px 0; background: var(--bg); }
-h2[id] { scroll-margin-top: calc(var(--header-h) + 56px); }
+h2[id] { scroll-margin-top: 44px; }  /* under the months, which stay in view */
 
 /* photo view */
 .viewer-page main { max-width: none; padding: 0; }
@@ -352,7 +366,7 @@ button.link:hover { text-decoration: underline; }
 .faces { display: flex; flex-wrap: wrap; gap: 4px; }
 .faces img { display: block; width: 80px; height: 80px; border-radius: 6px; object-fit: cover; background: var(--tile); }
 .faces.review .face { position: relative; }
-.faces.review button { position: absolute; top: 2px; right: 2px; width: 22px; height: 22px; padding: 0; border: 0;
+.faces.review button { position: absolute; top: 2px; right: 2px; width: 24px; height: 24px; padding: 0; border: 0;
                        border-radius: 50%; background: rgba(0, 0, 0, .65); color: #fff; cursor: pointer; line-height: 1; }
 .together .group-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
 .together .who { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; }
@@ -381,6 +395,8 @@ button, .button { font: inherit; font-size: .9rem; padding: 4px 12px; border-rad
 :where(input:not([type=checkbox], [type=radio], [type=file], [type=range], [type=color], [type=hidden]), select, textarea) {
   font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--edge); background: var(--bg);
   color: var(--text); max-width: 100%; }
+/* nor does what holds such a box widen the page: a list of long names narrows with the screen */
+:where(label, fieldset) { min-width: 0; max-width: 100%; }
 /* boxes to type in or pick from show their edge at 3:1, whatever each kind's own rule says */
 input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]), select, textarea {
   border-color: var(--edge); }
@@ -403,6 +419,10 @@ button:disabled { opacity: .5; cursor: wait; }
 .face-row .fix button, .face-row .fix:not([hidden]) + button { margin-left: 0; }
 /* the photo's details in the order they are looked for (image.html): when and where, the caption, who, the AI; the
    date and an empty caption are changed behind a fold (a quiet-trigger summary) */
+/* first of all, that the photo was removed, with Restore */
+.put-away { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 2px 0 10px; border-color: var(--danger); }
+.put-away button { margin-left: auto; }
+.put-away .hint { flex-basis: 100%; overflow-wrap: anywhere; }
 .photo-summary { margin: 2px 0 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .photo-summary .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
                      white-space: nowrap; }
@@ -513,7 +533,7 @@ button:disabled { opacity: .5; cursor: wait; }
 .badge.wide.why { white-space: normal; }  /* Private papers: why it looks private, on two lines if need be */
 .select-bar { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
               margin-top: 12px; padding: 10px 0; background: var(--bg); border-top: 1px solid var(--line); }
-button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+button.danger { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
 .danger-zone { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--line); }
 
 .search { margin-left: auto; flex: 0 1 520px; min-width: 160px; }
@@ -570,6 +590,7 @@ ul.downloads .meter { margin: 6px 0 4px; }
 .big { font-size: 1.6rem; font-weight: 600; margin: 4px 0; font-variant-numeric: tabular-nums; }
 .big .hint { font-size: .9rem; font-weight: 400; }
 .activity ol { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 4px; font-size: .88rem; }
+.activity li { min-width: 0; overflow-wrap: anywhere; }
 .activity time { color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
 
 /* settings */
@@ -614,6 +635,10 @@ ul.downloads .meter { margin: 6px 0 4px; }
   .top { padding: 0 16px; gap: 14px; }
   .top .brand { display: none; }
   .search { flex: 1 1 auto; min-width: 0; }
+  /* the buttons beside it leave the box little room: while it is typed in it lies over the whole bar (over, not
+     instead: Tab still finds the buttons) */
+  .top .search:focus-within { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center;
+                              padding: 0 16px; background: var(--surface); }
   .menu-button { display: grid; }
   .side { display: none; }
   .side.open { display: flex; position: fixed; top: var(--header-h); left: 0; bottom: 0; z-index: 30; width: min(280px, 85vw);
@@ -664,8 +689,8 @@ ul.downloads .meter { margin: 6px 0 4px; }
 .filters a span { color: var(--muted); margin-left: 4px; font-variant-numeric: tabular-nums; }
 .filters a:hover { text-decoration: none; border-color: var(--accent); }
 .filters a[aria-current] { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
-.filters a[aria-current] span { color: inherit; opacity: .85; }
-.filters a.empty { opacity: .5; }
+.filters a[aria-current] span { color: inherit; }
+.filters a.empty:not([aria-current]) { color: var(--muted); border-style: dashed; }  /* nothing in it, but it opens */
 .filters.small { align-items: center; color: var(--muted); font-size: .9rem; }
 .bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
 .similar .pick .meta { display: block; max-width: 100%; }
@@ -685,7 +710,7 @@ a.button:hover { text-decoration: none; border-color: var(--accent); }
 .family-panel { margin: 12px 0 8px; max-width: 980px; }
 .document-panel > summary, .info-panel > summary { cursor: pointer; padding: 12px 0 2px; }
 .document-panel > summary h2, .info-panel > summary h2 { display: inline; margin: 0; }
-.family-panel input, .family-panel select, .life-story input, .life-story select, .document-panel input,
+.family-panel input, .family-panel select, .life-story :is(input, select, textarea), .document-panel input,
 .document-panel select, .wizard input, .wizard select {
   font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
 .family-panel input[type=checkbox], .wizard input[type=checkbox], .wizard input[type=radio] { padding: 0; }
@@ -701,6 +726,8 @@ a.button:hover { text-decoration: none; border-color: var(--accent); }
 .link.former > a { color: var(--muted); }
 .chip { padding: 2px 12px; border-radius: 999px; margin-right: 4px; }
 .chip.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+/* the count beside a choice's words is let down a little, but not on the accent color, where it would be hard to read */
+:is([aria-current], [aria-pressed="true"], .on, .primary, .kin-button:hover) small { opacity: 1; }
 .inline-facts, .add-link, .family-panel .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .add-link { padding-top: 10px; border-top: 1px solid var(--line); }
 button.x { padding: 0 5px; border: 0; background: none; color: var(--muted); font-size: 1.05rem; line-height: 1; }
@@ -738,7 +765,7 @@ a.fcard:hover { text-decoration: none; border-color: var(--accent); }
 .fcard .name { font-weight: 600; overflow-wrap: anywhere; }
 .fcard .kin { color: var(--muted); font-size: .76rem; }
 .fcard.former, .fcard.ghost { border-style: dashed; }
-.fcard.former { opacity: .75; }
+.fcard.former img { opacity: .75; }  /* not the words: they are small as it is */
 .fcard.ghost { color: var(--muted); }
 .fcard.late .name::after { content: "\00a0†"; color: var(--muted); font-weight: 400; white-space: nowrap; }  /* kept with the name */
 .fcard { position: relative; }
@@ -752,7 +779,7 @@ a.fcard:hover { text-decoration: none; border-color: var(--accent); }
 .fcard-remove { position: absolute; top: 2px; right: 2px; z-index: 1; display: grid; place-items: center;
                 width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%; background: none;
                 color: var(--muted); font-size: 1.1rem; line-height: 1; }
-.fcard-remove:hover { background: var(--danger); color: #fff; }
+.fcard-remove:hover { background: var(--danger); color: var(--on-danger); }
 @media (pointer: coarse) { .fcard-remove { width: 40px; height: 40px; top: -4px; right: -4px; } }
 .legend { margin: 6px 0 0; }
 .meaning-form { display: grid; gap: 8px; max-width: 34em; margin: 8px 0; }
@@ -838,9 +865,10 @@ details.glance.glancing > .family-cards { position: absolute; z-index: 20; top: 
 .tree-sheet .fcard.here { outline: 3px solid var(--accent); outline-offset: 3px; }
 .tree-sheet.leaving { pointer-events: none; }  /* the tree before another line's, fading out */
 /* One line, or everyone connected: two halves of one button */
-.tree-mode { display: inline-flex; margin: 0 0 8px; border: 1px solid var(--edge); border-radius: 8px; overflow: hidden; }
-.tree-mode a { padding: 5px 12px; color: var(--text); }
-.tree-mode a + a { border-left: 1px solid var(--edge); }
+/* (the lines between them are the gaps, so that they are right too where a phone's width takes two rows) */
+.tree-mode { display: inline-flex; flex-wrap: wrap; gap: 1px; max-width: 100%; margin: 0 0 8px; border: 1px solid var(--edge);
+             border-radius: 8px; overflow: hidden; background: var(--edge); }
+.tree-mode a { flex: 1 0 auto; padding: 5px 12px; background: var(--bg); color: var(--text); text-align: center; }
 .tree-mode a:hover { text-decoration: none; background: var(--tile); }
 .tree-mode a[aria-current] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 /* everyone connected (family.chart): every card and line at the place worked out for it, the cards of one size
@@ -935,7 +963,7 @@ details.glance.glancing > .family-cards { position: absolute; z-index: 20; top: 
 .event-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
 .name-review { list-style: none; margin: 0; padding: 0; }
 .name-review li { margin: 0 0 8px; }
-.name-review .who { display: inline-block; min-width: 14em; }
+.name-review .who { display: inline-block; min-width: min(14em, 100%); }
 .person-card .ph { display: grid; place-items: center; width: 80px; height: 80px; border-radius: 50%; background: var(--tile); font-size: 1.6rem; color: var(--muted); }
 .people-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .people-filter input { width: min(32rem, 100%); }
@@ -1066,6 +1094,27 @@ div#map { height: 65vh; min-height: 320px; border-radius: 8px; border: 1px solid
 .select-bar.bulk .bulk-field { display: inline-flex; gap: 4px; align-items: center; }
 .select-bar.bulk input { width: 9em; font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line);
                          background: var(--bg); color: var(--text); }
+/* what can be done with the ticked photos: all of it in the bar, but on a phone (or in a short window), where it hid
+   the photos, "Do something with them" opens it as a sheet over them, on top of the bar (app.js bulkTools) */
+.bulk-tools { display: contents; }
+.bulk-more { display: none; }
+@media (max-width: 760px), (max-height: 500px) {
+  .bulk-more { display: inline-block; flex: 1 1 auto; }
+  .bulk-more::after { content: "\00a0▴"; }
+  .bulk-more[aria-expanded="true"]::after { content: "\00a0▾"; }
+  .select-bar.tools-open { z-index: 6; }
+  /* open, it rises from the foot of the screen also where a few photos leave the bar higher up, with less room over it
+     than the sheet is high: room under the photos takes the bar below the screen, whose edge it then sticks to */
+  :has(+ .select-bar.tools-open) { margin-bottom: 100dvh; }
+  .bulk-tools { display: none; position: absolute; left: -16px; right: -16px; bottom: 100%; padding: 12px 16px; gap: 8px;
+                max-height: min(70dvh, 100dvh - var(--header-h) - var(--bar-h) - 12px); overflow-y: auto;
+                overscroll-behavior: contain; background: var(--surface); border-top: 1px solid var(--line);
+                border-radius: 16px 16px 0 0; box-shadow: 0 -6px 24px rgb(0 0 0 / .3); }
+  .tools-open .bulk-tools { display: flex; flex-wrap: wrap; align-items: center; }
+  .bulk-tools > * { flex: 1 1 auto; }
+  .bulk-tools > .bulk-field { flex-basis: 300px; }
+  .select-bar.bulk .bulk-field input { flex: 1; width: auto; min-width: 0; }
+}
 .stats dt[title] { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; cursor: help; }
 .stats dt.sub { padding-left: 14px; color: var(--muted); }
 table.broken { width: 100%; border-collapse: collapse; font-size: .9rem; }
@@ -1150,7 +1199,7 @@ fieldset.demo-locked { border: 0; margin: 0; padding: 0; min-width: 0; }  /* a d
 .upload-list li small { grid-column: 1 / -1; color: var(--danger); }
 .upload-list li.ok span { color: var(--muted); }
 .changes, .same-people { list-style: none; padding: 0; display: grid; gap: 10px; }
-.changes li.undone { opacity: .55; }
+.changes li.undone { color: var(--muted); }
 .changes .when { color: var(--muted); font-size: .85rem; margin-right: 8px; }
 .changes .widened { color: var(--danger); font-weight: 600; }
 .account-row { border-top: 1px solid var(--line); padding: 8px 0; }
@@ -1187,7 +1236,7 @@ fieldset.demo-locked { border: 0; margin: 0; padding: 0; min-width: 0; }  /* a d
 .settings-nav small { margin-left: 4px; color: var(--muted); font-weight: 400; }
 .settings-nav .nav-group { margin: 20px 0 4px; padding: 0 15px; color: var(--muted); font-size: .78rem;
                            font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
-.settings-page [id] { scroll-margin-top: calc(var(--header-h) + 12px); }  /* not under the top bar */
+.settings-page [id] { scroll-margin-top: 0; }
 .settings select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line);
                    background: var(--bg); color: var(--text); }
 .settings input { max-width: 100%; }
@@ -1200,7 +1249,7 @@ fieldset.demo-locked { border: 0; margin: 0; padding: 0; min-width: 0; }  /* a d
                     font-size: .9rem; }
   .settings-nav a[aria-current] { border-color: var(--accent); background: var(--accent); color: var(--on-accent);
                                   box-shadow: none; }
-  .settings-nav a[aria-current] small { color: inherit; opacity: .85; }
+  .settings-nav a[aria-current] small { color: inherit; }
   .settings-nav .nav-group { margin: 10px 0 4px; padding: 0; }
   .settings .net-paths { grid-template-columns: minmax(0, 1fr); }  /* each folder over its box; a long path wraps */
   .settings .net-paths code { overflow-wrap: anywhere; }
@@ -1286,7 +1335,7 @@ fieldset.demo-locked { border: 0; margin: 0; padding: 0; min-width: 0; }  /* a d
 .meter.parts i.removed, .legend i.removed { background: var(--removed); }
 /* the storage key (a list); not the note under photos about guessed dates, which in a column as wide as its words
    made a phone's page wider than its screen */
-dl.legend { display: grid; grid-template-columns: max-content auto; gap: 3px 18px; margin: 8px 0 0; }
+dl.legend { display: grid; grid-template-columns: minmax(0, max-content) auto; gap: 3px 18px; margin: 8px 0 0; }
 .legend dt { color: var(--muted); }
 .legend dd { margin: 0; font-variant-numeric: tabular-nums; }
 .legend i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px;
@@ -1365,6 +1414,24 @@ dl.legend { display: grid; grid-template-columns: max-content auto; gap: 3px 18p
 /* ---- big enough to tap: on touch screens every button, link in the menu and small control is at least 44px ---- */
 @media (pointer: coarse) {
   button, .button, select { min-height: 44px; }
+  /* boxes to type in too, and in letters of 16 px: tapped, smaller ones make an iPhone zoom the page in. (Name faces'
+     own box is bigger than that.) */
+  input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=range]):not([type=color], .naming-name *), textarea {
+    min-height: 44px; font-size: max(1rem, 16px); }
+  .name-form.date-form input { width: min(270px, 100%); }  /* its example still fits in those letters */
+  .name-form.add-person input { width: 11em; }
+  button.x { min-width: 44px; }
+  .filters a, .filters.naming-steps a { display: inline-flex; align-items: center; min-height: 44px; }
+  .tree-mode a { padding-block: 10px; }
+  /* what stays small to look at, among words or in a row of others, takes a finger's tap in the 44 px around it. (Only
+     where nothing else sets their place, as the ↗ on a photo to tick has its own.) */
+  :where(button.link, .crumbs a, .pager a, .list-pager a, .era-index a, .life-head > a, .step-title, .face-who a,
+         a.tag, summary.group-head) { position: relative; }
+  :is(button.link, .crumbs a, .pager a, .list-pager a, .era-index a, .life-head > a, .step-title, .face-who a,
+      a.tag, summary.group-head, .pick .open)::after {
+    content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2); }
+  .tags { row-gap: 12px; }  /* so that no row's area lies over the words of another's */
+  .gaps .more-ways { min-height: 44px; }
   /* a link, a fold or a label drawn as a button keeps its words in the middle of that height, as a button does */
   :is(a, summary, label, span).button { display: inline-flex; align-items: center; justify-content: center;
                                         gap: .35em; text-align: center; }
@@ -1389,7 +1456,8 @@ dl.legend { display: grid; grid-template-columns: max-content auto; gap: 3px 18p
                font-size: .9rem; }
 .search-chip:hover { text-decoration: none; border-color: var(--accent); }
 .search-chip[aria-current] { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
-.search-chip.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--surface)); }
+.search-chip.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+                  color: var(--text); }
 .search-chip.on span { color: var(--muted); font-size: 1.05rem; line-height: 1; }
 .search-chip.quiet { border-style: dashed; color: var(--muted); }
 .search-chip .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
@@ -1446,7 +1514,7 @@ dl.legend { display: grid; grid-template-columns: max-content auto; gap: 3px 18p
 .naming-framed.sized img { width: 100%; height: 100%; max-height: none; }
 .naming-box { position: absolute; border: 3px solid #fff; border-radius: 6px; pointer-events: none;
               box-shadow: 0 0 0 2px rgb(0 0 0 / .6), 0 0 0 100vmax rgb(0 0 0 / .28); }  /* the rest a little darker */
-.naming-ask { display: grid; gap: 14px; align-content: start; min-width: 0; }
+.naming-ask { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; min-width: 0; }
 .naming-face { display: flex; align-items: center; gap: 16px; }
 .naming-face > div { min-width: 0; }
 .naming-crop { flex: none; width: 160px; height: 160px; border-radius: 14px; object-fit: cover;
@@ -1490,7 +1558,7 @@ dl.legend { display: grid; grid-template-columns: max-content auto; gap: 3px 18p
 .check-faces .face .sure { position: absolute; bottom: 6px; left: 50%; transform: translateX(-60%); z-index: 1;
                            padding: 0 4px; border-radius: 4px; background: rgba(0, 0, 0, .55); color: #fff;
                            font-size: .72rem; font-weight: 400; pointer-events: none; }
-.check-faces .face .sure.unsure { background: var(--danger); font-weight: 600; }
+.check-faces .face .sure.unsure { background: var(--danger); color: var(--on-danger); font-weight: 600; }
 .check-faces .faces img { display: block; width: 96px; height: 96px; }
 .check-faces .pick:has(input:checked) img { outline: none; opacity: 1; }  /* ticked: them, when Yes is pressed */
 .check-faces .pick:has(input:not(:checked)) img { opacity: .4; }  /* unticked: left as they are */
@@ -1499,7 +1567,7 @@ dl.legend { display: grid; grid-template-columns: max-content auto; gap: 3px 18p
 .check-faces .face button { position: absolute; right: 2px; width: 30px; height: 30px; min-height: 0; padding: 0;
   border-radius: 50%; font-size: 1rem; line-height: 1; box-shadow: 0 1px 3px rgb(0 0 0 / .35); }
 .check-faces .face button.no { top: 2px; border: 0; background: rgba(0, 0, 0, .65); color: #fff; }
-.check-faces .face button.yes { bottom: 2px; background: var(--keep); border-color: var(--keep); color: #fff; }
+.check-faces .face button.yes { bottom: 2px; background: var(--keep); border-color: var(--keep); color: var(--bg); }
 @media (pointer: coarse) {
   .check-faces .face button { width: 36px; height: 36px; }
   .check-faces .face button::after { content: ""; position: absolute; inset: -5px; }  /* 46 px to tap */
@@ -1546,7 +1614,7 @@ dl.legend { display: grid; grid-template-columns: max-content auto; gap: 3px 18p
 .placing-find { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .placing-find label { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; flex: 1 1 22rem; max-width: 34rem; }
 .placing-find input { flex: 1 1 14rem; min-width: 0; }  /* a whole address, or a map's link, fits */
-.map-placing > div { flex: 1; min-width: 0; }
+.map-placing > div { flex: 1; min-width: 0; max-width: 100%; }
 .placing-towns { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 8px; }
 .placing-towns button { text-align: left; }
 .placing-end { margin: 6px 0; }  /* a journey's start or end: its name, places used before, ended here too */
@@ -1744,7 +1812,7 @@ table.cameras th, table.cameras td { text-align: left; padding: 6px 8px; border-
 .video-part .note { flex-basis: 100%; margin: 0; }
 .album-about { font-size: 1.05rem; white-space: pre-line; margin: 4px 0; }
 .album-new, .album-edit { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
-.album-edit label, .album-new label { display: grid; gap: 4px; flex: 1 1 260px; }
+.album-edit label, .album-new label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; flex: 1 1 260px; }
 .album-links { margin: 6px 0; padding-left: 1.2rem; }
 .album-photos { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 14px;
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
@@ -1914,7 +1982,7 @@ button.fcard.ghost:hover { border-color: var(--accent); color: var(--text); }
                         padding: 0 5px; border-radius: 6px; list-style: none; cursor: pointer; color: var(--muted); }
 .event-edit > summary::-webkit-details-marker { display: none; }
 .event-edit > summary:hover { background: var(--tile); color: var(--text); }
-.event-edit[open] { display: block; margin: 6px 0; padding: 4px 10px; border: 1px solid var(--accent);
+.event-edit[open] { display: block; min-width: 0; max-width: 100%; margin: 6px 0; padding: 4px 10px; border: 1px solid var(--accent);
                     border-radius: 8px; background: var(--bg); }
 .event-edit[open] > summary { display: none; }
 .life-story .undated { margin: 16px 0 8px; }
@@ -1989,7 +2057,7 @@ button.fcard.ghost:hover { border-color: var(--accent); color: var(--text); }
 .notes-part > summary, #tree-media > summary { cursor: pointer; padding: 12px 0 2px; }
 #tree-media > summary h2, .notes-part > summary h3 { display: inline; margin: 0; }
 .story-text { white-space: pre-line; font-size: 1.05rem; max-width: 70ch; margin: 10px 0; }
-.story-form { display: grid; gap: 6px; max-width: 70ch; margin: 10px 0; }
+.story-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; max-width: 70ch; margin: 10px 0; }
 .story-form button { justify-self: start; }
 .story-panel textarea, .sources-panel input, .sources-panel select, .sources-panel textarea {
   font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--edge); background: var(--bg);
@@ -2003,7 +2071,7 @@ ul.sources { list-style: none; margin: 8px 0; padding: 0; }
 ul.sources > li { border-bottom: 1px solid var(--line); padding: 6px 0; }
 .source-note { white-space: pre-line; color: var(--muted); margin: 4px 0 0; }
 .source-edit > summary { cursor: pointer; color: var(--accent); display: inline; font-size: .9rem; }
-.more-fields { flex-basis: 100%; }
+.more-fields { flex-basis: 100%; min-width: 0; max-width: 100%; }
 .more-fields > summary { cursor: pointer; color: var(--accent); }
 .more-fields[open] { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .more-fields[open] > summary { flex-basis: 100%; }
@@ -2068,6 +2136,7 @@ ul.life-events > li { margin: 2px 0; display: flex; flex-wrap: wrap; align-items
   .top .brand { display: flex; }
   .brand-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
+@media (max-width: 340px) { .top { gap: 4px; } }  /* room left for the search box to be tapped */
 @media (pointer: coarse) {
   .brand { min-width: 44px; min-height: 44px; justify-content: center; }
   .side a, .side-toggle { min-height: 44px; }
@@ -2075,7 +2144,7 @@ ul.life-events > li { margin: 2px 0; display: flex; flex-wrap: wrap; align-items
 
 /* keyboard hints are for keyboards: none on a phone or tablet (the help's keys, "← → to step" on a photo) */
 @media (hover: none) {
-  .kbd-hint, dialog.help .keys-part { display: none; }
+  .kbd-hint, .hint.kbd-hint, dialog.help .keys-part { display: none; }
 }
 
 /* the first steps on a new LineageBox, on an admin's Home until they are done (_first_run.html): open in its first
@@ -2102,7 +2171,7 @@ ul.life-events > li { margin: 2px 0; display: flex; flex-wrap: wrap; align-items
 .first-steps li { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 2px 10px; align-items: start; }
 .first-steps .mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%;
                      border: 2px solid var(--edge); color: var(--muted); font-size: .85rem; font-weight: 700; }
-.first-steps li.done .mark { border-color: var(--keep); background: var(--keep); color: #fff; }
+.first-steps li.done .mark { border-color: var(--keep); background: var(--keep); color: var(--bg); }
 .first-steps li.done .step-title { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--edge); }
 .first-steps .step-title { font-weight: 600; }
 .first-steps p { margin: 2px 0 0; }
@@ -2135,6 +2204,7 @@ ul.life-events > li { margin: 2px 0; display: flex; flex-wrap: wrap; align-items
     --on-accent: #fff; --tile: #eee; color-scheme: light;
   }
   body:not(.book-page) { background: #fff; color: #111; }
+  a, button { text-decoration: none; }  /* on paper there is nothing to press */
   body:not(.book-page) header.top, body:not(.book-page) .side, body:not(.book-page) .skip, body:not(.book-page) #notice,
   body:not(.book-page) .see-as, dialog.help { display: none !important; }
   body:not(.book-page) main { max-width: none; padding: 0; }
@@ -2171,7 +2241,7 @@ ul.life-events > li { margin: 2px 0; display: flex; flex-wrap: wrap; align-items
 .scrub-year.on > .scrub-months { display: block; }
 .scrubber a[aria-current] { background: var(--accent); color: var(--on-accent); }
 .scrubber a:focus-visible { outline-offset: -3px; }  /* inside the link: the rail scrolls, and would cut it off */
-.pieces .tile, .pieces h2[id] { scroll-margin-top: calc(var(--header-h) + 12px); }
+.pieces h2[id] { scroll-margin-top: 0; }
 .pieces-earlier, .pieces-more { margin: 14px 0; text-align: center; }
 .pieces-more .hint { color: inherit; }
 @media (max-width: 760px) {
@@ -2182,7 +2252,7 @@ ul.life-events > li { margin: 2px 0; display: flex; flex-wrap: wrap; align-items
   .scrubber > ol, .scrub-year, .scrub-year.on > .scrub-months { display: flex; gap: 2px; }
   .scrub-months { padding-left: 0; }
   .scrubber a { padding: 6px 10px; }
-  .pieces .tile, .pieces h2[id] { scroll-margin-top: calc(var(--header-h) + 64px); }
+  .pieces :is(.tile, .tile input, .tile a, h2[id]) { scroll-margin-top: 52px; }
 }
 @media (pointer: coarse) {
   .scrubber a { display: flex; align-items: center; min-height: 44px; }
@@ -2374,7 +2444,7 @@ ul.moment-cards > li, ul.near-people > li { min-width: 0; }  /* a long "Told in"
 .timeline-teaser:hover { text-decoration: none; border-color: var(--accent); }
 .timeline-teaser:hover b { text-decoration: underline; }
 .tt-years { font-family: Georgia, "Times New Roman", serif; font-size: 1.4rem; font-weight: 600; white-space: nowrap; }
-.tt-what { display: grid; }
+.tt-what { display: grid; min-width: 0; }
 ul.near-people { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 8px;
                  grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); }
 .near-person { display: flex; gap: 10px; align-items: center; height: 100%; box-sizing: border-box; padding: 8px 10px;
@@ -2388,7 +2458,7 @@ ul.near-people { list-style: none; padding: 0; margin: 8px 0; display: grid; gap
 .history-collections { margin: 18px 0; }
 /* the timeline: a century at a time, each decade beside its moments on a line with a dot for each */
 .era-index, .letter-index { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 4px; }
-.era { margin: 22px 0; scroll-margin-top: calc(var(--header-h) + 12px); }
+.era { margin: 22px 0; }
 .era > h2 { padding-bottom: 4px; border-bottom: 1px solid var(--line); font-family: Georgia, "Times New Roman", serif; }
 .decade { display: grid; grid-template-columns: 4.5rem 1fr; gap: 4px 14px; margin: 10px 0; }
 .decade-h { margin: 3px 0 0; font-size: 1rem; color: var(--muted); }
@@ -2403,7 +2473,6 @@ ol.tl-moments { list-style: none; margin: 0; padding: 0 0 0 16px; border-left: 2
 .tl-source { flex: none; color: var(--accent); font-size: .85rem; }
 @media (max-width: 600px) { .decade { grid-template-columns: 1fr; } }
 /* everyone in the papers, A to Z */
-.people-letter { scroll-margin-top: calc(var(--header-h) + 12px); }
 .people-letter h2 { margin: 18px 0 4px; border-bottom: 1px solid var(--line); }
 ul.people-rows { list-style: none; padding: 0; margin: 0; columns: 3 280px; column-gap: 24px; }
 ul.people-rows li { padding: 3px 0; break-inside: avoid; }
@@ -2445,12 +2514,11 @@ ul.people-rows li { padding: 3px 0; break-inside: avoid; }
 .life-point.many { top: 24px; width: 20px; height: 20px; margin-left: -10px; line-height: 20px; }
 .life-point:hover, .life-point:focus-visible { text-decoration: none; transform: scale(1.25); z-index: 2; }
 .gallery-index { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 6px; }
-.gallery { margin: 28px 0; scroll-margin-top: calc(var(--header-h) + 12px); }
+.gallery { margin: 28px 0; }
 .gallery h2 { margin: 0; padding-bottom: 6px; font-size: 1.45rem; border-bottom: 1px solid var(--line); }
 .gallery-caption { margin: 6px 0 16px; color: var(--muted); font-style: italic; }
 ul.exhibits { list-style: none; padding: 0; margin: 0; display: grid; gap: 24px 18px;
               grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); }
-ul.exhibits > li { scroll-margin-top: calc(var(--header-h) + 12px); }
 ul.exhibits > li:target .exhibit-frame { border-color: var(--accent); box-shadow: inset 0 0 0 6px var(--surface), 0 0 0 2px var(--accent); }
 .exhibit { display: grid; gap: 10px; color: var(--text); }
 .exhibit:hover { text-decoration: none; }

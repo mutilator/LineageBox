@@ -19,8 +19,10 @@
       <p class="hint">{% trans %}Circles are bigger for more photos; click one for its photos. Tick or untick what to show in the box
       at the map's top right (Layers, on a phone). To put a photo on the map yourself, open it and pick “Put it on the map”
       in its Details.{% endtrans %}
-      {%- if not cfg.places_lookup %} {% trans %}Places named in folders and life events show once <a href="/settings#map">finding them
-      with OpenStreetMap</a> is on.{% endtrans %}{% endif %}</p>
+      {%- if not cfg.places_lookup and viewer.admin %} {% trans %}Places named in folders and life events show once <a href="/settings#map">finding them
+      with OpenStreetMap</a> is on.{% endtrans %}
+      {%- elif not cfg.places_lookup %} {% trans %}Places named in folders and life events show once an admin turns on finding
+      them with OpenStreetMap.{% endtrans %}{% endif %}</p>
       <p class="hint">{% trans %}A trip from place to place is a journey: put its photos in <a href="/albums">an album</a>, in
       the order you traveled, and the album draws the way you went on a map of its own, stop by stop.{% endtrans %}</p>
     </div>
@@ -29,7 +31,7 @@
 {#- Placing a photo, or for an admin a folder, by hand (/map?place=image:12 or /map?place=folder:3, from its page):
     map.js fills this in and shows it. A pin is put down by clicking the map, by finding a town, coordinates or (with
     data-address, places_search) an address, or (from the keyboard) in the middle of the map, then dragged to the spot. #}
-<section class="map-placing" id="placing" hidden aria-labeledby="placing-title">
+<section class="map-placing" id="placing" hidden aria-labelledby="placing-title">
   <img id="placing-thumb" alt="" hidden>
   <div>
     <h2 id="placing-title">{% trans %}Where was this photo taken?{% endtrans %}</h2>
@@ -66,7 +68,7 @@
     <span class="hint inline" id="map-note"></span>
   </p>
 </section>
-<div id="map" data-tiles="{{ cfg.map_tiles }}" data-attribution="{{ cfg.map_attribution }}"{% if viewer.admin %} data-admin{% endif %}></div>
+<div id="map" data-tiles="{{ cfg.map_tiles }}" data-attribution="{{ cfg.map_attribution }}"{% if viewer.admin %} data-admin{% endif %}{% if cfg.places_lookup or cfg.places_search %} data-lookup{% endif %}></div>
 <p class="hint map-credit">{% trans %}Town names for photos with GPS: <a href="https://www.geonames.org/" target="_blank"
   rel="noopener">GeoNames</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY
   4.0</a>. The list of towns comes with LineageBox, so naming places sends nothing anywhere.{% endtrans %}

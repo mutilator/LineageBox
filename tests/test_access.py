@@ -2,7 +2,7 @@
 follow, and a member's connection holding only those."""
 import pytest
 
-from lineagebox import access, catalog, db, family, search, tagging
+from lineagebox import access, catalog, db, family, search, sharing, tagging
 from tests import family_fixture as fx
 
 
@@ -86,6 +86,21 @@ def test_photos_follow_the_people(con, cfg, fam):
     assert admin.admin and admin.sees_image(ph["zed.jpg"])
 
 
+@pytest.mark.parametrize("part_of", ["live_of", "page_of"])
+def test_a_clip_or_page_goes_with_its_photo_unless_hidden_itself(con, cfg, fam, part_of):
+    """A Live Photo's clip and a paper's later page are seen with the photo they belong to, by whoever sees that; not
+    one an admin hid by itself."""
+    cora, ph = fx.account(con, fam["people"]["Cora"], "cora@example.com"), fam["photos"]
+    photo, part = ph["cora_bart.jpg"], ph["scenery.jpg"]  # of the two, she sees the first alone
+    con.execute(f"UPDATE image SET {part_of} = ? WHERE id = ?", (photo, part))
+    con.commit()
+    assert {photo, part} <= access.compute(con, cora).images
+    con.execute("UPDATE image SET hidden = 1 WHERE id = ?", (part,))
+    con.commit()
+    seen = access.compute(con, cora).images
+    assert photo in seen and part not in seen
+
+
 def test_hidden_folders_and_uploads(con, cfg, fam):
     ph, p = fam["photos"], fam["people"]
     cora = fx.account(con, p["Cora"], "cora@example.com")
@@ -98,6 +113,30 @@ def test_hidden_folders_and_uploads(con, cfg, fam):
     con.commit()
     v = access.compute(con, dict(cora, upload_folder=folder))
     assert ph["scenery.jpg"] in v.images
+
+
+def test_hiding_a_paper_or_a_live_photo_hides_all_of_it(con, cfg, fam):
+    """A folder shared with everyone holds a paper of two pages and a Live Photo with its clip. Hiding the paper (its
+    first page) or the Live Photo (its still) hides the page and the clip with it, though a member sees each in its
+    own right; whoever uploaded them still sees them."""
+    ph, sam = fam["photos"], fx.account(con, fam["people"]["Sam"], "sam@example.com", "admin")
+    cora = fx.account(con, fam["people"]["Cora"], "cora@example.com")
+    first, page, still, clip = ids = [ph[n] for n in ("scenery.jpg", "aside.jpg", "jim.jpg", "rufus.jpg")]
+    folder, path = con.execute("SELECT id, path FROM folder WHERE path LIKE '%/Trips'").fetchone()
+    for i in ids:
+        con.execute("UPDATE file SET folder_id = ?, path = ? WHERE image_id = ?", (folder, f"{path}/{i}.jpg", i))
+    con.execute("UPDATE image SET page_of = ? WHERE id = ?", (first, page))
+    con.execute("UPDATE image SET live_of = ? WHERE id = ?", (still, clip))
+    sharing.share(con, sam["id"], "folder", folder, None)
+    con.commit()
+    assert set(ids) <= access.compute(con, cora).images
+    con.executemany("UPDATE image SET hidden = 1 WHERE id = ?", ((first,), (still,)))
+    con.commit()
+    assert not set(ids) & access.compute(con, cora).images
+    uploader = dict(cora, upload_folder=path)
+    con.execute("UPDATE account SET upload_folder = ? WHERE id = ?", (path, cora["id"]))
+    con.commit()
+    assert set(ids) <= access.compute(con, uploader).images
 
 
 def test_a_members_connection_holds_only_what_they_see(con, cfg, fam):

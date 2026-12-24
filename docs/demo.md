@@ -47,7 +47,8 @@ Every setting is in [Configuration](configuration.md#a-public-demo).
    ```
 
    This copies the catalog (checked), the data folder (previews, thumbnails, faces, stories) and every watched folder
-   into `data/demo-seed`. Run it again whenever you change the demo itself.
+   into `data/demo-seed`, just as they are at that moment. To change the demo later,
+   [put it back](#putting-it-back) first, so that nothing visitors did is saved with it.
 
 ## Putting it back
 
@@ -78,7 +79,9 @@ the face models, HTTPS certificates and the data folder's `config.toml` are left
   but the proxy.
 - If the proxy turns bots away, let link previewers (Discordbot, Slackbot, Twitterbot, facebookexternalhit, and so on)
   through to the sign-in page and `/demo-preview.jpg`, and keep `noindex` without `nosnippet`.
-- The updater service isn't needed: there is no admin to ask for an update. Update the demo by hand, then run
-  `demo save` again, so that each reset doesn't upgrade the old catalog anew.
+- The updater service isn't needed: there is no admin to ask for an update. Update the demo, or change it, by hand:
+  keep visitors out (at the proxy) and pause the timed resets; [put it back](#putting-it-back), so that nothing they
+  did is kept; update or make your changes; run `demo save` again; then let visitors in. Saving after an update also
+  keeps each reset from upgrading the old catalog anew.
 - Use photos and papers you made up or may share. Everything in the demo is public: the made-up family's tree, the
   papers' text, and what visitors type.

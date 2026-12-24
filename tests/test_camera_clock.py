@@ -5,7 +5,7 @@ any change. The page shows its photos a month at a time, marks those with someon
 done with the photo clicked."""
 import json
 import sqlite3
-from datetime import date
+from datetime import date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -193,6 +193,67 @@ def test_where_the_wrong_dates_start_and_end(con, cfg):
     assert taken(con, 3) == "2010-01-21T02:00:00" and taken(con, 5) == "2011-05-02T02:00:00"
 
 
+def test_a_clock_set_right_again_ends_the_move_of_later_photos(con, cfg):
+    """A stretch that goes on to every later photo stops where the camera's clock was set right: at the first photo
+    read since that it would put in the future, for good. The page says so, and ends it there."""
+    now = datetime.now().replace(microsecond=0)
+    at = lambda days: (now + timedelta(days=days)).isoformat()
+    for n, days in enumerate((-900, -800, -790), 1):  # two years behind
+        photo(con, n, at(days), camera="Cam")
+    con.commit()
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    post = lambda path, **b: client.post(f"/api/camera-clock{path}", headers=APP, json=b)
+    assert post("", camera="Cam", first_id=1, image_id=1, day=at(-170)[:10]).status_code == 200
+    assert taken(con, 3) == at(-60)
+    one = stretch_id(con)
+
+    def read(n, days):  # as ingest does with a new photo
+        photo(con, n, at(days), camera="Cam")
+        camera_clock.apply_new(con, n, "Cam")
+        con.commit()
+        return taken(con, n)
+
+    assert read(4, -780) == at(-50)  # still from before it was set right
+    shown = lambda **q: client.get("/cleanup/camera-clock", params={"camera": "Cam", **q}).text
+    assert "seems to have been set right" not in shown()
+    assert read(5, -3) == at(-3) and read(6, -1) == at(-1)
+    # another photo dated still goes, and the photos since keep their dates, also once they'd no longer be in the future
+    dated = post(f"/{one}/pin", image_id=3, day=at(-61)[:10], time=at(-61)[11:16])
+    assert dated.status_code == 200 and dated.json()["message"] == "Dated. The 4 photos with it moved too."
+    assert taken(con, 3)[:16] == at(-61)[:16] and [taken(con, i) for i in (5, 6)] == [at(-3), at(-1)]
+    con.execute("UPDATE camera_clock SET pins = ? WHERE id = ?",
+                (json.dumps([{"at": at(-900), "real": at(-899), "image": 1}]), one))
+    camera_clock.redate(con, "Cam")
+    assert [taken(con, i) for i in (4, 5, 6)] == [at(-779), at(-3), at(-1)]
+    page = shown(photo=5)
+    assert "4 photos from" in page and "seems to have been set right" in page
+    assert "Its dates are wrong from this photo" in page  # not one of the photos put right
+    assert f"/api/camera-clock/{one}/bounds" in page and '{"last_id": 4}' in page
+    assert post(f"/{one}/bounds", last_id=4).json()["message"] == "Now 4 photos."
+    assert "seems to have been set right" not in shown()
+    assert read(7, 0) == at(0) and camera_clock.stretch(con, one)["right_at"] is None
+
+
+def test_a_photo_read_since_keeps_no_change_from_being_undone(con, cfg):
+    """The clock found set right again is the worker's to say: undoing how the photos were moved still goes."""
+    now = datetime.now().replace(microsecond=0)
+    at = lambda days: (now + timedelta(days=days)).isoformat()
+    photo(con, 1, at(-900), camera="Cam")
+    con.commit()
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    new = {"camera": "Cam", "first_id": 1, "image_id": 1, "day": at(-170)[:10]}
+    made = client.post("/api/camera-clock", headers=APP, json=new).json()
+    photo(con, 2, at(-1), camera="Cam")
+    camera_clock.apply_new(con, 2, "Cam")
+    con.commit()
+    assert camera_clock.stretches(con, "Cam")[0]["right_at"] == taken(con, 2)
+    assert client.post(f"/api/changes/{made['undo']}/undo", headers=APP).status_code == 200
+    assert taken(con, 1)[:10] == at(-900)[:10] and not camera_clock.stretches(con, "Cam")
+    # and with that photo known, moving every photo after the first is refused, as it would be in the future
+    refused = client.post("/api/camera-clock", headers=APP, json=new)
+    assert refused.status_code == 400 and "in the future" in refused.json()["detail"]
+
+
 def test_the_camera_clock_page(con, cfg, monkeypatch):
     kid = people.person_id(con, "Owen Miller")
     born(con, kid, "2010-11-27")
@@ -236,6 +297,20 @@ def test_the_camera_clock_page(con, cfg, monkeypatch):
     assert 'id="p2"' in second and 'id="p1"' not in second and "2–2 of 2" in second
     assert 'id="p2"' in get(camera="Cam", year="2009", month="05", page=99)
     assert "Camera clocks" in get(camera="Nobody's") and "/cleanup/camera-clock?camera=Cam" in get(camera="Nobody's")
+
+
+def test_a_photo_dated_by_hand_says_so_in_its_own_words(con, cfg):
+    january(con, 2, 3)
+    tagging.set_date(con, [2], "about 1910")
+    con.commit()
+    client = TestClient(webapp.create_app(cfg), client=LAN)
+    get = lambda n: client.get("/cleanup/camera-clock", params={"camera": "Cam", "photo": n}).text
+    page = get(2)
+    assert "<dd>about 1910 <" in page and "set by hand: stays" in page and "→ about 1910" in page
+    assert "Someone set its date by hand." in page and "Its date is as the camera wrote it." not in page
+    assert "1910" not in page.replace("about 1910", "")  # no day it doesn't have
+    page = get(1)
+    assert "Its date is as the camera wrote it." in page and "Someone set its date by hand." not in page
 
 
 def test_moves_typed_in_before_become_stretches():

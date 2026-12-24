@@ -125,7 +125,7 @@ def suggestions(con: sqlite3.Connection) -> list[dict]:
         if what := looks_private(r["caption"], r["raw_json"], r["text_visible"], r["photo_type"]):
             found.append({**{k: r[k] for k in ("id", "sha256", "taken_at", "taken_at_source", "caption")},
                           "kind": what[0], "why": what[1]})
-    found += _papers(con, {f["id"] for f in found} | ok | hidden)
+    found += _papers(con, {f["id"] for f in found} | ok | hidden, hidden)
     gone = _all_gone(con, [f["id"] for f in found if f["kind"] == "certificates"])
     found = [f for f in found if f["id"] not in gone]
     named = {r[0] for r in con.execute("""
@@ -157,14 +157,16 @@ def ok_ids(con: sqlite3.Connection) -> list:
     return list(settings.get(con, OK_KEY, []))
 
 
-def _papers(con: sqlite3.Connection, leave_out: set[int]) -> list[dict]:
+def _papers(con: sqlite3.Connection, leave_out: set[int], hidden: set[int]) -> list[dict]:
     """Historical papers that look private (paper_private), but those in leave_out (found already, hidden, or fine
-    to show)."""
+    to show). By the words of the pages family members see: one hidden on its own gives no reason to hide the rest."""
     out = []
     for r in con.execute(f"""SELECT i.id, i.sha256, i.taken_at, i.taken_at_source, d.kind, d.title, d.written_to,
                                     (SELECT group_concat(p.text, char(10)) FROM paper_page p
-                                     WHERE p.paper_id = d.image_id) AS words
-                             FROM document d JOIN image i ON i.id = d.image_id WHERE {VISIBLE}"""):
+                                     WHERE p.paper_id = d.image_id AND (p.image_id IS NULL OR p.image_id NOT IN
+                                       (SELECT value FROM json_each(?)))) AS words
+                             FROM document d JOIN image i ON i.id = d.image_id WHERE {VISIBLE}""",
+                         (json.dumps(sorted(hidden)),)):
         if r["id"] in leave_out:
             continue
         if what := paper_private(r["kind"], r["words"], r["written_to"]):

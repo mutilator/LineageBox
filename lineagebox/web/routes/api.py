@@ -8,6 +8,8 @@ the site's own changes. A token acts as the account that let it in; one that may
 The MCP endpoint is the Streamable HTTP transport (MCP 2025-06-18), answering each JSON-RPC message with JSON (it
 has nothing to say on its own, so a GET has no stream: 405). Tools only: no resources or prompts."""
 import json
+import sqlite3
+import traceback
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
@@ -15,7 +17,7 @@ from fastapi.responses import JSONResponse, Response
 from lineagebox import __version__, errors
 from lineagebox.web import api_tools
 from lineagebox.web.api_tools import TOOLS, Call, Tool
-from lineagebox.web.common import ADMIN, MEMBER
+from lineagebox.web.common import ADMIN, MEMBER, catalog_trouble
 from lineagebox.web.deps import con, site, viewer
 from lineagebox.web.site import Site
 
@@ -87,6 +89,11 @@ def _error(id_, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": message}}
 
 
+def _refused(id_, said: str) -> dict:
+    """A tool that couldn't: MCP has it said in a result, so that the assistant reads why and can do better."""
+    return {"jsonrpc": "2.0", "id": id_, "result": {"content": [{"type": "text", "text": said}], "isError": True}}
+
+
 async def _answer(message, request: Request, s: Site, v, c, grant: dict) -> dict | None:
     """One JSON-RPC message's answer, or None for a notification."""
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
@@ -124,8 +131,13 @@ async def _answer(message, request: Request, s: Site, v, c, grant: dict) -> dict
     try:
         found = await api_tools.run(t, call, args)
     except (errors.Problem, HTTPException) as e:
-        said = str(e) if isinstance(e, errors.Problem) else str(e.detail)
-        return {"jsonrpc": "2.0", "id": id_, "result": {"content": [{"type": "text", "text": said}], "isError": True}}
+        return _refused(id_, str(e) if isinstance(e, errors.Problem) else str(e.detail))
+    except Exception as e:  # not a bare 500 or 503, which an assistant can only take for a server that is broken
+        if isinstance(e, sqlite3.OperationalError) and (said := catalog_trouble(e)):
+            return _refused(id_, said)
+        traceback.print_exc()
+        return _refused(id_, f"Something went wrong in LineageBox ({type(e).__name__}); its log says more. Look at what is "
+                             "there before trying again.")
     finally:
         call.close()
     if t.write:

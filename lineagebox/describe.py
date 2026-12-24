@@ -10,7 +10,7 @@ import io
 import json
 import sqlite3
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from typing import Callable
@@ -20,17 +20,20 @@ import httpx
 from PIL import Image
 from tqdm import tqdm
 
-from lineagebox import retry, search, tagging
+from lineagebox import activity, retry, search, settings, speech, tagging
 from lineagebox.catalog import tag_name, under
 from lineagebox.config import Config
 from lineagebox.folders import Context, FolderIndex
-from lineagebox.llm import Ollama, OllamaError
+from lineagebox.llm import Ollama, OllamaError, word_list, words
 
 PROMPT_VERSION = 1
 STAGE_LLM = 4
 COMMIT_EVERY = 20
 VIDEO_FRAMES = 4
 GIVE_UP_AFTER = 10  # failures in a row
+LOOK_BACK = 3  # the last of those, from the other end of what waits: does Ollama fail on every photo, or on these?
+
+FAILING = "Describing failed: "  # how the note on the Status page starts, while Ollama fails on every photo
 
 AGE_GROUPS = ["baby", "toddler", "child", "teen", "adult", "senior"]
 SCHEMA = {
@@ -139,6 +142,7 @@ class DescribeStats:
 _PENDING = """FROM image i
     WHERE i.error IS NULL AND (i.dup_group_id IS NULL OR i.dup_group_id = i.id)
       AND i.live_of IS NULL  -- a Live Photo's clip goes with its still, which is described (live.py)
+      AND i.page_of IS NULL  -- a paper's later pages are shown through its first, which is described (papers.py)
       AND i.media != 'audio'  -- a sound recording has no picture to describe (its sound wave is its thumbnail)
       AND EXISTS (SELECT 1 FROM file f WHERE f.image_id = i.id AND NOT f.missing {folder})
       AND NOT EXISTS (SELECT 1 FROM analysis a WHERE a.image_id = i.id AND a.model = :model AND a.prompt_version = :v)
@@ -151,10 +155,11 @@ _PENDING = """FROM image i
 
 
 def pending(con: sqlite3.Connection, model: str, folder: str | None = None,
-            media: str | None = None) -> list[sqlite3.Row]:
+            media: str | None = None, heard: bool = False) -> list[sqlite3.Row]:
     """Group representatives (and ungrouped images) without a description from this model and prompt version,
     newest first: photos added to the library are described on the next pass, ahead of any backlog. Only those
-    under folder, and only photos or only videos (media), if given."""
+    under folder, and only photos or only videos (media), if given; heard: without the videos still to be
+    transcribed."""
     params = {"model": model, "v": PROMPT_VERSION, "media": media}
     if folder:
         folder = folder.replace("\\", "/").strip("/")  # paths are stored with '/', but people type Windows paths
@@ -162,7 +167,9 @@ def pending(con: sqlite3.Connection, model: str, folder: str | None = None,
     sql = _PENDING.format(folder="AND f.path LIKE :folder ESCAPE '!'" if folder else "",
                           waiting=retry.waiting("describe"))
     return con.execute(f"""SELECT i.id, i.sha256, i.media, i.taken_at, i.taken_at_source, i.date_text {sql}
-                           {"AND i.media = :media" if media else ""} ORDER BY i.id DESC""", params).fetchall()
+                           {"AND i.media = :media" if media else ""}
+                           {f"AND i.id NOT IN (SELECT i.id {speech.PENDING})" if heard else ""}
+                           ORDER BY i.id DESC""", params).fetchall()
 
 
 def count_pending(con: sqlite3.Connection, model: str) -> int:
@@ -178,8 +185,9 @@ ASK_MOST = 1000  # photos one ask may have described again: an evening's work fo
 def ask_again(con: sqlite3.Connection, image_ids, model: str | None = None, account_id: int | None = None) -> int:
     """Have the worker describe these photos again, with another model or (None) the one on the Settings page. Asked
     of the photo its group of similar shots shares a description with; asking again replaces the last ask. The
-    family's captions, and the tags people gave or took off, are kept (_record). Commits. Returns how many photos
-    (groups) will be described."""
+    family's captions, and the tags people gave or took off, are kept (_record). A photo waiting to be tried again
+    because describing it failed (retry.py) is tried at once: a new ask is often the cure. Commits. Returns how many
+    photos (groups) will be described."""
     rows = con.execute("""SELECT DISTINCT coalesce(dup_group_id, id) FROM image
                           WHERE id IN (SELECT value FROM json_each(?)) AND error IS NULL AND live_of IS NULL
                           AND media != 'audio'""",  # a recording: its picture is only its sound wave
@@ -187,6 +195,7 @@ def ask_again(con: sqlite3.Connection, image_ids, model: str | None = None, acco
     now = datetime.now().isoformat(timespec="seconds")
     con.executemany("""INSERT OR REPLACE INTO describe_request(image_id, model, account_id, asked_at)
                        VALUES (?, ?, ?, ?)""", ((r[0], model or None, account_id, now) for r in rows[:ASK_MOST]))
+    retry.done(con, "describe", [r[0] for r in rows[:ASK_MOST]])
     con.commit()
     return min(len(rows), ASK_MOST)
 
@@ -238,11 +247,11 @@ def describe_requests(con: sqlite3.Connection, cfg: Config, show_progress: bool 
 
 def describe(con: sqlite3.Connection, cfg: Config, folder: str | None = None, limit: int | None = None,
              show_progress: bool = True, stop: Callable[[], bool] | None = None,
-             media: str | None = None) -> DescribeStats:
+             media: str | None = None, heard: bool = False) -> DescribeStats:
     """Describe what is pending. stop() is asked between photos; once it says so, the photos already sent to Ollama
     are finished and saved, and no more are started."""
     client = Ollama(cfg)
-    rows = pending(con, client.model, folder, media)[:limit]
+    rows = pending(con, client.model, folder, media, heard)[:limit]
     return _describe_rows(con, cfg, client, rows, show_progress, stop)
 
 
@@ -253,14 +262,51 @@ def _describe_rows(con: sqlite3.Connection, cfg: Config, client: Ollama, rows: l
     if not rows:
         return stats
     folders = FolderIndex(con)
-    todo = ((r["id"], _pictures(con, cfg, r),  # made as needed: a pass may stop long before the end
-             context_text(folders.context(r["id"]), r["taken_at"], r["taken_at_source"], r["date_text"],
-                          said_in(con, r["id"]) if r["media"] == "video" else ""),  # transcribed earlier in the pass
-             r["media"] == "video")
-            for r in rows)
+    queue = deque(rows)
+    failed_in_a_row = 0
+    refused = {}  # photos Ollama answered an error for since the last one that worked: id -> what it said of each
+    from_the_end, end_failed = set(), 0  # photos taken from the other end, and how many of those failed in a row
+
+    def jobs():
+        """What is asked about each, made as needed: a pass may stop long before the end."""
+        while queue:
+            if refused and failed_in_a_row >= GIVE_UP_AFTER - LOOK_BACK:
+                r = queue.pop()
+                from_the_end.add(r["id"])
+            else:
+                r = queue.popleft()
+            try:
+                said = said_in(con, r["id"]) if r["media"] == "video" else ""  # transcribed earlier in the pass
+                context = context_text(folders.context(r["id"]), r["taken_at"], r["taken_at_source"], r["date_text"],
+                                       said)
+                job = r["id"], _pictures(con, cfg, r), context, r["media"] == "video"
+            except (ValueError, TypeError) as e:  # something odd in what is known of this one: the others go on
+                stats.failed += 1
+                retry.later(con, "describe", r["id"], f"{type(e).__name__}: {e}")
+                continue
+            yield job
+
+    def try_later():
+        """The photos refused, though Ollama does others: tried again later (retry.py), or the newest few it always
+        fails on would come first on every pass, and nothing behind them would ever be described."""
+        for image_id, said in refused.items():
+            retry.later(con, "describe", image_id, said)
+        refused.clear()
+
+    def only_these() -> bool:
+        """Before Ollama is said to fail, when none of these worked: whether it does a plain picture. Then it is the
+        photos it can't do, which may be all that is left to describe, and they are tried again later."""
+        if not refused or not _works(client, cfg.llm_image_size):
+            return False
+        try_later()
+        stats.last_error = None
+        if failing(con):
+            activity.note_problem(con, "ollama", None)
+        return True
+
+    todo = jobs()
     t0 = time.monotonic()
     answers = []  # held until a batch is ready: the write lock is only taken for the moment it takes to save one
-    failed_in_a_row = 0
     with ThreadPoolExecutor(cfg.llm_workers) as pool, \
             tqdm(total=len(rows), unit="img", disable=not show_progress) as bar:
         running = set()
@@ -274,41 +320,54 @@ def _describe_rows(con: sqlite3.Connection, cfg: Config, client: Ollama, rows: l
                     break
                 done, running = wait(running, return_when=FIRST_COMPLETED)
                 for fut in done:
-                    image_id, answer, error, ollama_failed = fut.result()
-                    if error:
+                    image_id, answer, e = fut.result()
+                    if e:
                         stats.failed += 1
+                        error = f"{type(e).__name__}: {e}"
                         bar.write(f"image {image_id}: {error}")
                         # Only Ollama failing stops the stage, and is shown as its problem. One photo that can't be
                         # done (its preview gone, two answers that weren't JSON) is tried again later (retry.py), and
-                        # the photos after it go on.
-                        if ollama_failed:
+                        # the photos after it go on; one Ollama answered an error for too, once it does another. One
+                        # it had no answer for in ten minutes waits either way: two of those are a pass's whole share.
+                        if isinstance(e, (httpx.HTTPError, OllamaError)):
                             failed_in_a_row += 1
+                            end_failed += image_id in from_the_end
                             stats.last_error = error
-                        else:
+                            if isinstance(e, OllamaError):
+                                refused[image_id] = error
+                        if not isinstance(e, (httpx.HTTPError, OllamaError)) or isinstance(e, httpx.ReadTimeout):
                             retry.later(con, "describe", image_id, error)
                     else:
                         answers.append((image_id, answer))
                         stats.done += 1
-                        failed_in_a_row = 0
+                        failed_in_a_row = end_failed = 0
+                        try_later()
                     bar.update()
-                if failed_in_a_row >= GIVE_UP_AFTER:
+                if failed_in_a_row >= GIVE_UP_AFTER and (end_failed >= LOOK_BACK or not queue or not refused):
+                    if only_these():
+                        failed_in_a_row = end_failed = 0
+                        continue
                     stats.gave_up = True
                     bar.write(f"stopping: {failed_in_a_row} photos in a row failed; is Ollama at {cfg.ollama_url} up?")
                     for fut in running:
                         fut.cancel()
                     break
-                if len(answers) >= COMMIT_EVERY:
-                    if _save(con, client.model, answers, folders, asked):
-                        answers = []
+                if not queue and not running and refused:  # the last few
+                    if stats.done:
+                        try_later()
                     else:
+                        only_these()
+                if len(answers) >= COMMIT_EVERY:
+                    answers = _save(con, client.model, answers, folders, stats, asked)
+                    if answers:
                         bar.write(f"database busy; keeping {len(answers)} descriptions to save with the next batch")
         except KeyboardInterrupt:
             stats.interrupted = True
             for fut in running:
                 fut.cancel()
         finally:
-            if answers and not _save(con, client.model, answers, folders, asked):
-                stats.done -= len(answers)  # not saved: described again on the next run
+            if answers:  # those not saved are described again on the next run
+                stats.done -= len(_save(con, client.model, answers, folders, stats, asked))
     stats.seconds = time.monotonic() - t0
     return stats
 
@@ -340,9 +399,31 @@ def _describe_one(client: Ollama, size: int, image_id: int, pictures: list, cont
             answer, _ = client.chat_json(system, user, SCHEMA, images=jpegs)
         except ValueError:  # it repeated a phrase until cut off; a less cautious answer usually breaks the loop
             answer, _ = client.chat_json(system, user, SCHEMA, images=jpegs, temperature=0.7)
-        return image_id, answer, None, False
+        return image_id, answer, None
     except Exception as e:  # network hiccup, model unloaded, bad JSON: skipped now, retried on the next run
-        return image_id, None, f"{type(e).__name__}: {e}", isinstance(e, (httpx.HTTPError, OllamaError))
+        return image_id, None, e
+
+
+def _works(client: Ollama, size: int) -> bool:
+    """Whether Ollama describes a plain gray picture, as large as a photo is sent (a larger one takes it more room)."""
+    plain = io.BytesIO()
+    Image.new("RGB", (size, size * 3 // 4), "gray").save(plain, "JPEG")
+    return not isinstance(_describe_one(client, size, 0, [plain], "", False)[2], (httpx.HTTPError, OllamaError))
+
+
+def _tidy(answer: dict) -> dict:
+    """The answer with each field of the type SCHEMA asks for: not every Ollama holds a model to it, and what is kept
+    is read as such ever after (its tags by search, its caption by the pages)."""
+    out = dict(answer)
+    for key, kind in SCHEMA["properties"].items():
+        value = answer.get(key)
+        if kind["type"] == "array":
+            out[key] = word_list(value)
+        elif kind["type"] == "integer":
+            out[key] = value if type(value) is int and value >= 0 else None
+        else:
+            out[key] = words(value)
+    return out
 
 
 def _clean_list(values, limit: int = 20) -> list[str]:
@@ -354,10 +435,17 @@ def _clean_list(values, limit: int = 20) -> list[str]:
     return out[:limit]
 
 
+def failing(con: sqlite3.Connection) -> bool:
+    """Whether the Status page says that every description failed."""
+    return ((settings.get(con, "problem:ollama") or {}).get("message") or "").startswith(FAILING)
+
+
 def _save(con: sqlite3.Connection, model: str, answers: list[tuple[int, dict]], folders: FolderIndex,
-          asked: bool = False) -> bool:
-    """Write a batch of answers in one short transaction. False, with nothing written, if the web app kept the
-    database locked past the busy timeout: the caller keeps the batch rather than stopping an overnight run."""
+          stats: DescribeStats, asked: bool = False) -> list[tuple[int, dict]]:
+    """Write a batch of answers in one short transaction. Returns those left to save: all of them if the web app kept
+    the database locked past the busy timeout, which the caller keeps rather than stopping an overnight run. An
+    answer that can't be kept (something odd in it) costs no other its description: the batch is saved one at a time
+    then, and that photo is tried again later (retry.py)."""
     try:
         for image_id, answer in answers:
             _record(con, image_id, model, answer, folders, asked)
@@ -365,12 +453,21 @@ def _save(con: sqlite3.Connection, model: str, answers: list[tuple[int, dict]], 
         if asked:
             con.executemany("DELETE FROM describe_request WHERE image_id = ?", ((i,) for i, _ in answers))
         con.commit()
-        return True
+        if failing(con):  # it works again: said at once, not hours later when the stage is done
+            activity.note_problem(con, "ollama", None)
+        return []
     except sqlite3.OperationalError as e:
         con.rollback()
         if "locked" not in str(e):
             raise
-        return False
+        return answers
+    except Exception as e:
+        con.rollback()
+        if len(answers) > 1:
+            return [left for answer in answers for left in _save(con, model, [answer], folders, stats, asked)]
+        stats.done, stats.failed = stats.done - 1, stats.failed + 1
+        retry.later(con, "describe", answers[0][0], f"the AI's answer couldn't be kept: {type(e).__name__}: {e}")
+        return []
 
 
 def _record(con: sqlite3.Connection, image_id: int, model: str, a: dict, folders: FolderIndex,
@@ -378,6 +475,7 @@ def _record(con: sqlite3.Connection, image_id: int, model: str, a: dict, folders
     """Save a description and its tags. The tags people gave or took off stay as they are (image_tag 'user' and
     'not'), and so do the family's captions; tags renamed, merged or taken off every photo are given as they are now
     (tagging.aliased)."""
+    a = _tidy(a)
     con.execute("""INSERT OR REPLACE INTO analysis(image_id, model, prompt_version, created_at, caption, setting,
                        indoor_outdoor, event, photo_type, time_of_day, season, people_count, text_visible,
                        quality_issues, raw_json, asked)

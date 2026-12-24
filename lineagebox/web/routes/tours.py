@@ -10,7 +10,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
-from lineagebox import access, accounts, albums, catalog, dates, music, sharing, slideshow, tour_suggestions, tours
+from lineagebox import (access, accounts, albums, catalog, dates, music, search, sharing, slideshow, tour_suggestions,
+                        tours)
 from lineagebox.web.common import (ADMIN, MEMBER, PRIVATE, attachment, cover_faces, from_app, own_tour, people_or_404,
                                    share_panel)
 from lineagebox.web.deps import con, page, site, viewer, writer
@@ -101,12 +102,14 @@ def tours_page(request: Request, v=Depends(viewer), c=Depends(con), w=Depends(wr
 
 def suggestions(s: Site, v: access.Viewer, c) -> list[dict]:
     """The tours worth making from what the viewer sees, for the Tours page and Home's memories: on a big catalog
-    they take seconds to work out, so they are kept for 10 minutes (less any made into tours since)."""
+    they take seconds to work out, so they are kept for 10 minutes (less any made into tours since), or until the
+    viewer no longer sees someone or some photo they saw: those kept name and count what they were made from."""
     mine = s.suggested.setdefault(v.account_id if v.limited else None, {"at": -1e9, "list": []})
-    if time.monotonic() - mine["at"] > 600:
+    if (time.monotonic() - mine["at"] > 600
+            or v.limited and not (mine["people"] <= v.people and mine["images"] <= v.images)):
         found = tour_suggestions.suggest(c, s.live(c).blurry_below)  # faces in a member's photos can be anyone
-        mine.update(at=time.monotonic(), list=[s for s in found
-                                               if all(map(v.sees_person, s["spec"]["who"]["person_ids"]))])
+        mine.update(at=time.monotonic(), people=v.people, images=v.images,
+                    list=[s for s in found if all(map(v.sees_person, s["spec"]["who"]["person_ids"]))])
     return tour_suggestions.unmade(c, mine["list"])
 
 
@@ -287,7 +290,7 @@ def tour_from(c, v: access.Viewer, body: dict, tour_id: int | None = None) -> tu
         spec, type_id = tours.clean(body["spec"]), None
     else:
         asked = str(body.get("type") or "")
-        type_id = old["type_id"] if old else int(asked) if asked.isdecimal() else None
+        type_id = old["type_id"] if old else search.number(asked)
         t = tours.tour_type(c, type_id) if type_id else None
         if t is None and old is None:
             raise HTTPException(404, "No such tour type")
@@ -340,7 +343,8 @@ def delete_tour(tour_id: int, v=Depends(viewer), c=Depends(con), w=Depends(write
 
 @router.get("/settings/tour-types/{type_id}", response_class=HTMLResponse)
 def tour_type_page(request: Request, type_id: str, c=Depends(con)):
-    t = None if type_id == "new" else tours.tour_type(c, int(type_id)) if type_id.isdecimal() else None
+    n = search.number(type_id)
+    t = tours.tour_type(c, n) if n is not None else None
     if t is None and type_id != "new":
         raise HTTPException(404, "No such tour type")
     named = catalog.people(c)

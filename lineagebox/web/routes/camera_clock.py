@@ -105,7 +105,7 @@ def _stretch_or_404(c, stretch_id: int) -> dict:
 
 
 def _held(c, s: dict) -> int:
-    return camera_clock.count(camera_clock.photos(c, s["camera"]), s["first"], s["last"])
+    return sum(camera_clock.holds(s, p["own"]) for p in camera_clock.photos(c, s["camera"]))
 
 
 @router.post("/api/camera-clock", dependencies=[Depends(from_app)])

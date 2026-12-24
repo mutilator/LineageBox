@@ -48,7 +48,7 @@ models_dir = "/data/insightface"   # InsightFace's buffalo_l models are download
 # allowed_hosts = ["photos.example.com"]
 # The reverse proxy in front of it, for HTTPS, so the client behind it is the one checked:
 # trusted_proxies = ["172.18.0.3"]   # the proxy itself; a whole Docker network also trusts its gateway
-# HTTPS without a proxy: the certificate and key (PEM). They are read at startup, so restart after renewing them.
+# HTTPS without a proxy: the certificate and key (PEM). A renewed one is picked up by itself within a minute.
 # tls_cert = "/data/certs/fullchain.pem"
 # tls_key = "/data/certs/privkey.pem"
 

@@ -23,17 +23,19 @@ The intended rules are in [docs/access-control.md](docs/access-control.md). In s
 - **Family accounts on**: everyone signs in. A family member seeing photos, people or details outside their own
   branch, changing anything outside it, or reaching an admin page is a vulnerability. So is getting in without
   signing in.
-- The photo folders must never be written to except by Cleanup, uploads, 720p copies and confirmed rotations, and
-  never outside the photo folders at all.
+- The photo folders must never be written to except by Cleanup, Reorganize folders, uploads, 720p copies, XMP sidecars
+  when they are on, and what someone confirms or turns on to be written into files (rotations, names, captions, places,
+  and the dates read on the backs of prints), and never outside the photo folders at all.
 
 ## Running it safely
 
-- Keep LineageBox up to date: **Status → Version and updates → Update now**, or `docker compose pull && docker compose
-  up -d`.
+- Keep LineageBox up to date: **Status → Version and updates → Update now**, or `docker compose pull`, then
+  `docker compose up -d`.
 - The `updater` service in LineageBox's compose file has the Docker socket, which is the same as root on that machine. It has no
   network and reads no settings or catalog: it acts only when the web app has created the empty file
   `update/requested` in the catalog folder, and then only updates the containers labeled `lineagebox.update` in its own
-  compose project, each to the newest copy of the image it already runs. A way to make it do anything else, run
+  compose project, each to the newest copy of the image it already runs (later, if that was cut short or failed half
+  way: its own `update/status.json` says so). A way to make it do anything else, run
   anything, or touch other containers is a vulnerability. To do without it, see
   [Updating and backups](docs/install.md#updating-and-backups).
 - The setup wizard's container ([the setup wizard](docs/install.md#the-setup-wizard): the repository's

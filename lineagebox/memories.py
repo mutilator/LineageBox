@@ -61,9 +61,7 @@ OCCASIONS = {"wedding": ("{whose} wedding", "A wedding, {year}"), "birthday": (N
 EVENT_WORDS = {"MARR": "{a} and {b}'s wedding", "ENGA": "{a} and {b} engaged", "BIRT": "{a} is born",
                "BAPM": "{whose} baptism", "CHR": "{whose} christening", "GRAD": "{whose} graduation",
                "RETI": "{a} retires", "BURI": "Remembering {a}", "DEAT": "Remembering {a}"}
-# a date to the day: not a file's time, nor a year read from a folder's name, nor a date given by hand as a span
-PRECISE = ("i.taken_at_source NOT IN ('mtime', 'folder') "
-           "AND (i.taken_at_source != 'user' OR i.date_from = i.date_to)")
+PRECISE = tours.PRECISE  # a date to the day
 
 
 def try_href(body: dict) -> str:
@@ -98,7 +96,8 @@ def years_ago(con, today: date, blurry_below: float | None = None, people: list[
     out = []
     busiest = sorted(ranked, reverse=True)[:YEARS_AGO]
     for _, year, first, last in sorted(busiest, key=lambda r: -r[1]):
-        spec = tours.clean({"title": "", "when": {"mode": "range", "from": first.isoformat(), "to": last.isoformat()},
+        spec = tours.clean({"title": "", "when": {"mode": "range", "from": first.isoformat(), "to": last.isoformat(),
+                                                  "to_the_day": True},
                             "media": "both", "pick": {"mode": "all", "max": 300},
                             **({"who": {"mode": "people", "person_ids": people}} if people else {})})
         found = tours.photos(con, spec, blurry_below)
@@ -233,7 +232,7 @@ def cards(con, found: list[dict], today: date, blurry_below: float | None = None
     out = []
     for r in found:
         spec = tours.clean({"title": "", "when": {"mode": "range", "from": r["first"].isoformat(),
-                                                  "to": r["last"].isoformat()},
+                                                  "to": r["last"].isoformat(), "to_the_day": True},
                             "media": "both", "pick": {"mode": "all", "max": 300},
                             **({"who": {"mode": "people", "person_ids": people}} if people else {})})
         photos = tours.photos(con, spec, blurry_below)

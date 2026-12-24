@@ -2,7 +2,9 @@
 accounts command line."""
 import base64
 import json
+import re
 import time
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -257,6 +259,30 @@ def test_the_codes_page(setup, con, monkeypatch):
     assert member.post(f"/api/accounts/{setup['admin']}/local-code", headers=APP).status_code == 404
 
 
+def test_an_exception_for_a_member_and_an_account_deleted(setup, con):
+    """Settings → Family accounts: someone a member wouldn't see shown to them, that taken back, and the account
+    deleted, which signs them out everywhere."""
+    walt = people.person_id(con, "Walt Baker")
+    con.commit()
+    admin = TestClient(setup["app"], client=LAN, follow_redirects=False)
+    admin.cookies.set(accounts.COOKIE, accounts.new_session(con, setup["admin"], 30))
+    katherine = TestClient(setup["app"], client=LAN, follow_redirects=False)
+    katherine.cookies.set(accounts.COOKIE, accounts.new_session(con, setup["member"], 30))
+    account = f"/api/accounts/{setup['member']}"
+    assert katherine.get(f"/person/{walt}").status_code == 404
+    rule = {"name": "Walt Baker", "show": True, "branch": False}
+    assert katherine.post(f"{account}/rules", json=rule, headers=APP).status_code == 404  # only admins make them
+    assert admin.post(f"{account}/rules", json=rule, headers=APP).status_code == 200
+    assert katherine.get(f"/person/{walt}").status_code == 200
+    assert admin.post(f"{account}/rules/remove", json={"person_id": walt}, headers=APP).status_code == 200
+    assert katherine.get(f"/person/{walt}").status_code == 404
+    assert katherine.get("/people").status_code == 200
+    assert katherine.post(f"{account}/delete", headers=APP).status_code == 404
+    assert admin.post(f"{account}/delete", headers=APP).status_code == 200
+    assert accounts.get(con, setup["member"]) is None and katherine.get("/people").status_code != 200
+    assert admin.get("/people").status_code == 200
+
+
 def test_the_profile_menu(setup, con):
     """The round button in the top bar says who is signed in; the links fold into the ☰ menu on small screens."""
     c = TestClient(setup["app"], client=LAN, follow_redirects=False)
@@ -272,6 +298,23 @@ def test_the_profile_menu(setup, con):
     assert 'aria-controls="menu"' not in signed_out and 'class="avatar"' not in signed_out
 
 
+def test_back_after_signing_out_asks_the_site_again(setup, con):
+    """Browsers keep the last pages in memory for Back. app.js asks for one again when this browser has been signed
+    out since; what it goes by: the sign-in page (which marks the time), the button of pages seen signed in, and an
+    answer that says nobody is signed in any more."""
+    script = (Path(webapp.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    back = script[script.index('addEventListener("pageshow", (e) => {'):][:700]
+    assert "e.persisted" in back and "performance.timeOrigin" in back and "location.reload()" in back
+    assert 'document.querySelector("main .signin")) markSignedOut()' in script
+    c = TestClient(setup["app"], client=LAN, follow_redirects=False)
+    assert re.search(r'<main[^>]*>\s*<div class="signin">', c.get("/signin").text)
+    assert c.get("/api/albums/names").status_code == 401 and 'fetch("/api/albums/names")' in back
+    c.cookies.set(accounts.COOKIE, accounts.new_session(con, setup["member"], 30))
+    page = c.get("/people").text
+    assert 'data-api="/auth/signout"' in page and "[data-api^=\"/auth/signout\"]" in script and "signin" not in page
+    assert c.get("/api/albums/names").status_code == 200
+
+
 def test_guessing_codes_from_many_addresses(setup, con):
     """Each address gets a few tries, and one email gets a few more from every address together."""
     accounts.set_local_secret(con, setup["admin"])
@@ -281,9 +324,10 @@ def test_guessing_codes_from_many_addresses(setup, con):
     assert answers[:10] == [400] * 10 and set(answers[10:]) == {429}
 
 
-def test_what_is_typed_never_starts_a_line_of_the_log(setup, con, capsys):
+def test_what_is_typed_never_starts_a_line_of_the_log(setup, con, capsys, monkeypatch):
     """The container's log has one line per thing that happened: a line break typed into the email can't add one
     that looks like the app's own."""
+    monkeypatch.setattr(site_module, "SLOW_PAGE", 60)  # a busy machine's "slow:" is a line of its own
     forged = "x@example.com\n2026-11-11 10:00:00  daniel.miller@example.com signed in\r\x1b[2K"
     home = TestClient(setup["app"], client=LAN)
     home.post("/auth/local", json={"email": forged, "code": "000000", "next": "/"}, headers=APP)

@@ -116,13 +116,16 @@
    photos that aren't theirs to remove, which they suggest for removal instead (routes/removal.py). Ticks are kept in
    this tab for the list (app.js), as more of it loads and on its other pages; everything: the ids of the whole list,
    which Select all ticks (a list loaded in pieces), else Select all ticks those on the page. album: an album of the
-   viewer's whose page this is, which the ticked photos can be taken out of. #}
+   viewer's whose page this is, which the ticked photos can be taken out of. On a phone the bar is a line or two, for
+   the photos to have the screen, and "Do something with them" opens the rest over it (app.js bulkTools). #}
 {% macro bulk_bar(tag=none, remove=_("Move the ticked photos' files to the Removed folder; an admin can put them back from there"), models=false, everything=none, suggest=false, album=none) %}
 <div class="select-bar bulk">
   <button type="button" data-select="all" data-key="a" data-key-label="{{ _('Select all') }}">{% trans %}Select all{% endtrans %}{% if everything %} {{ everything|length|number }}{% endif %}</button>
   <button type="button" data-select="none" data-key="n" data-key-label="{{ _('Clear the ticks') }}" title="{{ _('Untick every photo, also those ticked further down or on other pages') }}">{% trans %}Clear{% endtrans %}</button>
   <span class="ticked-count hint inline" data-ticked aria-live="polite"></span>
   {%- if everything %}<script type="application/json" data-everything>{{ everything|tojson }}</script>{% endif %}
+  <button type="button" class="primary bulk-more" data-bulk-more aria-expanded="false" aria-controls="bulk-tools">{% trans %}Do something with them{% endtrans %}</button>
+  <div class="bulk-tools" id="bulk-tools">
   <span class="bulk-field">
     <input name="add_tag" list="tag-names" maxlength="40" placeholder="{{ _('a tag') }}" aria-label="{{ _('Tag to give them') }}" data-suggest="/api/tags/names" data-enter="#bulk-tag" data-key="t" data-key-label="{{ _('Tag the ticked photos') }}">
     <datalist id="tag-names"></datalist>
@@ -157,6 +160,7 @@
   {#- places.py: the ticked photos go to the map, where one place is saved for all of them #}
   <button type="button" data-place-ticked data-label="{{ _('Put {n} on the map') }}" disabled title="{{ _('Say where the ticked photos were taken: one place for all of them, on the map') }}">{% trans %}Put 0 on the map{% endtrans %}</button>
   <button type="button" data-download data-most="{{ zip_most }}" title="{{ _("The ticked photos' originals, as a zip") }}">{% trans %}Download{% endtrans %}</button>
+  </div>
 </div>
 {% endmacro %}
 
@@ -239,7 +243,7 @@
   {%- for d in disks %}
   <a class="storage-meter{% if d.low %} low{% endif %}" href="/status#storage" title="{% if d.low %}{{ _('Running low on space.') }} {% endif %}{{ _('%(free)s free. See what takes the room on the Status page', free=d.free|size) }}">
     <span class="label">{% if disks|length > 1 %}{{ storage_name(d) }}{% else %}{% trans %}Storage{% endtrans %}{% endif %}</span>
-    <span class="meter" role="progressbar" aria-valuenow="{{ (d.share * 100)|round|int }}" aria-valuemin="0" aria-valuemax="100"><i style="width: {{ (d.share * 100)|round(1) }}%"></i></span>
+    <span class="meter" role="progressbar" aria-label="{{ storage_name(d) if disks|length > 1 else _('Storage') }}" aria-valuenow="{{ (d.share * 100)|round|int }}" aria-valuemin="0" aria-valuemax="100"><i style="width: {{ (d.share * 100)|round(1) }}%"></i></span>
     <span class="hint">{% trans used=d.used|size, total=d.total|size %}{{ used }} of {{ total }} used{% endtrans %}</span>
   </a>
   {%- endfor %}

@@ -3,6 +3,7 @@ transcribe until they are there. It also hears Home Assistant's voice commands, 
 import asyncio
 import hashlib
 import json
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -240,6 +241,41 @@ def test_a_command_goes_to_whisper_whole(ready):
     assert len(ready.asked) == 1
 
 
+def test_a_tape_nobody_waits_for_any_more_is_left(ready, capsys):
+    """Whoever sent it hung up (it waited as long as it would): the rest isn't transcribed, for nobody, while the next
+    video waits for its turn."""
+    from whisper_service import app
+    ready._find_speech = lambda pcm: [(n * 10.0, n * 10.0 + 5) for n in range(20)]
+    hung_up, answers = threading.Event(), []
+    region = ready._transcribe_region
+
+    def slow(*args):
+        if len(ready.asked) == 2:
+            hung_up.set()
+            time.sleep(0.5)  # time for the service to hear of it
+        return region(*args)
+
+    ready._transcribe_region = slow
+    site = app.create_app(ready)
+    body = [{"type": "http.request", "body": engine.wav_file(bytes(32000 * 200)), "more_body": False}]
+
+    async def receive():
+        if body:
+            return body.pop()
+        while not hung_up.is_set():
+            await asyncio.sleep(0.01)
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        answers.append(message)
+
+    asyncio.run(site({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+                      "path": "/transcribe", "raw_path": b"/transcribe", "query_string": b"language=en",
+                      "root_path": "", "scheme": "http", "headers": [], "client": ("127.0.0.1", 1),
+                      "server": ("127.0.0.1", 9300)}, receive, send))
+    assert len(ready.asked) == 3 and "hung up" in capsys.readouterr().out and not ready.lock.locked()
+
+
 def test_an_english_only_model_hears_english(ready):
     ready.english_only = True
     ready.transcribe_command(b"\0\0" * 24000, "auto")
@@ -261,3 +297,226 @@ def test_a_command_needs_the_models(service):
     with pytest.raises(engine.EngineError) as e:
         service.transcribe_command(b"\0\0" * 24000, "en")
     assert e.value.status == 503 and "missing" in str(e.value)
+
+
+# Where whisper-server runs, and for how long
+
+class Running:
+    """In place of whisper-server's process: running until it is terminated."""
+    code = None
+
+    def poll(self):
+        return self.code
+
+    def terminate(self):
+        self.code = 0
+
+    def wait(self, timeout=None):
+        return self.code
+
+
+CARD = engine.Card("GPU-aaaa", "Example 12 GB", 300)  # free: far under the 1600 MB that auto wants
+
+
+def make(tmp_path, monkeypatch, **settings):
+    monkeypatch.setattr(engine, "HOME", tmp_path)
+    monkeypatch.setattr(engine, "gpu_card", lambda which="": CARD)
+    return engine.Engine(engine.Settings(bin_dir=tmp_path / "bin", **settings))
+
+
+def test_device_gpu_takes_the_gpu_however_full_it_is(tmp_path, monkeypatch):
+    assert make(tmp_path, monkeypatch)._pick_device() == ("cpu", CARD)
+    assert make(tmp_path, monkeypatch, device="gpu")._pick_device() == ("gpu", CARD)
+
+
+def two_cards(monkeypatch):
+    """nvidia-smi on a machine with two cards, the second with room."""
+    cards = {"0": "GPU-aaaa, Example 12 GB, 12000, 12282", "1": "GPU-bbbb, Example 16 GB, 1000, 16311"}
+
+    def run(args, **kw):
+        which = args[args.index("-i") + 1] if "-i" in args else None
+        lines = [line for n, line in cards.items() if which in (None, n, line.split(",")[0])]
+        return subprocess.CompletedProcess(args, 0, stdout="\n".join(lines) or "No devices were found")
+
+    monkeypatch.setattr(engine.subprocess, "run", run)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+
+
+def stand_in(tmp_path, monkeypatch, answer=lambda request: httpx.Response(200), says="", **settings):
+    """The service with whisper-server replaced: `answer` takes what it is asked and `says` goes in its log. Returns the
+    service and, for each whisper-server started, the CUDA_VISIBLE_DEVICES it was given (None: left as it was)."""
+    started = []
+
+    class Started(Running):
+        def __init__(self, args, env=None, stdout=None, **kw):
+            started.append((env or {}).get("CUDA_VISIBLE_DEVICES"))
+            stdout.write(says)
+            stdout.flush()
+
+    monkeypatch.setattr(engine, "HOME", tmp_path)
+    monkeypatch.setattr(engine.subprocess, "Popen", Started)
+    monkeypatch.setattr(engine, "kill_on_close_job", lambda: None)
+    service = engine.Engine(engine.Settings(bin_dir=tmp_path / "bin", **settings))
+    service.http = httpx.Client(transport=httpx.MockTransport(answer))
+    return service, started
+
+
+def test_the_card_asked_for_is_the_one_measured_and_used(tmp_path, monkeypatch):
+    two_cards(monkeypatch)
+    for which in ("1", "GPU-bbbb"):  # auto: the first card is full, the one asked for isn't
+        service, started = stand_in(tmp_path, monkeypatch, gpu=which)
+        service._ensure_running()
+        assert service.device == "gpu" and started == ["GPU-bbbb"]  # by UUID: CUDA may number them otherwise
+        service._stop("done")
+
+
+def test_with_no_card_asked_for_the_one_with_the_most_room_is_used(tmp_path, monkeypatch):
+    """The one measured is the one whisper-server is given, and a full first card doesn't leave it to the processor."""
+    two_cards(monkeypatch)
+    service, started = stand_in(tmp_path, monkeypatch)
+    service._ensure_running()
+    assert service.device == "gpu" and started == ["GPU-bbbb"]
+    service._stop("done")
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-aaaa")  # set by hand: that card, which is full
+    service, started = stand_in(tmp_path, monkeypatch)
+    service._ensure_running()
+    assert service.device == "cpu" and started == ["-1"]
+    service._stop("done")
+    service, started = stand_in(tmp_path, monkeypatch, device="gpu")
+    service._ensure_running()
+    assert service.device == "gpu" and started == [None]  # and never another in its place
+
+
+def test_whisper_that_finds_no_gpu_says_it_is_on_the_processor(tmp_path, monkeypatch, capsys):
+    """A processor-only build, or a graphics driver that isn't working: whisper-server starts all the same."""
+    monkeypatch.setattr(engine, "gpu_card", lambda which="": None)
+    service, started = stand_in(tmp_path, monkeypatch, device="gpu",
+                                says="whisper_backend_init_gpu: device 0: CPU (type: 0)\n"
+                                     "whisper_backend_init_gpu: no GPU found\n")
+    assert service.health()["device"] == "cpu"  # nothing has shown there to be one
+    service._ensure_running()
+    assert service.health()["device"] == "cpu" and "found no GPU" in capsys.readouterr().out
+    service._ensure_running()
+    assert len(started) == 1  # not started again at every request, only to find none again
+    service.no_gpu_until = time.monotonic()  # some time later the driver may be working
+    service._ensure_running()
+    assert len(started) == 2
+
+
+def test_another_makers_card_is_used_with_device_gpu(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "gpu_card", lambda which="": None)  # nvidia-smi knows nothing of it
+    service, _ = stand_in(tmp_path, monkeypatch, device="gpu", says="whisper_backend_init_gpu: using Vulkan0 backend\n")
+    service._ensure_running()
+    assert service.health()["device"] == "gpu"
+    service._stop("idle")
+    assert service.health()["device"] == "gpu"
+
+
+def test_whisper_that_only_answers_with_errors_is_started_afresh(tmp_path, monkeypatch):
+    """After the graphics driver was reset, say. With idle_minutes 0 nothing else would ever stop it."""
+    bad = 1
+    waited = []
+
+    def answer(request):
+        if request.url.path == "/health":
+            return httpx.Response(200)
+        waited.append(request.extensions["timeout"]["read"])
+        if len(started) <= bad:
+            return httpx.Response(500, json={"error": "failed to process audio"})
+        return httpx.Response(200, json={"language": "en", "segments": [{"start": 0, "end": 1, "text": " Turn on"}]})
+
+    two_cards(monkeypatch)
+    service, started = stand_in(tmp_path, monkeypatch, answer, device="gpu", idle_minutes=0)
+    service._check_ready = lambda: None
+    assert service.transcribe_command(b"\0\0" * 24000, "en") == "Turn on" and len(started) == 2
+    assert max(waited) < 120  # one that hangs holds up the next command a minute, not an hour
+    bad = 10
+    service._stop("the next one is no better")
+    with pytest.raises(engine.EngineError) as e:
+        service.transcribe_command(b"\0\0" * 24000, "en")
+    assert e.value.status == 502 and "failed to process audio" in str(e.value) and len(started) == 4
+    assert service.proc is None and not service.lock.locked()
+
+
+def test_whisper_that_wont_stop_is_ended(service):
+    class Stuck(Running):
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            if self.code is None:
+                raise subprocess.TimeoutExpired("whisper-server", timeout)
+
+        def kill(self):
+            self.code = -9
+
+    service.proc = stuck = Stuck()
+    service._stop("it did not answer")
+    assert service.proc is None and stuck.code == -9
+
+
+def test_a_missing_card_leaves_it_to_the_cpu_not_to_another_card(tmp_path, monkeypatch, capsys):
+    two_cards(monkeypatch)
+    monkeypatch.setattr(engine, "HOME", tmp_path)
+    service = engine.Engine(engine.Settings(bin_dir=tmp_path / "bin", device="gpu", gpu="GPU-cccc"))
+    started = []
+    service._start = lambda device, card: started.append((device, card))
+    service._ensure_running()
+    assert started == [("cpu", None)] and "no NVIDIA card GPU-cccc" in capsys.readouterr().out
+
+
+def test_a_gpu_that_cant_take_it_leaves_that_request_to_the_cpu(tmp_path, monkeypatch):
+    service = make(tmp_path, monkeypatch, device="gpu")
+    started = []
+
+    def start(device, card):
+        started.append(device)
+        if device == "gpu":
+            raise engine.EngineError("whisper-server exited with code 3 while loading", 503)
+        service.proc, service.device = Running(), device
+
+    service._start = start
+    service._ensure_running()
+    assert started == ["gpu", "cpu"] and service.device == "cpu"
+    service._ensure_running()  # the next request tries the GPU again
+    assert started == ["gpu", "cpu", "gpu", "cpu"]
+
+
+def test_idle_minutes_0_never_stops_whisper(tmp_path, monkeypatch):
+    for minutes, stopped in ((0, False), (10, True)):
+        service = make(tmp_path, monkeypatch, idle_minutes=minutes)
+        service.proc, service.last_used = Running(), time.monotonic() - 24 * 3600  # unused for a day
+        service._stop_if_idle()
+        assert (service.proc is None) == stopped
+
+
+def test_preload_starts_whisper_with_the_service(service):
+    started = threading.Event()
+    service._ensure_running = started.set
+    service.preload()
+    assert not started.wait(0.5)  # its models are missing: the first request loads it, once they are there
+    for p in (service.server_exe, service.vad_exe, service.s.model, service.s.vad_model):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"")
+    service.preload()
+    assert started.wait(5)
+    wait_for(lambda: not service.lock.locked())
+    assert not service.lock.locked()
+
+
+def test_a_failed_preload_is_logged_not_raised(service, capsys):
+    for p in (service.server_exe, service.vad_exe, service.s.model, service.s.vad_model):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"")
+
+    def fail():
+        raise engine.EngineError("whisper-server did not finish loading in 3 minutes", 503)
+
+    service._ensure_running = fail
+    service.preload()
+    out = []
+    wait_for(lambda: out.append(capsys.readouterr().out) or "could not preload" in "".join(out))
+    assert "could not preload whisper-server: whisper-server did not finish loading" in "".join(out)
+    wait_for(lambda: not service.lock.locked())
+    assert not service.lock.locked()

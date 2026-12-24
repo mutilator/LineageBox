@@ -32,16 +32,19 @@ people, and named such a spot after the nearest bigger one, a town away. A spot 
 named, and nearer to it than to any town of the list, is called by that name too (HandPlaces.label): photos of a trip
 put on the map by a click, or by their GPS, next to the one put there by name.
 """
+import bisect
 import re
 import sqlite3
 import threading
 import time
+import urllib.parse
+import zlib
 from collections import defaultdict
 from datetime import datetime
 
 import httpx
 
-from lineagebox import __version__, activity, errors, events, settings, towns
+from lineagebox import __version__, activity, errors, events, retry, settings, towns
 from lineagebox.catalog import NOT_PAPER, ORIGIN, VISIBLE
 from lineagebox.config import Config
 
@@ -100,29 +103,61 @@ def look_up(query: str, cfg: Config, http: httpx.Client | None = None,
 
 REFUSED_WAIT = 24 * 3600  # after OpenStreetMap refuses (403, 429), unless it says how long in Retry-After
 WAIT_KEY = "places_wait_until"  # settings: unix time before which no lookups are made
+AWAY = 3  # names failing one after another before it is taken to be OpenStreetMap that fails, not the names
 
 
 def find_new(con: sqlite3.Connection, cfg: Config, stop=None, limit: int = PER_PASS) -> int:
     """Look up place names not looked up yet, WORKER_GAP seconds apart. Returns how many were found on the map. When
     OpenStreetMap can't be reached or refuses, the rest wait for the next pass, and the Status page says why; after a
-    refusal (the usage policy's rate limit, or a block) nothing is asked for a day."""
-    if time.time() < (settings.get(con, WAIT_KEY) or 0):
+    refusal (the usage policy's rate limit, or a block) nothing is asked for a day. A name it gives an error or no
+    answer for (a search that takes too long each time), or that can't be asked for at all (a note thousands of
+    characters long), is tried again later (retry.py), and the names after it go on."""
+    if _paused(con):
         return 0
-    found = 0
+    found = failed = 0
+    waiting = {r[0] for r in con.execute("SELECT item_id FROM retry WHERE stage = 'places' AND next_at > ?",
+                                         (int(time.time()),))}
+    names = [n for n in names_to_find(con) if _number(n) not in waiting]
+    if not names:  # nothing to ask: what failed is on the Status page by its own line, until it is tried again
+        settings.set_problem(con, "places", None)
     http = httpx.Client(timeout=20)
-    for name in names_to_find(con)[:limit]:
+    for name in names[:limit]:
         if stop is not None and stop():
             break
         try:
             hit = look_up(name, cfg, http, gap=WORKER_GAP)
-        except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
-            activity.note_problem(con, "places", f"{_why(con, e)}. Place names wait to be put on the map.")
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError) as e:
+            why, unasked = _why(con, e), isinstance(e, httpx.InvalidURL)
+            failed += not unasked
+            if not _nobody_answers(e):
+                short = name if len(name) <= 60 else name[:60] + "…"
+                retry.later(con, "places", _number(name), f"{why} (for “{short}”)")
+                if unasked or failed < AWAY:
+                    continue
+            activity.note_problem(con, "places", f"{why}. Place names wait to be put on the map.")
             break
+        failed = 0
         _store(con, name, hit, "osm")
+        retry.done(con, "places", [_number(name)])
         con.commit()
         activity.note_problem(con, "places", None)
         found += hit is not None
     return found
+
+
+def _number(name: str) -> int:
+    """A place name's number in the retry table, whose items have one: names have no row of their own until found."""
+    return zlib.crc32(name.encode())
+
+
+def _nobody_answers(e: Exception) -> bool:
+    """Whether a lookup failed whatever was asked: OpenStreetMap can't be reached, or refuses this install."""
+    return (isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
+            or isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403, 429))
+
+
+def _paused(con: sqlite3.Connection) -> bool:
+    return time.time() < (settings.get(con, WAIT_KEY) or 0)
 
 
 def _why(con: sqlite3.Connection, e: Exception) -> str:
@@ -138,6 +173,8 @@ def _why(con: sqlite3.Connection, e: Exception) -> str:
         return f"OpenStreetMap answered {e.response.status_code}"
     if isinstance(e, httpx.HTTPError):
         return f"OpenStreetMap could not be reached ({type(e).__name__})"
+    if isinstance(e, httpx.InvalidURL):
+        return "The name is too long to ask OpenStreetMap for"
     return "OpenStreetMap's answer could not be read"
 
 
@@ -146,9 +183,11 @@ _ONE = (r"([-+\u2212]?)\s*(\d{1,3}(?:\.\d+)?)\s*(°|º|deg\b)?\s*"
         r"(?:(\d{1,2}(?:\.\d+)?)\s*['\u2032\u2019]\s*)?(?:(\d{1,2}(?:\.\d+)?)\s*(?:\"|\u2033|\u201d|'')\s*)?([NSEW])?")
 _COORDINATES = re.compile(rf"\s*{_ONE}\s*(?:[,;/]\s*|\s+){_ONE}\s*", re.I)
 _NUMBER = r"(-?\d{1,3}(?:\.\d+)?)"
-_MAP_LINKS = (  # the spot in a map's link, the place's own pin before the middle of the view
+_MAP_LINKS = (  # the spot in a map's link (spot_in undoes its %2C and +), the place's own pin before the view's middle
     re.compile(rf"!3d{_NUMBER}!4d{_NUMBER}"),                                       # Google Maps: the place's pin
-    re.compile(rf"[?&](?:q|query|ll|sll|center|daddr|destination)={_NUMBER}(?:,|%2C)(?:\+|%20)?{_NUMBER}", re.I),
+    re.compile(rf"/maps/(?:search|place)/{_NUMBER}, ?{_NUMBER}(?=[/?&]|$)", re.I),  # Google Maps: coordinates looked up
+    re.compile(rf"[?&]coordinate={_NUMBER}, ?{_NUMBER}", re.I),                     # Apple Maps: the place's pin
+    re.compile(rf"[?&](?:q|query|ll|sll|center|daddr|destination)={_NUMBER}, ?{_NUMBER}", re.I),
     re.compile(rf"[?&]mlat={_NUMBER}&mlon={_NUMBER}"),                              # OpenStreetMap's marker
     re.compile(rf"[?&]cp={_NUMBER}~{_NUMBER}"),                                     # Bing Maps
     re.compile(rf"@{_NUMBER},{_NUMBER}"),                                           # Google Maps: the view's middle
@@ -158,10 +197,13 @@ _MAP_LINKS = (  # the spot in a map's link, the place's own pin before the middl
 def spot_in(text: str) -> tuple[float, float] | None:
     """The spot of coordinates typed in, or of a map's link pasted in (Google Maps, OpenStreetMap, Apple Maps, Bing),
     as (latitude, longitude): None when the text is neither. Worked out here: nothing is asked online."""
-    text = text.strip()
+    # one blank at most between the parts: _COORDINATES tries every way to share out a run of them, and a hundred
+    # blanks after a number kept the whole site waiting
+    text = " ".join(text.split())
     if re.search(r"https?://|maps\.|openstreetmap\.|google\.", text, re.I):
-        for link in _MAP_LINKS:
-            if m := link.search(text):
+        link = urllib.parse.unquote_plus(text)
+        for spot in _MAP_LINKS:
+            if m := spot.search(link):
                 lat, lon = float(m[1]), float(m[2])
                 return (lat, lon) if -90 <= lat <= 90 and -180 <= lon <= 180 else None
         return None
@@ -209,7 +251,7 @@ def find_address(con: sqlite3.Connection, cfg: Config, text: str, http: httpx.Cl
     key = text.casefold()
     if key in _addresses:
         return _addresses[key]
-    if time.time() < (settings.get(con, WAIT_KEY) or 0):
+    if _paused(con):
         raise Problem("OpenStreetMap asked for a pause in lookups. Meanwhile, type the coordinates or click the map.")
     http = http or httpx.Client(timeout=20)
     try:
@@ -274,15 +316,22 @@ def _called(found: dict) -> str:
 
 def fix(con: sqlite3.Connection, cfg: Config, name: str, query: str = "") -> bool:
     """A place in the wrong spot: look it up again as `query` ("Grand Canyon Village, Arizona"), or with no query take
-    it off the map. True if it is on the map afterwards."""
+    it off the map. True if it is on the map afterwards. A lookup keeps to the settings and to a pause OpenStreetMap
+    asked for, as every other."""
     if not con.execute("SELECT 1 FROM place WHERE name = ?", (name,)).fetchone():
         raise Problem("No such place.")
     hit = None
     if query.strip():
+        if not (cfg.places_lookup or cfg.places_search):
+            raise Problem("Looking places up is turned off in Settings → Map. Its folder can be put on the map by "
+                          "hand, from the folder's page.")
+        if _paused(con):
+            raise Problem("OpenStreetMap asked for a pause in lookups. Try again later, or put its folder on the map by "
+                          "hand, from the folder's page.")
         try:
             hit = look_up(query.strip(), cfg)
-        except httpx.HTTPError as e:
-            raise Problem(f"OpenStreetMap did not answer ({type(e).__name__}).") from None
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+            raise Problem(f"{_why(con, e)}.") from None
         if hit is None:
             raise Problem(f"OpenStreetMap doesn't know {query.strip()!r}.")
     _store(con, name, hit, "user")
@@ -348,19 +397,28 @@ def map_data(con: sqlite3.Connection, year: int | None = None, *, first: int | N
         return names[(lat, lon)]
     coords = {r["name"]: (r["lat"], r["lon"]) for r in con.execute("SELECT * FROM place WHERE lat IS NOT NULL")}
     confirmed = {r[0] for r in con.execute("SELECT name FROM place WHERE lat IS NOT NULL AND confirmed_at IS NOT NULL")}
+    # a group of near-duplicates counts once, as the photo that stands for it (one_each): it is where someone put
+    # another of them, or where another's GPS says, when it has no such place of its own. The circle then shows the
+    # one that has it. Read on the viewer's connection, so only from copies they see.
+    others = {"hand": {}, "gps": {}}
+    for r in con.execute(f"""SELECT i.id, i.sha256, i.gps_lat, i.gps_lon, i.dup_group_id FROM image i
+                             WHERE i.dup_group_id != i.id AND {VISIBLE} AND {NOT_PAPER}
+                             AND (i.gps_lat IS NOT NULL OR i.id IN (SELECT image_id FROM image_place)) ORDER BY i.id"""):
+        others["hand" if r["id"] in hand.photos else "gps"].setdefault(r["dup_group_id"], r)
     unplaced = 0
     for r in con.execute(f"""SELECT i.id, i.sha256, i.gps_lat, i.gps_lon, min(f.folder_id) AS folder_id,
                                     min({ORIGIN}) AS origin FROM image i
                              JOIN file f ON f.image_id = i.id AND NOT f.missing
                              WHERE {VISIBLE} AND {NOT_PAPER} AND {one_each} {in_year} GROUP BY i.id ORDER BY i.taken_at DESC""", args):
-        if (own := hand.photos.get(r["id"])) is not None:
+        if (one := r if r["id"] in hand.photos else others["hand"].get(r["id"])) is not None:
+            own = hand.photos[one["id"]]
             lat, lon = round(own[0], 4), round(own[1], 4)  # each spot someone picked: about 10 m
-            add(("placed", lat, lon), hand.called.get(r["id"]) or town(round(own[0], 2), round(own[1], 2),
-                                                                      "Placed by hand"), lat, lon, r)
+            add(("placed", lat, lon), hand.called.get(one["id"]) or town(round(own[0], 2), round(own[1], 2),
+                                                                        "Placed by hand"), lat, lon, one)
             continue
-        if r["gps_lat"] is not None:
-            lat, lon = round(r["gps_lat"], 2), round(r["gps_lon"], 2)  # about a kilometer
-            add(("gps", lat, lon), town(lat, lon, "Taken here (GPS)"), lat, lon, r)
+        if (one := r if r["gps_lat"] is not None else others["gps"].get(r["id"])) is not None:
+            lat, lon = round(one["gps_lat"], 2), round(one["gps_lon"], 2)  # about a kilometer
+            add(("gps", lat, lon), town(lat, lon, "Taken here (GPS)"), lat, lon, one)
             continue
         hit = hand.nearest(r["origin"], r["folder_id"], coords)
         if hit is None:
@@ -411,11 +469,13 @@ class HandPlaces:
         self._named = None
         self._near: dict[tuple[int, bool], tuple | None] = {}
         self._labels: dict[tuple, str | None] = {}
-        # each place someone named, once: a trip's photos are mostly put at a few
-        self._spots = list(dict.fromkeys(
+        # each place someone named, once: a trip's photos are mostly put at a few. From south to north, so that label
+        # looks at the few near a spot, not at every place ever named
+        self._spots = sorted(dict.fromkeys(
             [(round(lat, 4), round(lon, 4), name) for i, name in self.called.items() for lat, lon in [self.photos[i]]]
             + [(round(lat, 4), round(lon, 4), name) for f, name in self.folder_called.items()
-               for lat, lon in [self.folders[f]]]))
+               for lat, lon in [self.folders[f]]]), key=lambda s: s[0])
+        self._spot_lats = [s[0] for s in self._spots]
 
     def label(self, lat: float, lon: float, short: bool = False) -> str | None:
         """Where a spot is, in words: the name of the nearest place someone put on the map by name, within NAMED_KM and
@@ -424,7 +484,9 @@ class HandPlaces:
         key = (round(lat, 4), round(lon, 4), short)
         if key not in self._labels:
             named, km = None, NAMED_KM
-            for there_lat, there_lon, name in self._spots:
+            near = NAMED_KM / 111  # degrees of latitude: over 111 km each, everywhere
+            for there_lat, there_lon, name in self._spots[bisect.bisect_left(self._spot_lats, lat - near):
+                                                          bisect.bisect_right(self._spot_lats, lat + near)]:
                 if (far := towns.km_between(lat, lon, there_lat, there_lon)) <= km:
                     named, km = name, far
             town = towns.nearest(lat, lon) if named else None

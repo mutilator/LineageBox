@@ -1,8 +1,12 @@
 """Reorganizing the photo folders into year and month folders (reorganize.py): where each file goes, what goes with it,
 what the catalog keeps (nothing read again, the old folders' meaning), putting it back, and the scan meanwhile."""
+import dataclasses
 import os
+import shutil
 import time
 from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -95,6 +99,41 @@ def test_folders_by_kind(lib, cfg, library):
     reorganize.start(con, cfg, by_type=False, account_id=None)
     assert paths(con, blue) == [rel("2016", "2016-08", "IMG_20160811_182239.jpg")]
     assert not (library / "Photos").exists()
+
+
+def test_a_folder_there_in_small_letters_is_the_one_used(lib, cfg, library):
+    """On a disk that ignores case, Photos is the photos folder already there. The catalog has the moved files by the
+    name the scan finds them by: nothing looks new, what their old folder said still goes, and they can go back."""
+    if not (library / "PORTRAITS").is_dir():
+        pytest.skip("this disk tells upper from lower case")
+    con = lib
+    write_jpeg(library / "photos" / "Lake" / "IMG_1.jpg", color="purple", taken="2012:06:03 10:00:00")
+    write_jpeg(library / "photos" / "2012" / "2012-06" / "IMG_2.jpg", color="navy", taken="2012:06:04 10:00:00")
+    (library / "other files").mkdir()
+    (library / "other files" / "list.txt").write_text("kept as it is")
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    lake, there = (image_of(con, rel("photos", *p)) for p in (("Lake", "IMG_1.jpg"), ("2012", "2012-06", "IMG_2.jpg")))
+    folder = con.execute("SELECT id FROM folder WHERE path = ?", (rel("photos", "Lake"),)).fetchone()[0]
+    folders.set_meaning(con, folder, place="Crater Lake", event="", people="", when="")
+    con.commit()
+    before = files_on_disk(library)
+    reorganize.start(con, cfg, by_type=True, account_id=None)
+    assert paths(con, lake) == [rel("photos", "2012", "2012-06", "IMG_1.jpg")]
+    assert paths(con, there) == [rel("photos", "2012", "2012-06", "IMG_2.jpg")]  # where it belongs already
+    assert rel("other files", "list.txt") in files_on_disk(library)
+    s = scan(con, cfg)
+    assert (s.new, s.changed, s.missing) == (0, 0, 0) and folders.FolderIndex(con).context(lake).places
+    assert reorganize.plan(con, cfg, by_type=True).moves == []  # and once more, nothing to move
+    # one recorded by the other spelling, and listed anew by the scan since, goes back too
+    con.execute("UPDATE reorganize_move SET new_path = replace(new_path, '/photos/', '/Photos/')")
+    con.execute("UPDATE file SET path = replace(path, '/photos/', '/Photos/')")
+    con.commit()
+    assert scan(con, cfg).new > 0
+    ingest(con, cfg, show_progress=False)
+    reorganize.undo(con, cfg)
+    assert reorganize.latest(con)["problems"] is None and files_on_disk(library) == before
+    assert paths(con, lake) == [rel("photos", "Lake", "IMG_1.jpg")]
 
 
 def test_what_belongs_to_a_photo_goes_with_it(lib, cfg, library):
@@ -220,6 +259,69 @@ def test_a_file_moved_since_stays_where_it_is(lib, cfg, library):
     assert "moved or removed since" in reorganize.latest(con)["problems"]
 
 
+def test_when_nothing_could_go_back_it_can_be_tried_again(lib, cfg, library):
+    """Every file it moved is somewhere else just now (its year folders renamed, say): putting back isn't done, so
+    once they are where they were it can be done after all."""
+    con = lib
+    before = files_on_disk(library)
+    reorganize.start(con, cfg, by_type=True, account_id=None)
+    moved = {folder: folder.with_name(folder.name + " aside") for folder in (library / "Photos", library / "Other files")}
+    for folder, aside in moved.items():
+        folder.rename(aside)
+    con.execute("UPDATE file SET missing = 1")
+    con.commit()
+    reorganize.undo(con, cfg)
+    run = reorganize.latest(con)
+    assert run["state"] == "stopped" and run["moved"] == 0 and "moved or removed since" in run["problems"]
+    for folder, aside in moved.items():
+        aside.rename(folder)
+    con.execute("UPDATE file SET missing = 0")
+    con.commit()
+    reorganize.undo(con, cfg)
+    assert reorganize.latest(con)["state"] == "undone" and files_on_disk(library) == before
+
+
+def test_one_stopped_half_way_goes_back(lib, cfg, library, monkeypatch):
+    """The Stop button: the files moved by then are recorded, the others stay where they are, and all of it can be put
+    back, also when that is stopped half way and started again."""
+    con = lib
+    before = files_on_disk(library)
+    real, left = cleanup.move_file, []
+
+    def move(src, dst, like):
+        real(src, dst, like=like)
+        left.pop()
+        if not left:
+            reorganize.stop()
+
+    monkeypatch.setattr(cleanup, "move_file", move)
+    left[:] = [1] * 2
+    reorganize.start(con, cfg, by_type=False, account_id=None, remove_empty=True, remove_junk=True)
+    run = reorganize.latest(con)
+    assert run["state"] == "stopped" and run["moved"] == 2 and run["planned"] == 6
+    assert reorganize.undoable(con)["moves"] == 2
+    s = scan(con, cfg)
+    assert (s.new, s.changed, s.missing) == (0, 0, 0)  # the catalog has each file where it is
+    left[:] = [1]
+    reorganize.undo(con, cfg)
+    assert reorganize.latest(con)["state"] == "stopped" and files_on_disk(library) != before
+    left[:] = [1] * 2
+    reorganize.undo(con, cfg)
+    assert reorganize.latest(con)["state"] == "undone" and files_on_disk(library) == before
+
+
+def test_putting_back_the_second_of_two(lib, cfg, library):
+    """Undoing the later of two reorganizations leaves the photos as the first did, with the folder they came from."""
+    con = lib
+    row = con.execute("SELECT id, folder_id FROM file WHERE path = ?", (BLUE,)).fetchone()
+    reorganize.start(con, cfg, by_type=False, account_id=None)
+    after_first = files_on_disk(library)
+    reorganize.start(con, cfg, by_type=True, account_id=None)
+    reorganize.undo(con, cfg)
+    assert files_on_disk(library) == after_first
+    assert con.execute("SELECT from_folder_id FROM file WHERE id = ?", (row["id"],)).fetchone()[0] == row["folder_id"]
+
+
 def test_putting_back_that_stopped_at_once_can_be_tried_again(lib, cfg, library, monkeypatch):
     """Putting back that stopped before a single file went back (the disk away just then) is still to be done: the
     same reorganization stays the one to put back, with the files it moved."""
@@ -257,6 +359,48 @@ def test_files_moved_but_not_written_down_go_back(lib, cfg, library):
     reorganize.undo(con, cfg)
     assert files_on_disk(library) == before_disk and paths(con, blue) == [BLUE]
     assert reorganize.latest(con)["problems"] is None
+
+
+def test_a_photo_that_cant_be_moved_keeps_its_own_files(lib, cfg, library, monkeypatch):
+    """Its file is in use: it stays, with its sidecar beside it, and the page says why."""
+    con, photo = lib, library.parent / BLUE
+    photo.with_name(photo.name + ".xmp").write_text("x")
+    real = cleanup.move_file
+
+    def move(src, dst, like):
+        if src == photo:
+            raise PermissionError(13, "in use")
+        real(src, dst, like=like)
+
+    monkeypatch.setattr(cleanup, "move_file", move)
+    reorganize.start(con, cfg, by_type=False, account_id=None)
+    assert photo.is_file() and photo.with_name(photo.name + ".xmp").is_file()
+    problems = reorganize.latest(con)["problems"]
+    assert "in use" in problems and "the photo it goes with stayed" in problems
+
+
+@pytest.mark.parametrize("meanwhile", ["removed", "its new path taken"])
+def test_what_changes_after_the_plan_stays(lib, cfg, library, monkeypatch, meanwhile):
+    """Between working out where everything goes and moving it, a photo was removed on another page, or the catalog got
+    another file at its new path: that photo stays where it is, and the rest goes on."""
+    con, plan = lib, reorganize.plan
+
+    def then(*args, **kwargs):
+        p = plan(*args, **kwargs)
+        if meanwhile == "removed":
+            con.execute("UPDATE file SET missing = 1 WHERE path = ?", (BLUE,))
+        else:
+            con.execute("""INSERT INTO file(path, folder_id, size, mtime, missing, last_seen)
+                           SELECT ?, folder_id, 1, 1, 1, last_seen FROM file WHERE path = ?""",
+                        (rel("2016", "2016-08", "IMG_20160811_182239.jpg"), BLUE))
+        con.commit()
+        return p
+
+    monkeypatch.setattr(reorganize, "plan", then)
+    reorganize.start(con, cfg, by_type=False, account_id=None)
+    run = reorganize.latest(con)
+    assert run["state"] == "done" and (library.parent / BLUE).is_file()
+    assert run["moved"] == 5 and run["problems"].count(BLUE) == 1
 
 
 def test_a_long_look_through_the_folders_gives_signs_of_life(lib, cfg, library, monkeypatch):
@@ -392,6 +536,50 @@ def test_empty_folders_and_junk(lib, cfg, library):
     assert reorganize.undoable(con)["id"] == run["id"]
     reorganize.undo(con, cfg)
     assert paths(con, blue) == [BLUE] and reorganize.undoable(con) is None
+
+
+def test_what_looks_like_junk_and_isnt_stays(lib, cfg, library):
+    """A thumbnail folder with photos the worker read, and a photo of the family's with a junk file's kind of name,
+    aren't junk. A file being written now (an upload, a 720p copy) holds its folder back."""
+    con, cfg = lib, dataclasses.replace(cfg, ignore_dirs=())
+    write_jpeg(library / ".thumbnails" / "keep.jpg", color="navy", taken="2019:05:04 10:00:00")
+    write_jpeg(library / "A" / "~$mom.jpg", color="purple", taken="2019:05:05 10:00:00")
+    scan(con, cfg)
+    ingest(con, cfg, show_progress=False)
+    (library / "2016" / ".new.jpg.part").write_bytes(b"x")
+    p = reorganize.plan(con, cfg, by_type=False, remove_junk=True)
+    assert p.junk_dirs == {} and p.junk == [] and p.waiting == [rel("2016")]
+    reorganize.start(con, cfg, by_type=False, account_id=None, remove_empty=True, remove_junk=True)
+    assert (library / ".thumbnails" / "keep.jpg").is_file() and (library.parent / BLUE).is_file()
+    assert (library / "2019" / "2019-05" / "~$mom.jpg").is_file()
+
+
+def test_a_disk_mounted_inside_is_left_alone(lib, cfg, library, monkeypatch):
+    """Files can't be moved to another disk by renaming them, and one that is away looks like an empty folder."""
+    con, real = lib, os.stat
+    (library / "Owen" / "Empty").mkdir()
+
+    def stat(path, *args, **kwargs):
+        st = real(path, *args, **kwargs)
+        if not isinstance(path, int) and Path(path) == library / "Owen":
+            return SimpleNamespace(st_dev=st.st_dev + 1, st_mode=st.st_mode)
+        return st
+
+    monkeypatch.setattr(reorganize.os, "stat", stat)
+    p = reorganize.plan(con, cfg, by_type=False)
+    assert p.left == [rel("Owen")] and not any(m.old.startswith(rel("Owen")) for m in p.moves)
+    reorganize.start(con, cfg, by_type=False, account_id=None, remove_empty=True)
+    assert (library / "Owen" / "Zoo" / "DSC_0001.jpg").is_file() and (library / "Owen" / "Empty").is_dir()
+
+
+def test_an_empty_folder_the_catalog_has_files_in_stays(lib, cfg, library):
+    """A disk mounted there and away just now looks empty too."""
+    con = lib
+    shutil.rmtree(library / "Owen" / "Zoo")
+    (library / "Owen" / "Zoo").mkdir()
+    (library / "Empty").mkdir()
+    assert reorganize.take_away_empty(con, cfg) == 1
+    assert (library / "Owen" / "Zoo").is_dir() and not (library / "Empty").exists()
 
 
 def test_junk_an_earlier_run_kept_in_other_files(lib, cfg, library):

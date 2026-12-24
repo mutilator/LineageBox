@@ -7,7 +7,8 @@ of photos; each group's photos are fetched when it is opened (photos), at most P
 A group runs from one birthday to the next, as precisely as the birth date is known: from the day for a whole date,
 the month for "June 1984", the year for "1984" (the year someone turns that age; "about 11"). Photos taken before
 the birth, after the year of the death, and those with no date of their own (only a file's time) have a group each.
-Ages are worked out as events.age does, so a photo's group and the age its page shows agree.
+Ages are worked out as events.ages does, so a photo's group and the age its page shows agree: a birth known only as
+"before 1900" gives none, and with a death "after 1910" nothing is after they died.
 """
 import sqlite3
 from dataclasses import dataclass, field
@@ -34,10 +35,12 @@ class Period:
 
 @dataclass
 class Life:
-    birth: str | None              # the birth's sort date: "1984-06-12", "1984-06", "1984"
-    death: str | None
+    birth: str | None              # the birth's sort date, ages go by: "1984-06-12", "1984-06", "1984"
+    death: str | None              # the latest they may have died
     periods: list[Period]
     undated_events: list[dict]     # life events with no date, to show apart
+    born: str = ""                 # the years for the page's heading: "1870", "before 1900"
+    died: str = ""
 
 
 def _start(birth: str, n: int) -> date:
@@ -89,6 +92,19 @@ def _key(on: date, birth: str | None, death: str | None) -> str:
     return f"age:{int(years.removeprefix('about '))}"
 
 
+def _event_key(e, birth: str | None, death: str | None) -> str:
+    """The group a life event goes in: by the middle of its date, but not before they were born, or after they died,
+    when its date may be earlier or later than that. A baby born in November and baptized "that year" was born first."""
+    if e["tag"] == "BIRT" and birth:
+        return "age:0"
+    on, (first, last) = _mid(e["sort_date"]), events.span(e["date"], e["sort_date"])
+    if birth and on < _start(birth, 0) and (last is None or events.compare(last, birth) >= 0):
+        return "age:0"
+    if death and on >= _end_of(death[:4]) and (first is None or events.compare(first, death[:4]) <= 0):
+        on = _mid(death)
+    return _key(on, birth, None if e["tag"] == "DEAT" else death)
+
+
 def _range(key: str, birth: str | None, death: str | None) -> tuple[str | None, str | None]:
     """The dates (ISO, the end left out) of a group's photos; None where it is open."""
     kind, _, n = key.partition(":")
@@ -124,7 +140,7 @@ def _label(key: str, birth: str | None) -> tuple[str, str]:
 
 def life(con: sqlite3.Connection, pid: int) -> Life:
     """Someone's groups, oldest first, each with its photo count and its life events."""
-    birth, death = life_dates(con, pid)
+    birth, death, born, died = _born_and_died(con, pid)
     counts: dict[str, int] = {}
     for taken, n in con.execute(f"""SELECT substr(i.taken_at, 1, 10), count(*) FROM image i
                                     WHERE {_THEIRS} AND {VISIBLE} AND {_DATED} GROUP BY 1""", {"p": pid}):
@@ -137,14 +153,12 @@ def life(con: sqlite3.Connection, pid: int) -> Life:
     by_key: dict[str, list[dict]] = {}
     loose = []
     for e in found:
-        item = {"id": e["id"], "tag": e["tag"], "label": _event_label(e), "date": e["date"], "place": e["place"],
+        item = {"id": e["id"], "tag": e["tag"], "label": events.label(e), "date": e["date"], "place": e["place"],
                 "note": e["note"], "partner": e["partner"], **cited.get(e["id"], {"documents": [], "sources": []})}
         if not _usable(e["sort_date"]):
             loose.append(item)
             continue
-        on = _mid(e["sort_date"])
-        k = "age:0" if e["tag"] == "BIRT" and birth else _key(on, birth, None if e["tag"] in ("DEAT",) else death)
-        by_key.setdefault(k, []).append(item)
+        by_key.setdefault(_event_key(e, birth, death), []).append(item)
     keys = set(counts) | set(by_key)
     order = lambda k: (0, "") if k == "before" else (2, "") if k == "after" else (1, f"{int(k.partition(':')[2]):06d}")
     periods = []
@@ -153,7 +167,7 @@ def life(con: sqlite3.Connection, pid: int) -> Life:
         periods.append(Period(k, label, when, counts.get(k, 0), by_key.get(k, [])))
     if undated:
         periods.append(Period("undated", "Date not known", "", undated))
-    return Life(birth, death, periods, loose)
+    return Life(birth, death, periods, loose, born, died)
 
 
 def by_decade(periods: list[Period]) -> list[tuple[str, list[Period]]]:
@@ -170,14 +184,6 @@ def by_decade(periods: list[Period]) -> list[tuple[str, list[Period]]]:
         else:
             out.append((name, [p]))
     return out
-
-
-def _event_label(e) -> str:
-    names = events.COUPLE_EVENTS if e["person_id"] is None else events.PERSON_EVENTS
-    label = names.get(e["tag"], e["tag"])
-    if e["type"] and (e["tag"] == "EVEN" or e["tag"] in events.ATTRIBUTES):
-        label = e["type"] if e["tag"] == "EVEN" else f"{label} {e['type']}"
-    return label + (f" with {e['partner']}" if e["partner"] else "")
 
 
 def photos(con: sqlite3.Connection, pid: int, key: str, skip: int = 0, limit: int = PER_LOAD) -> tuple[list, int]:
@@ -201,15 +207,27 @@ def photos(con: sqlite3.Connection, pid: int, key: str, skip: int = 0, limit: in
 
 
 def life_dates(con: sqlite3.Connection, pid: int) -> tuple[str | None, str | None]:
-    """(birth, death) sort dates; a death before the birth is left out (one of them is wrong, which Cleanup → Family
-    tree says), so the ages still read."""
-    birth = con.execute("SELECT sort_date FROM event WHERE person_id = ? AND tag = 'BIRT' AND sort_date IS NOT NULL",
-                        (pid,)).fetchone()
-    death = con.execute("""SELECT min(sort_date) FROM event WHERE person_id = ? AND tag IN ('DEAT', 'BURI', 'CREM')
-                           AND sort_date IS NOT NULL""", (pid,)).fetchone()
-    birth, death = (birth[0] if birth else None), (death[0] if death else None)
-    birth, death = (birth if _usable(birth) else None), (death if _usable(death) else None)
-    return birth, (None if birth and death and death < birth else death)
+    """(birth, death) sort dates: the birth ages go by, and the latest they may have died. A death before the birth is
+    left out (one of them is wrong, which Cleanup → Family tree says), so the ages still read; "1900" isn't before
+    "1900-11-05"."""
+    return _born_and_died(con, pid)[:2]
+
+
+def _born_and_died(con: sqlite3.Connection, pid: int) -> tuple[str | None, str | None, str, str]:
+    """life_dates, and the two years as the page's heading says them ("before 1900")."""
+    rows = [r for r in con.execute("""SELECT tag, date, sort_date FROM event WHERE person_id = ? AND sort_date NOT NULL
+                                      AND tag IN ('BIRT', 'DEAT', 'BURI', 'CREM') ORDER BY sort_date""", (pid,))
+            if _usable(r["sort_date"])]
+    born = next((r for r in rows if r["tag"] == "BIRT"), None)
+    first = events.span(born["date"], born["sort_date"])[0] if born else None
+    ends = []  # (the latest it can be, its row): one that says so first, "after 1910" when nothing else is known
+    for r in rows:
+        last = events.span(r["date"], r["sort_date"])[1]
+        if r["tag"] != "BIRT" and not (first and last and events.compare(last, first) < 0):
+            ends.append((last, r))
+    death, died = min(ends, key=lambda x: (x[0] is None, x[0] or x[1]["sort_date"])) if ends else (None, None)
+    words = lambda r: events.year_words(r["date"], r["sort_date"]) if r else ""  # noqa: E731
+    return events.births(con, pid).get(pid) if born else None, death, words(born), words(died)
 
 
 def _valid(key: str) -> bool:

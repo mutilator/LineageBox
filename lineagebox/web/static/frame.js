@@ -36,6 +36,7 @@
   var photos = [];
   var at = -1;          // the photo shown now
   var front = 0;        // which of the two pictures is in front
+  var turn = 0;         // counts what is shown: a picture or video that answers after its turn is left alone
   var timer = null;
   var failedInARow = 0;
   var wakeLock = null;
@@ -95,6 +96,7 @@
   }
 
   function hideAll() {
+    turn++;
     for (var i = 0; i < pictures.length; i++) pictures[i].className = "picture";
     video.className = "picture";
     when.textContent = caption.textContent = "";
@@ -112,6 +114,7 @@
 
   function next() {
     if (!photos.length) return;
+    turn++;
     at = (at + 1) % photos.length;
     var p = photos[at];
     if (p.video && video.canPlayType && video.canPlayType("video/mp4")) play(p);
@@ -120,8 +123,9 @@
 
   // A picture is shown once it has loaded, over the one before, which then fades out.
   function picture(p) {
-    var img = pictures[1 - front];
+    var img = pictures[1 - front], mine = turn;
     img.onload = function () {
+      if (mine !== turn) return;
       failedInARow = 0;
       img.className = "picture shown";
       pictures[front].className = "picture";
@@ -132,6 +136,7 @@
       later(seconds * 1000);
     };
     img.onerror = function () {
+      if (mine !== turn) return;
       failedInARow++;
       // none of them loads: the server is away. The last picture stays; try again in a minute.
       later(failedInARow >= Math.min(photos.length, 5) ? 60000 : 1000);
@@ -146,16 +151,24 @@
     try { video.load(); } catch (e) { /* an old browser */ }
   }
 
+  // Passed over before it started (a tap, on a slow network), a video says it couldn't play once the next picture
+  // takes its place: that is no reason to show its still.
   function play(p) {
-    var done = false;
+    var done = false, mine = turn;
     function end() {
-      if (done) return;
+      if (done || mine !== turn) return;
       done = true;
       later(0);
     }
+    function still() {
+      if (mine !== turn) return;
+      done = true;
+      picture(p);
+    }
     video.onended = end;
-    video.onerror = function () { done = true; picture(p); };
+    video.onerror = still;
     video.onplaying = function () {
+      if (mine !== turn) return;
       failedInARow = 0;
       video.className = "picture shown";
       for (var i = 0; i < pictures.length; i++) pictures[i].className = "picture";
@@ -165,7 +178,7 @@
     video.poster = base + p.poster;
     video.src = base + p.src;
     var playing = video.play && video.play();
-    if (playing && playing["catch"]) playing["catch"](function () { done = true; picture(p); });
+    if (playing && playing["catch"]) playing["catch"](still);
     later(VIDEO_MOST);
   }
 

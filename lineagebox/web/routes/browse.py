@@ -1,6 +1,7 @@
 """Pages to look around by: folders, years, search, a photo, tags, people, a person, the family."""
 import dataclasses
 import json
+from array import array
 from calendar import month_name
 from datetime import date
 from urllib.parse import quote, urlencode
@@ -17,12 +18,14 @@ from lineagebox import embeddings  # search by meaning
 from lineagebox import albums, favorites  # the albums a photo is in, the viewer's heart on it
 from lineagebox import headcount  # how many people a photo shows, and how sure the AI is of it
 from lineagebox import removal  # whether a family member suggested removing a photo
+from lineagebox import changes  # the change undone last: what is kept from before it is worked out again
 from lineagebox.folders import FolderIndex
 from lineagebox.web.common import (ADMIN, MEMBER, cover_faces, kin_labels, name_choices, others_by_whose, share_panel,
                                    upload_labels, within, years_of)
 from lineagebox.web.deps import con, page, paging, site, viewer, writer
 from lineagebox.web import pieces  # big pages a piece at a time, with a scrubber
 from lineagebox import date_hints, face_ages  # date help for scans; a birth year from the faces
+from lineagebox import settings  # why photo folders can't be read, on an empty folder's page
 from lineagebox import first_run  # the first steps, on the start page of a new LineageBox
 from lineagebox.web.routes import face_checks  # Confirm faces' Ages to check and Faces missed, groups' look-alikes
 from lineagebox.web.routes.home import home_page
@@ -112,6 +115,7 @@ def folder_page(request: Request, folder_id: int, select: bool = False, v=Depend
                 sharing=share_panel(w, v, "folder", folder_id) if own and folder.path and getattr(
                     request.state, "account", None) else None,
                 folder_hidden=bool(c.execute("SELECT hidden FROM folder WHERE id = ?", (folder_id,)).fetchone()[0]),
+                unread=settings.problems(c).get("folders") if v.admin and not images and not subfolders else None,
                 meaning=_meaning(c, folder_id) if v.admin and folder.path else None)
 
 
@@ -218,7 +222,14 @@ def search_page(request: Request, q: str = "", select: bool = False, pg: int = Q
     q = q.strip()[:300]
     f = search.checked(c, search.Filters.from_params(request.query_params))
     asked = bool(q) or f.narrowed
-    results = search.query(c, q, search.RESULTS, f, meaning=embeddings.asker(s.live(c))) if asked else []
+    ctx, results = search.context(q, f), []
+
+    def find() -> array:
+        results.extend(search.query(c, q, search.RESULTS, f, meaning=embeddings.asker(s.live(c))))
+        return array("q", [r["id"] for r in results])
+
+    if asked:  # searched now, whatever is kept (0 seconds), and kept for the photos opened from here (image_page)
+        s.keep(v, ("search", ctx, v.me), 0, find)
     p = paging(request, "search", pg, per, "100")
     p.total = len(results)
     st = _stats(s, v, c) if q else {"described": 0, "to_describe": 0}
@@ -239,7 +250,7 @@ def search_page(request: Request, q: str = "", select: bool = False, pg: int = Q
             if n := search.count(c, q, chip["without"]):
                 ideas.append({"label": f"Without “{chip['label']}”", "href": chip["off"], "count": n})
     return page(request, "search.html", q=q, f=f, results=results[p.offset:p.offset + p.size], total=len(results),
-                limit=search.RESULTS, ctx=search.context(q, f), described=st["described"],
+                limit=search.RESULTS, ctx=ctx, described=st["described"],
                 to_describe=st["to_describe"], select=select, paging=p,
                 page_query={**f.params(q), **({"select": 1} if select else {})}, here_query=f.params(q),
                 people_found=cards,
@@ -265,7 +276,7 @@ def search_suggest(q: str = "", people: str = "", v=Depends(viewer), c=Depends(c
     years for the end of what is typed, from what the viewer sees (search.suggest). Each list is kept a minute for
     the viewer: this is asked again with each letter. people: those already asked for, not offered again."""
     keep = lambda name, work: s.keep(v, name, COUNTS_FOR, work)  # noqa: E731
-    chosen = {int(x) for x in people.split(",") if x.strip().isdecimal()}
+    chosen = set(map(search.number, people.split(",")))
     items = search.suggest(q[:200], keep(("people names", v.me), lambda: name_choices(c)),
                            keep(("family words", v.me), lambda: search.family_words(c)),
                            keep(("search places",), lambda: search.places(c)),
@@ -288,11 +299,15 @@ def image_page(request: Request, image_id: int, ctx: str = "", v=Depends(viewer)
         within(f["path"], v.account["upload_folder"]) for f in there)
     if v.limited:  # a member's own copies; the folders of the others are the admins'
         files = [f for f in files if within(f["path"], v.account["upload_folder"])]
-    tour = tours.tour(c, int(ctx[5:])) if ctx.startswith("tour:") and ctx[5:].isdecimal() else None
+    asked = search.number(ctx.partition(":")[2])  # the id in "tour:3", "person:12"...
+    tour = tours.tour(c, asked) if ctx.startswith("tour:") and asked is not None else None
     if tour:
         ids = [p["id"] for p in tour_shown(s, v, c, w, tour)[0]]
+    elif ctx.startswith("search:"):  # the whole search again, so kept: stepping through its photos takes no time
+        ids = s.keep(v, ("search", ctx, v.me), COUNTS_FOR,
+                     lambda: array("q", search.context_ids(c, ctx, embeddings.asker(s.live(c)))))
     else:
-        ids = search.context_ids(c, ctx, embeddings.asker(s.live(c))) if ctx else []
+        ids = search.context_ids(c, ctx) if ctx else []
     pos = ids.index(image_id) if image_id in ids else -1
     back = "/"
     if tour:
@@ -311,7 +326,7 @@ def image_page(request: Request, image_id: int, ctx: str = "", v=Depends(viewer)
         back = "/tag/" + quote(ctx[4:])
     elif ctx.startswith("photos:"):
         back = "/photos/" + quote(ctx[7:])
-    elif ctx.startswith("person:") and ctx[7:].isdecimal() and (v.admin or v.sees_person(int(ctx[7:]))):
+    elif ctx.startswith("person:") and asked is not None and (v.admin or v.sees_person(asked)):
         back = f"/person/{ctx[7:]}"
     elif files:
         back = f"/folder/{files[0]['folder_id']}"
@@ -358,7 +373,7 @@ def image_page(request: Request, image_id: int, ctx: str = "", v=Depends(viewer)
                 ages=events.ages(c, img, [f["person_id"] for f in faces] + [p["id"] for p in linked]),
                 doc=doc, doc_kinds=documents.KINDS, citations=documents.citations(c, image_id) if doc else [],
                 cite_targets=documents.targets(c) if doc else [], suggested=suggested,
-                print_back=photo_backs.back_of(c, image_id),  # what is written on the back of the print
+                print_back=photo_backs.back_of(c, image_id, v.limited),  # what is written on the back of the print
                 turn_problem=writeback.why_not(img, turn=True), write_problem=writeback.why_not(img),
                 mine=v.admin or any(not f["missing"] for f in files), turnable=turnable,
                 # a member suggests removing what isn't theirs to remove (routes/removal.py)
@@ -445,28 +460,33 @@ def people_page(request: Request, v=Depends(viewer), c=Depends(con), s: Site = D
                 no_photos=sum(1 for p in named if not p["photos"]),
                 circles=people.groups(c), also=people.also_known(c),
                 total_groups=s.keep(v, ("face groups",), COUNTS_FOR, lambda: catalog.clusters(c, 0, 0)[1]),
-                beside=s.keep(v, ("beside named",), COUNTS_FOR, lambda: people.beside_named(c)))
+                beside=s.keep(v, ("beside named",), COUNTS_FOR, lambda: people.beside_named(c)),
+                finding=v.admin and people.finding_more(c))
 
 
-def faces_to_confirm(s: Site, v, c) -> tuple[list[dict], int]:
-    """Who the unnamed faces beside named people may be (people.together) and how many such faces there are. Working
-    it out takes seconds on a big library, and the page reloads after each confirm, so it is kept FACES_FOR seconds
-    even through changes, and what changed since is taken out of it each time: faces named, set aside or turned down
-    since (here or by the worker), and faces now said not to be the person they are suggested as."""
-    groups, beside = s.keep(v, ("faces to confirm",), FACES_FOR,
-                            lambda: (people.together(c), people.beside_named(c)), through_changes=True)
-    ids = json.dumps([f["id"] for g in groups for f in g["faces"]])
-    still = {r[0] for r in c.execute("""SELECT id FROM face WHERE id IN (SELECT value FROM json_each(?))
-                                        AND person_id IS NULL AND assigned_by IS NULL""", (ids,))}
-    not_them = set(map(tuple, c.execute("""SELECT face_id, person_id FROM face_not_person
-                                           WHERE face_id IN (SELECT value FROM json_each(?))""", (ids,))))
-    out, gone = [], 0
-    for g in groups:
-        faces = [f for f in g["faces"] if f["id"] in still and (f["id"], g["person_id"]) not in not_them]
-        gone += sum(f["id"] not in still for f in g["faces"])
-        if faces:
-            out.append({**g, "faces": faces})
-    return out, max(0, beside - gone)
+def faces_to_confirm(s: Site, v, c) -> list[dict]:
+    """Who the unnamed faces beside named people may be (people.together), of what the viewer sees. Working it out
+    takes seconds on a big library, so the worker keeps it ready (people.keep_beside), and what of it the viewer sees
+    is kept FACES_FOR seconds, until something is undone; what was named, set aside or turned down since is left out
+    of it each time (people.still_together). When the worker's is behind, the site brings it up to date too, on its
+    own time, at most every FACES_FOR seconds: nobody waits for that."""
+    def again():
+        with s.own_con() as everyone:
+            people.keep_beside(everyone)
+        s.beside_again += 1
+
+    def work():
+        with s.own_con() as everyone:
+            likely, current = people.kept_beside(everyone)
+        if not current:
+            s.kept.get(("all", "beside again"), FACES_FOR, lambda: s.later(("who is beside",), again) or True,
+                       through_changes=True)
+        names = people.names_given_now(c)  # first: a name given while the rest is worked out counts as given since
+        return people.together(c, likely), names
+
+    groups, names = s.keep(v, ("faces to confirm",), FACES_FOR, work, through_changes=True,
+                           mark=(changes.last_undone(c), s.beside_again))
+    return people.still_together(c, groups, names)
 
 
 @router.get("/people/together")
@@ -482,11 +502,16 @@ def cleanup_faces_page(request: Request, show: str | None = None, pg: int = Quer
     or more people named and someone not yet, and the groups of faces nobody has named. Seen together comes first
     while it has faces: each takes one click. For a member, people named in a photo outside their part of the
     family are shown without a link, as on the photo's page. The page reloads after each click, so what takes a while
-    is kept, through those changes: Seen together for FACES_FOR seconds (faces_to_confirm), the counts a minute."""
-    groups, beside = faces_to_confirm(s, v, c)
-    kept = lambda name, work: s.keep(v, name, COUNTS_FOR, work, through_changes=True)
+    is kept, through those changes: Seen together (faces_to_confirm), the counts a minute, and what this page alone
+    counts until something is undone (the others are kept for other pages too, which don't ask that)."""
+    undone = changes.last_undone(c)
+    kept = lambda name, work, mark=None: s.keep(v, name, COUNTS_FOR, work, through_changes=True, mark=mark)
+    groups = faces_to_confirm(s, v, c)
+    waiting = {f["id"] for g in groups for f in g["faces"]}
+    beside, then = kept(("faces beside",), lambda: (people.beside_named(c), waiting), undone)
+    beside = max(0, beside - len(then - waiting))  # without those answered since it was counted
     total_groups = lambda: kept(("face groups",), lambda: catalog.clusters(c, 0, 0)[1])
-    finish = None if show == "finish" else kept(("to finish",), lambda: people.to_finish(c, 0, 0)[1])
+    finish = None if show == "finish" else kept(("to finish",), lambda: people.to_finish(c, 0, 0)[1], undone)
     show = (show if show in ("together", "finish", "groups", *face_checks.TABS) else
             "together" if beside else "finish" if finish else "groups")
     context = {"show": show, "beside": beside, "finish": finish, "page_query": {"show": show},
@@ -497,7 +522,7 @@ def cleanup_faces_page(request: Request, show: str | None = None, pg: int = Quer
         p = context.pop("paging")
     elif show == "finish":
         p = paging(request, "finish", pg, per, "25")
-        photos, p.total = people.to_finish(c, p.offset, p.size)
+        photos = p.fill(lambda offset, size: people.to_finish(c, offset, size))
         outside = access.names_of(w, {pid for ph in photos for pid, name in ph["named"] if name is None})
         context.update(photos=photos, outside=outside, finish=p.total, total_groups=total_groups())
     elif show == "together":
@@ -509,9 +534,9 @@ def cleanup_faces_page(request: Request, show: str | None = None, pg: int = Quer
                        total_groups=total_groups())
     else:
         p = paging(request, "unnamed", pg, per, "25")
-        groups, p.total = catalog.clusters(c, p.offset, p.size)
+        groups = p.fill(lambda offset, size: catalog.clusters(c, offset, size))
         folders = FolderIndex(c)
-        taken = {r["name"].lower() for r in catalog.people(c)}
+        taken = people.names_given(c)
         alike = face_checks.looks_like(v, c, w, [g["id"] for g in groups])
         for g in groups:
             g["suggestion"] = people.suggest_name(folders, g["images"], taken)
@@ -553,7 +578,7 @@ def person_page(request: Request, person_id: int, select: bool = False, v=Depend
                 others=c.execute("SELECT id, name FROM person WHERE id != ? ORDER BY name COLLATE NOCASE",
                                  (person_id,)).fetchall(),
                 family_words=family.FAMILY_WORDS, other_words=family.OTHER_WORDS,
-                life=found, other_names=events.other_names(c, person_id),
+                life=found, event_label=events.label, other_names=events.other_names(c, person_id),
                 person_events=events.PERSON_EVENTS, couple_events=events.COUPLE_EVENTS,
                 attributes=events.ATTRIBUTES, name_types=events.NAME_TYPES, circles=people.person_groups(c, person_id),
                 docs=documents.for_person(c, person_id), sources=documents.sources_for(c, person_id),
@@ -638,7 +663,8 @@ def family_page(request: Request, root: int | None = None, center: int | None = 
     # Not placed yet: no link in the whole tree (w), not only in a member's part of it, which leaves out the links to
     # people outside it; only ids, matched against the people they see
     linked = set(kin) | family.linked(w) | {p for ids in circles.values() for p in ids}
-    named = catalog.people(c, everyone=True)  # those with no photos too: Not placed yet is where they are tidied up
+    # those with no photos too: Not placed yet is where they are tidied up
+    named = s.keep(v, ("people, everyone",), COUNTS_FOR, lambda: catalog.people(c, everyone=True))
     if center not in g.people:  # the family around you; before "This is me", around whoever has the most photos
         in_family = set(g.parents) | set(g.children) | set(g.partners) | set(g.siblings)
         center = ego if ego is not None else next((p["id"] for p in named if p["id"] in in_family), None)
@@ -670,7 +696,7 @@ def _unplaced(c, named, linked: set) -> list[dict]:
 
 @router.get("/family/tree", response_class=HTMLResponse)
 def family_tree_page(request: Request, root: int | None = None, person: int | None = None, everyone: bool = False,
-                     bloodline: bool = False, c=Depends(con)):
+                     bloodline: bool = False, v=Depends(viewer), c=Depends(con), s: Site = Depends(site)):
     """The whole line down from one ancestor, on a page of its own: to move around and zoom in a large family, and to
     save as one picture. person: shown first (from the Family page, the one in the middle; from a person's page,
     them). everyone: instead, everyone the line is linked to by parents, children and partners, each family they
@@ -710,4 +736,4 @@ def family_tree_page(request: Request, root: int | None = None, person: int | No
                 tree=tree, chart=chart, charts=charts, mode=mode, lines=lines,
                 person=focus if mode == "bloodline" else person,
                 line_root=family.tree_root(g, focus) if mode == "bloodline" else root,  # One line, from there
-                covers=cover_faces(catalog.people(c)))
+                covers=cover_faces(s.keep(v, ("people",), COUNTS_FOR, lambda: catalog.people(c))))
