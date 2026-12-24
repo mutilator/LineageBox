@@ -11,7 +11,8 @@ updates:
       interval: weekly
   # the versions named in requirements.in. Before merging one, make both requirements.txt again on its branch, as
   # requirements.in says: Dependabot's own way of making them brings desktop OpenCV back and leaves the whisper image's
-  # as it was, and tests/test_image.py fails until they fit together
+  # as it was, and tests/test_image.py fails until they fit together. docker/.python-version has it use the image's
+  # Python: by itself it takes the newest, and proposes nothing while onnxruntime has no build for that one
   - package-ecosystem: pip
     directory: /docker
     schedule:

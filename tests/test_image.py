@@ -46,6 +46,13 @@ def test_both_images_are_built_on_the_same_base():
     assert re.fullmatch(r"python:3\.12-slim@sha256:[0-9a-f]{64}", bases[0])
 
 
+def test_dependabot_reads_the_packages_with_the_images_python():
+    """Without docker/.python-version it takes its own newest Python, and proposes nothing while a package has no
+    build for that one."""
+    image = re.search(r"^FROM python:([\d.]+)-slim", (ROOT / "Dockerfile").read_text(encoding="utf-8"), re.M)[1]
+    assert (ROOT / "docker" / ".python-version").read_text(encoding="utf-8").strip() == image
+
+
 def test_a_pip_install_brings_every_file_the_pages_ask_for():
     patterns = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
         "tool"]["setuptools"]["package-data"]["lineagebox"]
