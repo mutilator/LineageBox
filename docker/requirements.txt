@@ -438,13 +438,13 @@ cryptography==51.0.1 \
     --hash=sha256:f9c18c710877eb0207015c39cc5bb13d923072e3410fa21c0f8dbccd78ca4ef7 \
     --hash=sha256:fe98363c62de07fa9ac1644432df4981eeefede15d14284b75dd365493b0a4dd
     # via
-    #   -r docker/requirements.in
+    #   -r requirements.in
     #   pyopenssl
     #   webauthn
-fastapi==0.168.4 \
-    --hash=sha256:20f79c987662b83fffef28c71b4893335f5019638e05ab99d9da7c836bed107a \
-    --hash=sha256:93a769d406576581ac037d6f4b6a16f065b6a010f4749175a11a20506cafaf66
-    # via -r docker/requirements.in
+fastapi==0.168.5 \
+    --hash=sha256:2abdef5085a70245d5e87ba742ef791abf14417879a9cd4471192712b967df64 \
+    --hash=sha256:7d3b4f4377ac398b9e5ccb4bce7aa51f59151b871c6589cb09d5f6ec13e49706
+    # via -r requirements.in
 flatbuffers==26.12.11 \
     --hash=sha256:9b2ec241bf7e98b82efd06f422308af4a47e5dbe920997caa4debc7318d532ca \
     --hash=sha256:d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3
@@ -462,7 +462,7 @@ httpcore==1.0.9 \
 httpx==0.29.0 \
     --hash=sha256:6734dcf742ced6e8018e45d3f9f7728975b6b3e1085a24f3e2c056069d858bd1 \
     --hash=sha256:700928ee6c1f4213795e67c47eba8f8553639069fea89199f71d654e38edc593
-    # via -r docker/requirements.in
+    # via -r requirements.in
 idna==3.22 \
     --hash=sha256:136575f565152762663bf6bd8c7f11b78fc2e31c9b7bc2305c5a7bc61b7788ed \
     --hash=sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4
@@ -473,7 +473,7 @@ idna==3.22 \
 imagehash==5.0.3 \
     --hash=sha256:17d2755c25dea836daeb66f55da6e736a2ea32bd4b9f001dfb7a655a6e8c15d7 \
     --hash=sha256:cd6ccb08e7fb16759444ec6071e468028be82e8c50f01d980ccc5f5f6acac568
-    # via -r docker/requirements.in
+    # via -r requirements.in
 imageio==2.39.0 \
     --hash=sha256:964de3ec7f562f43f5bce8f8240da1bfca0b0d20f37883f2fe0fe10317ccf8c1 \
     --hash=sha256:e8590eccf59aea1e4667dbf83e700a037e38b8377daf2e7c88cca43c18b49267
@@ -481,11 +481,11 @@ imageio==2.39.0 \
 insightface==2.2 \
     --hash=sha256:05f2f9b99f52526a1ac2fda0fe495456d544a88b6f299e354b7a358af20a28f5 \
     --hash=sha256:bc5244c783d7e928cf4c689aa515b0aa066e60326a8143e5dcbae0b23361c6c7
-    # via -r docker/requirements.in
+    # via -r requirements.in
 jinja2==3.1.6 \
     --hash=sha256:0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d \
     --hash=sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67
-    # via -r docker/requirements.in
+    # via -r requirements.in
 joblib==1.6.0 \
     --hash=sha256:2ccc96785b12046c08fd6d55839c12857831b54a3c1673ffadd2f04bfc4eda03 \
     --hash=sha256:3dbbf9f6e4b592a2357b854608e980fe6390d131d7a82f011a377ef2ebef7aba
@@ -765,7 +765,7 @@ numpy==2.5.5 \
     --hash=sha256:fd47c92e0d1e53f9498b1a30305072434fbae6b5a305cbcab514f959e9ce0fab \
     --hash=sha256:ff5c1ab54a637c0adcdbb69ad10e5c4f1c4dedba69c0d1de383249b70c36908f
     # via
-    #   -r docker/requirements.in
+    #   -r requirements.in
     #   imagehash
     #   imageio
     #   insightface
@@ -832,8 +832,30 @@ onnxruntime==1.32.0 \
     --hash=sha256:e36c187006e7a7c8b8d6d57f1a209dd63f52430dca6c282b177718ad6b841054 \
     --hash=sha256:efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40
     # via
-    #   -r docker/requirements.in
+    #   -r requirements.in
     #   insightface
+opencv-python==5.1.0.95 \
+    --hash=sha256:0b62fb3c71086ea96369e0f47e3b11949345b2f301b88dff97c92c5118176d7b \
+    --hash=sha256:0b62fb3c71086ea96369e0f47e3b11949345b2f301b88dff97c92c5118176d7b \
+    --hash=sha256:1c6714e81ddae43726cfd438eb8ae025585f35852e71e9e474620c2eafed71be \
+    --hash=sha256:1c6714e81ddae43726cfd438eb8ae025585f35852e71e9e474620c2eafed71be \
+    --hash=sha256:3d4a901a458e9503c92610f237850cfc970c66b3f1cc94f45f2942715280ebab \
+    --hash=sha256:3d4a901a458e9503c92610f237850cfc970c66b3f1cc94f45f2942715280ebab \
+    --hash=sha256:4764e8da33b82ccacaf1e6601224d3d1570e97fbdb8343834415260bd5afcbd4 \
+    --hash=sha256:4764e8da33b82ccacaf1e6601224d3d1570e97fbdb8343834415260bd5afcbd4 \
+    --hash=sha256:54e3be8acbda657c51227379a657a706a4e88032ce4a070728a8d6531e7c9ffc \
+    --hash=sha256:54e3be8acbda657c51227379a657a706a4e88032ce4a070728a8d6531e7c9ffc \
+    --hash=sha256:63ad2b9e34c8ee4acde30fd93a162bc91f53480273f595667fedb5bb65ce6069 \
+    --hash=sha256:63ad2b9e34c8ee4acde30fd93a162bc91f53480273f595667fedb5bb65ce6069 \
+    --hash=sha256:6438ef9bfbd15b9ff6474115d836932d24fba80f693f6b1b53b8e0a7a4b387a6 \
+    --hash=sha256:6438ef9bfbd15b9ff6474115d836932d24fba80f693f6b1b53b8e0a7a4b387a6 \
+    --hash=sha256:a36fc15cb1ccf31dc2883ff9f13b214340267ff1ff4c51f198ea3d6a4a6cbdbb \
+    --hash=sha256:a36fc15cb1ccf31dc2883ff9f13b214340267ff1ff4c51f198ea3d6a4a6cbdbb \
+    --hash=sha256:ab505983b1c1e21e89b5c43bf59cccc805b8aa7981f4385a17812efa63ceccb9 \
+    --hash=sha256:ab505983b1c1e21e89b5c43bf59cccc805b8aa7981f4385a17812efa63ceccb9 \
+    --hash=sha256:c752bbfd6f5e343e039dcedcdbc3832b4f75f0c4f7d1c084e446b911ad97f44a \
+    --hash=sha256:c752bbfd6f5e343e039dcedcdbc3832b4f75f0c4f7d1c084e446b911ad97f44a
+    # via insightface
 opencv-python-headless==5.1.0.95 \
     --hash=sha256:1193ffb8a60d0496dbac652f052791dc0f0da6a298e215c93d1d8c9dd67b89e9 \
     --hash=sha256:11d9753e15b8b3c56e6aa765139f722ca19ff26016d43bc81035f5d122731a81 \
@@ -845,7 +867,7 @@ opencv-python-headless==5.1.0.95 \
     --hash=sha256:9002add14b121b9a0d64dcaff48e5cac69a7987efcf2847f7db075c2d3b9633b \
     --hash=sha256:93cc83677f07791a9d3284bb6b9bbf7c2ffcca05aabcee239e68ca4abaf50aa1 \
     --hash=sha256:a508c7c30815ccb5990d15427daf1397e33c850d8aab6efc3a5eaff035bebc80
-    # via -r docker/requirements.in
+    # via -r requirements.in
 opentelemetry-api==1.46.2 \
     --hash=sha256:8d740299afccbd592fce4e3b37cb48f5f4719ed1ace5415b6e5db9654725ad16 \
     --hash=sha256:fabde235081afc2c5a5203d5df75e15297720295c423a6258ac729b60d6ac15e
@@ -943,7 +965,7 @@ pillow==13.0.0 \
     --hash=sha256:ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b \
     --hash=sha256:ffea6b2986a797c84b6d1d27d4f43e0b83c73fc16281a930891cd237cf0d08fe
     # via
-    #   -r docker/requirements.in
+    #   -r requirements.in
     #   imagehash
     #   imageio
     #   pillow-heif
@@ -1016,7 +1038,7 @@ pillow-heif==1.9.0 \
     --hash=sha256:f2ce1549f7cf99852882c80b484279997ee5a231197ca94f9147051618e1b4a6 \
     --hash=sha256:f5b0600477dcac2acf7126e5ebf577b6a18dc27a9adb903d710afbe82952be60 \
     --hash=sha256:f66f56973d61ef5f247a1d03a2c14fdd6263c52d254eec6cbe4817ae6492ce7d
-    # via -r docker/requirements.in
+    # via -r requirements.in
 protobuf==7.37.1 \
     --hash=sha256:31850dc4fd9169be656bcf8f02821cf58f952e50470e5d528490e07d0cdf6019 \
     --hash=sha256:4bd055200f6efc2ce1a7bdfc73c9849092b2c12b3a3f6be4d39cc1d1c4a7331d \
@@ -1047,7 +1069,7 @@ pydantic==2.14.4 \
     --hash=sha256:653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc \
     --hash=sha256:7c19f1d46f8accf55a4617a6116e1ade64840870f397b846a2c53fb9019414ba
     # via
-    #   -r docker/requirements.in
+    #   -r requirements.in
     #   fastapi
 pydantic-core==2.50.5 \
     --hash=sha256:004c784d4642bd1112a9fa9a022543aa17793fd32004f7e903ee97df2086bad4 \
@@ -1195,31 +1217,31 @@ pyopenssl==26.5.1 \
     --hash=sha256:390635a570ced549027a8cad18315b2a08c6c6fa06a71d6ad0cd3bb40bb1fcaa \
     --hash=sha256:4bac4bdf7c4a8004318afbf6291b0a67da0ac5c83c70a277215cd7a846f5df1c
     # via webauthn
-pypdfium2==5.16.0 \
-    --hash=sha256:01e75d8135831372b9dbce0ca35800d9782771a1197778f74ccbc72a9084c552 \
-    --hash=sha256:0e3db86fab2a61f32fee081bad893fd7935bf2ff48f1dadd4d38d53d27058e75 \
-    --hash=sha256:12de4d79191b6757d6e5c67f0f7d7e757ae53c1c72b32baffaa62d294ea40a38 \
-    --hash=sha256:1f5924b841177275014fd0aa3f526a9cde049892fc0b85b332be0a83e0596edc \
-    --hash=sha256:20b6c37a2e88c2f8a446f4c64fa782fb55851202026bff743583be7ea7be47dc \
-    --hash=sha256:3650265a591f789e2ba80450f90f482db95bc9cf3aa8f1b77233f156e9276d75 \
-    --hash=sha256:4e2467f514f3bf50273514f99430efcb743c2c6322c60aeb2e415f90782b7e28 \
-    --hash=sha256:5a27a4cc9d8553d3da0da5cd6c786cba306adf2fa860df3136a33d13d445b7af \
-    --hash=sha256:5a3d3dc7d80cec6fe947b6dbdb1f69c3fede10901b710f328d8049b3d3f8dc10 \
-    --hash=sha256:65aeda7bb1baa9b445b4a5e0312ad2e753f0d0b54f3a44628f7fdbf7c2b1cdd1 \
-    --hash=sha256:6a07acb108be09754c60dfb4738a0f9a94a171f3f0d71d440c016bc7cd003df9 \
-    --hash=sha256:748d6fcfe242b4cd71c4997fc1daf6c5027eff87b04523b58cffef781f1edba6 \
-    --hash=sha256:7b19f4190677034d9fe1f52b8d33f23fef8f770a90a61da621ad2cd7853253e8 \
-    --hash=sha256:8abf568084614a8607d5efd60d313a894a693ad2e7de53c9e09c30deb9e4d1e8 \
-    --hash=sha256:9aad6b7a88d6ab2fc29aab5d077fa0be8a971d073b26353081cb8887d56a7b7c \
-    --hash=sha256:ac16aaea19c01a79da39dae2cab5445d6bdcb137ee394f9741d2acdfbd67690e \
-    --hash=sha256:ae325bc581396903aa081fd4e96a4564bd48bbf59b3927cd6827dc3762dc40b4 \
-    --hash=sha256:b16e74ee74b5390c96d446d8cb56ebb4f7056c4755ec4ea6a16e637515a21e59 \
-    --hash=sha256:bb6336bf8d28dc1ab1e34af470256c3bc4e592bc78d00e8ca643b296410f7e68 \
-    --hash=sha256:c5da8b7dda11331208dc5678f06184ed87444078dd3cdc9830aa56c4f9c427cc \
-    --hash=sha256:e330a6681cb0720e765df376dd734e5840e29d84af826cfae19384c089e68fa6 \
-    --hash=sha256:eed3dcd8ca89a4333ba55900ff3ffa69489a09baf36a508828754b1f913134a9 \
-    --hash=sha256:f5c352bde326663be6b7189b4b6dd29b78f33aa1ebba81e88c5e1c7b397d9377
-    # via -r docker/requirements.in
+pypdfium2==5.16.1 \
+    --hash=sha256:10752356c7b1a3921bb0ab47a123cebc9e28e54fe178d70ac2ccb901e2c75b59 \
+    --hash=sha256:1599c8a71c0c1a70a0e26f6a44221237d6d1b88ae6ab2ebe35c611cc77a2f361 \
+    --hash=sha256:1ebc72ede564d8f6fee35711bb77575de28de4843512f2642aaab394a910ae0c \
+    --hash=sha256:2435f633687385d722efc454875c99e4dc34fa07eb72febf3151b4d1b8aa4834 \
+    --hash=sha256:246cf71341f33834457aa06832d7814764848cbc8ebd3ca846931cb7c00215e9 \
+    --hash=sha256:363cfe7b9e0a2024751e5f11038326b9918956d4f7b861d61f422188ae45168e \
+    --hash=sha256:6ab3e96d6b0607ac50c10a02a28bdd1ed40480fc94c14077aa08b1a6300597aa \
+    --hash=sha256:7410e07eaf2ab8bb1fa4a1fb34cf7a1a4de71b4b260a2aa9cd0b947f6083b32a \
+    --hash=sha256:79cdfe0c2eb9c51748742f644530493199f7e3714a4eff906e895ac2b7c447cc \
+    --hash=sha256:7d5f4fdbff60a55440aa54273821d757a042bb16b00755d7b7e7cec24534df25 \
+    --hash=sha256:90e3484ee3eec10daddf2d1509e7d7bd06e845437b76941e870720633df13391 \
+    --hash=sha256:94baf67479579b1b3828ded65ac19f584a05cffa7a1b2957136aa167108164be \
+    --hash=sha256:b2fd874c439ec9118c63520b7c6ac46fad4e161d0193698e55e077e9d4f3ddc5 \
+    --hash=sha256:bed6b6763221f16a59237c239c3ae8175236eaea21d8989139f9a60847808d6c \
+    --hash=sha256:c70804978d9e389fe80dbaf4256b64231b00de65f8d1749132179e727c34d692 \
+    --hash=sha256:c88c36543fcc40122a8e31906a023868758b482a29cf950eabc904056ddb8965 \
+    --hash=sha256:c9c5a061b8c84bd27c35a1f2060da3559a9135e0d8ca29dcddda4deaadf50fc6 \
+    --hash=sha256:cddf02b1d84806dbfe7d6bf457c8d72a385678d60ebe6ef9e52847731ff6388a \
+    --hash=sha256:d0267f03985910f8e43e7b59047a8e89a26c64d842c7f30e3328f560edcb2f98 \
+    --hash=sha256:d0fb82bc5746fffd19943b2b71a0d982f73d833926a52a607a5bbb83c81b200a \
+    --hash=sha256:dd8c6bbf080ffb04d8eff497ed2e6eefe17f99db1b793d4dc8b4c01aafc2fa55 \
+    --hash=sha256:e55b7fe23e23a2b749011a808c124b76cab0274fa96ce2f39350ac7ab948b8c2 \
+    --hash=sha256:e6cba889fa542fb0ee0d6ebba40c5020dc128eb1f42131b45649a5bf6a7e3653
+    # via -r requirements.in
 pywavelets==1.10.0 \
     --hash=sha256:0699c4c095f4a3121fcedfdb2696d8b173bd7bd47346e2ab7f49f4fc21e71263 \
     --hash=sha256:0b267f0a786b3da4efa7f8caf75c8b4e44326bf322b5cf624a555523dc26d1fe \
@@ -1304,7 +1326,7 @@ rawpy==0.28.0 \
     --hash=sha256:d0a0cfc3a53ae937bb64363f6f3781af0d159e87f77386dbf348ece68a744dbc \
     --hash=sha256:d7e51273bbce4d7580be809fab4ad1242ac9f3d1cf0484d610b93d49c682ac32 \
     --hash=sha256:f5f988bb6eb610c08b43521861ae788574fe1b475884f86b78f1c3c580276066
-    # via -r docker/requirements.in
+    # via -r requirements.in
 requests==2.34.2 \
     --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0 \
     --hash=sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed
@@ -1435,7 +1457,7 @@ scikit-learn==1.10.0 \
     --hash=sha256:f7abc316addbff8ca0f873f860b778f39d2bfb8c277ef01a8de51cd8cc283e67 \
     --hash=sha256:ff08ed42d77bb77d4ddd5287886e22e5f7680387e468ed6cd36bb74dccbaf6b8 \
     --hash=sha256:ff08ed42d77bb77d4ddd5287886e22e5f7680387e468ed6cd36bb74dccbaf6b8
-    # via -r docker/requirements.in
+    # via -r requirements.in
 scipy==1.18.1 \
     --hash=sha256:011413b7426b75012840e35649e00fe0a2c3bae89fed433876e3a99251572efc \
     --hash=sha256:0ac49ea97594532dd44b7136094d35f5440fa06e6d9c6384a74c01764df388c5 \
@@ -1506,7 +1528,7 @@ scipy==1.18.1 \
 segno==1.6.6 \
     --hash=sha256:28c7d081ed0cf935e0411293a465efd4d500704072cdb039778a2ab8736190c7 \
     --hash=sha256:e60933afc4b52137d323a4434c8340e0ce1e58cec71439e46680d4db188f11b3
-    # via -r docker/requirements.in
+    # via -r requirements.in
 starlette==1.11.2 \
     --hash=sha256:1b1fea89bb142be4c71d5f5570ad4f113a418c5909c5bb351a69a041a4cd89dc \
     --hash=sha256:90b90d0111f9dee1411d613b4a57efb31e6cd8c3f506efddd5f7b15dd32e1aa1
@@ -1523,7 +1545,7 @@ tqdm==4.70.2 \
     --hash=sha256:5420da0446299e28e4ffacbf567e78f76c304202c830ce2d8333284137ec592e \
     --hash=sha256:ade66c02b42aad5b97ae4ac56d6a3811e1bba404be081ae325e95d510f39079c
     # via
-    #   -r docker/requirements.in
+    #   -r requirements.in
     #   insightface
 typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8 \
@@ -1550,11 +1572,8 @@ urllib3==2.8.1 \
 uvicorn==0.58.0 \
     --hash=sha256:438461e63406d4d7688c70cfe5b83ac9bbb3dae0554e653fe4d154c64665603e \
     --hash=sha256:fa388b2da85283ab6fe2d656cff2c5e067c510b10db907ef71b5903deca4c62f
-    # via -r docker/requirements.in
+    # via -r requirements.in
 webauthn==3.1.0 \
     --hash=sha256:257daec7a08ec0afb3207616b6f681f58ec6eb283b5694da773a05c6c7a79222 \
     --hash=sha256:e1a709c4d209a6f109830eb51e3b56a3c24f35a6d856ea89d93d208d865bd65f
-    # via -r docker/requirements.in
-
-# The following packages were excluded from the output:
-# opencv-python
+    # via -r requirements.in
