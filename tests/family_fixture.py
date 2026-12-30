@@ -61,7 +61,10 @@ def unit(seed: int) -> np.ndarray:
 def build(con, cfg, library) -> dict:
     """The family, the photos on disk (scanned and ingested), their faces and Zed's markers. Returns
     {"people": name -> id, "photos": file name -> image id, "faces": file name -> [face ids]}."""
-    ids = {n: con.execute("INSERT INTO person(name) VALUES (?)", (n,)).lastrowid for n in PEOPLE}
+    # people are numbered well away from the photos, which are numbered as each is read, so not the same every time: a
+    # photo a member may see ("id": 13 in a tour's slides) must not pass for a hidden person 13 in the sweeps
+    ids = {n: con.execute("INSERT INTO person(id, name) VALUES (?, ?)", (k, n)).lastrowid
+           for k, n in enumerate(PEOPLE, start=1001)}
     for child, parents in PARENTS.items():
         for p in parents:
             con.execute("INSERT INTO parent(child_id, parent_id) VALUES (?, ?)", (ids[child], ids[p]))

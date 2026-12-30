@@ -7,7 +7,7 @@
 #
 # then whisper_service/requirements.txt, which takes its versions from there (the command is in its requirements.in).
 # --only-binary: all have prebuilt linux/amd64 and linux/arm64 wheels, so an ARM board builds without compiling.
-fastapi==0.168.4
+fastapi==0.168.5
 uvicorn==0.58.0
 jinja2==3.1.6
 pydantic==2.14.4
@@ -15,7 +15,7 @@ httpx==0.29.0
 numpy==2.5.5
 pillow==13.0.0
 pillow-heif==1.9.0
-pypdfium2==5.16.0
+pypdfium2==5.16.1
 imagehash==5.0.3
 rawpy==0.28.0
 tqdm==4.70.2
