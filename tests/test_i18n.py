@@ -69,7 +69,16 @@ def xx(tmp_path, monkeypatch):
     i18n.forget()
 
 
-def test_english_only_changes_nothing(family, cfg):
+@pytest.fixture
+def english_only(tmp_path, monkeypatch):
+    """No translation installed, whatever LineageBox ships with."""
+    monkeypatch.setattr(i18n, "LOCALE", tmp_path / "locale")
+    i18n.forget()
+    yield
+    i18n.forget()
+
+
+def test_english_only_changes_nothing(english_only, family, cfg):
     assert i18n.installed() == ("en",)
     assert i18n.choose("de-DE,de;q=0.9", "fr", "es") == "en"
     c = TestClient(webapp.create_app(cfg), client=LAN)
